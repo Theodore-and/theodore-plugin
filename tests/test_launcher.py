@@ -130,6 +130,36 @@ class FirstRun(LauncherCase):
         self.assertEqual(self.run_launcher("version").returncode, 0)
         self.box.wait_jobs()
 
+    def test_the_claude_apps_plugin_server_waits_for_the_first_part_on_a_slow_link(self):
+        """First use from the Claude app's chat (lane chat, 28 Nov): the app starts a Claude account's plugin server on
+        the computer with no CLAUDE_CODE_ENTRYPOINT and gives it 120 s; nothing else sets Theodore up there. With the
+        runtime's first part taking longer than Claude Code's 20 s, the server still answers initialize, once the
+        first part is there, in the same start (before: SETUP_IN_PROGRESS on stderr and exit 1 at 20 s)."""
+        import subprocess
+        self.api.dl_delay = 12.0                        # the first part's downloads take about 25 s in all
+        command = cmd_command(str(self.box.launcher), "mcp") if IS_WINDOWS else ["/bin/sh", str(self.box.launcher), "mcp"]
+        env = {k: v for k, v in self.box.env.items() if k not in ("CLAUDE_CODE_ENTRYPOINT", "THEODORE_BOOTSTRAP_WAIT")}
+        proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=str(self.box.tmp))
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        started = time.monotonic()
+        proc.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",'
+                         b'"capabilities":{},"clientInfo":{"name":"local-agent-mode-plugin:theodore:theodore","version":"7"}}}\n')
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        waited = time.monotonic() - started
+        if not line:
+            proc.wait(timeout=30)
+            self.fail(f"no answer: exit {proc.returncode}, stderr {proc.stderr.read()[-600:]!r}")
+        answer = json.loads(line)
+        self.assertEqual(answer["id"], 1)
+        self.assertEqual(answer["result"]["serverInfo"]["name"], "theodore")
+        self.assertGreater(waited, 20, "the first part outlasted Claude Code's 20 s, so this start would have ended")
+        proc.stdin.close()
+        proc.wait(timeout=30)
+        self.api.dl_delay = 0
+        self.box.wait_jobs()
+
     @unittest.skipIf(IS_WINDOWS, "on Windows a running job is known by its open lock file; the slow-bootstrap test covers it")
     def test_a_running_job_is_not_started_twice_and_shows_percent(self):
         boot = self.box.home / "state" / "bootstrap"

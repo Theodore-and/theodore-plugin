@@ -226,8 +226,17 @@ goto :progress_status
 
 rem The MCP server's standard output carries only the protocol: setup reports to standard error, then the server starts
 rem once the client is there.
+rem Claude Code (it names itself in CLAUDE_CODE_ENTRYPOINT) gives a server about 30 s: the runtime's first part gets 20 s.
+rem The Claude app starts a Claude account's plugin server for its chats and Cowork without that variable and gives it
+rem 120 s (its 7.37095.0 code), and there nothing else sets Theodore up: the first part gets 80 s there.
 :mcp_not_ready
+if defined CLAUDE_CODE_ENTRYPOINT goto :mcp_setup_code
+if not defined THEODORE_BOOTSTRAP_WAIT set "THEODORE_BOOTSTRAP_WAIT=80"
+call "%%SELF%%" setup --wait 1 1>&2
+goto :mcp_setup_done
+:mcp_setup_code
 call "%%SELF%%" setup --wait 20 1>&2
+:mcp_setup_done
 call :check_ready
 if defined READY goto :run_client
 exit /b 1

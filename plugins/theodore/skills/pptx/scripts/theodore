@@ -639,9 +639,16 @@ fi
 
 # --- not installed yet ----------------------------------------------------------------------------------------------
 # The MCP server's standard output carries only the protocol: setup reports to standard error, then the server starts
-# once the client is there.
+# once the client is there. Claude Code (it names itself in CLAUDE_CODE_ENTRYPOINT) gives a server about 30 s, so the
+# runtime's first part gets 20 s there. The Claude app starts a Claude account's plugin server for its chats and Cowork
+# without that variable and gives it 120 s to answer (its 7.37095.0 code), and there nothing else sets Theodore up: the
+# first part gets 80 s and the server starts as soon as it is there, the rest downloading behind it.
 if [ "${1:-}" = mcp ]; then
-  sh "$SELF" setup --wait 20 >&2
+  if [ -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]; then
+    sh "$SELF" setup --wait 20 >&2
+  else
+    THEODORE_BOOTSTRAP_WAIT=${THEODORE_BOOTSTRAP_WAIT:-80} sh "$SELF" setup --wait 1 >&2
+  fi
   stage1_ready && run_client "$@"
   exit 1
 fi
