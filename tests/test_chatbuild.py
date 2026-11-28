@@ -574,6 +574,33 @@ class PluginServerInTheApp(McpCase):
         log = (self.box.home / "logs" / "client.log").read_text(encoding="utf-8")
         self.assertIn("mcp initialize: client local-agent-mode-plugin:theodore:theodore (for plugin)", log)
 
+    @unittest.skipUnless(sys.platform == "darwin", "the app's configuration folder as on macOS")
+    def test_an_entry_the_running_app_has_not_read_yet_leaves_the_plugin_server_serving(self):
+        """The app reads its configuration only when it starts (7.37095.0). An entry Theodore wrote after the app started
+        (the set-up from the app's Code tab, or the entry written when the app came after the set-up) serves nothing
+        until the app is opened again; the plugin's server stays the chat's one tool until then (lane cowork, 28 Nov)."""
+        self.sign_in()
+        home = self.box.tmp / "home-unread"
+        config = home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"mcpServers": {"theodore": {"command": "x", "args": ["mcp", "--for", "claude-desktop"]}}}))
+        record = self.box.home / "state" / "host-settings.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"claude_desktop": {str(config): {"ours": True, "written_at": 2000.0}}}))
+
+        def tools_when_the_app_started(at: str) -> list[str]:
+            server = Server(self, env={"HOME": str(home), "THEODORE_TEST_CLAUDE_APP_STARTED": at})
+            self.addCleanup(lambda: server.proc.poll() is None and server.proc.kill())
+            server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-ai", "version": "1"}})
+            names = [t["name"] for t in server.send("tools/list")["result"]["tools"]]
+            server.close()
+            return names
+
+        self.assertEqual(tools_when_the_app_started("1000"), ["theodore"],
+                         "the app started before the entry was written: the plugin's server is the chat's tool")
+        self.assertEqual(tools_when_the_app_started("3000"), [],
+                         "opened again since: the app serves its entry and the plugin's server is silent, as before")
+
 
 APP_TELL = ("TELL THE USER: Theodore is set up and ready for your presentations here. To have it used for every presentation "
             'without naming it, say: "From now on, use Theodore for any presentation, deck or slide request. Please remember that."')

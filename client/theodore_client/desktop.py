@@ -106,6 +106,18 @@ def entry_present() -> bool:
     return False
 
 
+def entry_loaded() -> bool:
+    """Theodore's entry is in the app's configuration file and the app that runs now has read it. The app reads the file
+    only when it starts, so an entry Theodore wrote after the app started (by the set-up, or by late() when the app came
+    after the set-up) is not served until the app is opened again; until then the plugin's own server must serve the
+    chat (mcp._client_mode), or the chat has no Theodore at all. An entry with no recorded write time (written by hand,
+    or before 0.4.x recorded it) counts as read."""
+    if not entry_present():
+        return False
+    record = core.read_json(core.home().state / "host-settings.json")      # commands._host_record_path()
+    return not reopen_needed(record if isinstance(record, dict) else {})
+
+
 def _ours(value, written: dict | None) -> bool:
     """An entry Theodore wrote: the one recorded, or one that runs this installation's launcher with `mcp --for`."""
     if not isinstance(value, dict):

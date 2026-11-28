@@ -252,7 +252,8 @@ def _client_mode(info) -> None:
     from . import desktop
     FOR = DESKTOP
     with contextlib.suppress(Exception):
-        SILENT = desktop.entry_present()
+        # Silent only beside an entry the app has read: one it has not read yet serves nothing (desktop.entry_loaded).
+        SILENT = desktop.entry_loaded()
 
 
 def _text(text: str, error: bool = False) -> dict:
