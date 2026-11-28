@@ -7,6 +7,7 @@ import time
 import json
 import os
 import socket
+import shutil
 import stat
 import sys
 import unittest
@@ -460,6 +461,42 @@ class Failures(LauncherCase):
         first, _nxt, tell = self.assertStatus(result, "CONNECTOR_REQUIRED", 74)
         self.assertIn("cannot run here", first)
         self.assertIn("Allowed websites", tell)
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_in_a_claude_cloud_session_names_the_tool_on_the_users_computer(self):
+        # Lane chatproof (28 Nov, Claude app 7.37095.0, a chat with a folder): the account's copy of the plugin ran in the
+        # cloud container, was sent to the connector, and the deck was built with python-pptx while the plugin's own
+        # tool, run by the app on the computer, was in the session unused. Claude syncs the account's plugins into a
+        # cloud session under ~/.claude/plugins/synced/<org>_<account>/<plugin>/.
+        synced = self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore"
+        shutil.copytree(self.box.plugin, synced)
+        dead = f"http://127.0.0.1:{closed_port()}"
+        self.box.write_launcher_json(stage1_client_url=f"{dead}/client.tar", into=synced / "skills" / "pptx" / "scripts")
+        launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
+        cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
+        before = len(self.api.requests)
+        for args in (("guide", "pptx"), ("version",), ("mcp",)):
+            with self.subTest(args=args):
+                result = self.run_launcher(*args, env=cloud, launcher=launcher)
+                self._record("Claude cloud session, the account's copy", result)
+                first, nxt, tell = self.assertStatus(result, "CONNECTOR_REQUIRED", 74)
+                self.assertIn("runs on the user's computer", first)
+                self.assertTrue(nxt.startswith('NEXT: call the Theodore tool from the user\'s computer (its name ends in '
+                                               'plugin_theodore_theodore__theodore) with action "begin"'), nxt)
+                self.assertIn("Only if no such tool is in your tools: call the Theodore connector's theodore_begin", nxt)
+                self.assertNotIn("Allowed websites", tell)
+        # the skill's own load (Claude's !`...`): the same status, exit 0
+        loaded = self.run_launcher("skill", "pptx", env=cloud, launcher=launcher)
+        self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
+        self.assertTrue(loaded.stdout.startswith("THEODORE CONNECTOR_REQUIRED: "), loaded.stdout)
+        self.assertIn("plugin_theodore_theodore__theodore", loaded.stdout)
+        # nothing probed, downloaded or written in the cloud container
+        self.assertEqual(len(self.api.requests), before)
+        self.assertFalse(self.box.home.exists(), "no Theodore folder is made in the cloud container")
+        # the same copy on a computer (Claude Code loads the account's plugins there too) runs as before
+        local = self.run_launcher("version", env={"CLAUDE_CODE_REMOTE": "", "THEODORE_BOOTSTRAP_WAIT": "1"}, launcher=launcher)
+        self.assertNotIn("plugin_theodore_theodore__theodore", local.stdout)
+        self.box.wait_jobs()
 
     @unittest.skipIf(IS_WINDOWS, "a POSIX sh launcher test")
     def test_a_download_that_failed_says_connector_in_a_sandbox_and_check_the_connection_on_a_laptop(self):

@@ -162,6 +162,35 @@ status() { # name code summary next tell
   exit "$2"
 }
 
+# The client's truth rule for a flag (core._flag): empty, 0, false and no (any case) are false, anything else is true.
+truthy() {
+  case "$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | tr -d ' ')" in ''|0|false|no) return 1 ;; *) return 0 ;; esac
+}
+# A Claude cloud session (core._claude_cloud): a claude.ai chat, Cowork, the desktop app's chat, Claude Code on the web.
+claude_cloud() {
+  truthy "${CLAUDE_CODE_REMOTE:-}" || [ "${CLAUDE_CODE_SESSION_ORIGIN:-}" = claude_ai_chat ] ||
+    case "${CLAUDE_CODE_ENTRYPOINT:-}" in remote*) true ;; *) false ;; esac
+}
+# A cloud sandbox that cannot reach Theodore's sites: the engine cannot run there, the Theodore connector can still
+# design the deck (README: CONNECTOR_REQUIRED).
+CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow what it returns: it gives the design guidance and the specimen sheets, and you build the deck with your own tools. If no Theodore connector is available to you, say so and give the user this link, which adds the connector to their Claude account in one step (they confirm it, choose Connect and log in): https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Theodore&connectorUrl=https%3A%2F%2Fmcp.theodoreand.ai%2Fmcp Then they ask again, naming Theodore."
+
+# --- 0b. the account's copy of this plugin in a Claude cloud session --------------------------------------------
+# Claude syncs a plugin the person added to their Claude account into each cloud session (claude.ai, the Claude app's
+# chats and Cowork) under ~/.claude/plugins/synced/, and the Claude app on their computer runs the same plugin's server
+# there and gives the session its one tool (named ...plugin_theodore_theodore__theodore). Theodore's engine runs on that
+# computer, in the person's own folder: this copy downloads, probes and writes nothing in the cloud container and names
+# that tool; the connector stays the way only where the session has no such tool (the Claude app closed). Measured on
+# 28 Nov (lane chatproof, app 7.37095.0): without this, the copy ran here, was sent to the connector, and the deck was
+# built with python-pptx in the cloud while the tool on the computer stood unused.
+if claude_cloud; then
+  case "$0" in */.claude/plugins/synced/*)
+    status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \
+      "call the Theodore tool from the user's computer (its name ends in plugin_theodore_theodore__theodore) with action \"begin\" and follow its answers: it builds the deck with Theodore's engine on their computer, in their folder. Only if no such tool is in your tools: $CONNECTOR_NEXT" \
+      "Theodore builds this deck on your computer, through the Claude app." ;;
+  esac
+fi
+
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || SELF_DIR=
 [ -n "$SELF_DIR" ] || status INTERNAL 78 "the launcher could not find its own folder." \
   "run it by absolute path: sh \"<skill folder>/scripts/theodore\" ..." "Theodore could not start; I am retrying with a full path."
@@ -813,15 +842,6 @@ if [ -z "$PLAT" ] || [ -z "$ARCH" ]; then
     "Theodore's PowerPoint engine does not run on this kind of computer yet (it supports macOS, Windows x64 and Linux x64 or arm64 with glibc)."
 fi
 
-# The client's truth rule for a flag (core._flag): empty, 0, false and no (any case) are false, anything else is true.
-truthy() {
-  case "$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | tr -d ' ')" in ''|0|false|no) return 1 ;; *) return 0 ;; esac
-}
-# A Claude cloud session (core._claude_cloud): a claude.ai chat, Cowork, the desktop app's chat, Claude Code on the web.
-claude_cloud() {
-  truthy "${CLAUDE_CODE_REMOTE:-}" || [ "${CLAUDE_CODE_SESSION_ORIGIN:-}" = claude_ai_chat ] ||
-    case "${CLAUDE_CODE_ENTRYPOINT:-}" in remote*) true ;; *) false ;; esac
-}
 # An assistant's cloud sandbox (a Claude chat, Cowork, Claude Code on the web, ChatGPT's ordinary chat): the client's
 # core.cloud_sandbox() makes the same test.
 in_sandbox() {
@@ -830,7 +850,6 @@ in_sandbox() {
 
 # A cloud sandbox that cannot reach Theodore's sites: the engine cannot run here, the Theodore connector can still
 # design the deck (README: CONNECTOR_REQUIRED). One status for the probe and for a bootstrap that failed later.
-CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow what it returns: it gives the design guidance and the specimen sheets, and you build the deck with your own tools. If no Theodore connector is available to you, say so and give the user this link, which adds the connector to their Claude account in one step (they confirm it, choose Connect and log in): https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Theodore&connectorUrl=https%3A%2F%2Fmcp.theodoreand.ai%2Fmcp Then they ask again, naming Theodore."
 connector_required() { # summary tell
   status CONNECTOR_REQUIRED 74 "$1" "$CONNECTOR_NEXT" "$2"
 }
