@@ -503,6 +503,29 @@ class Desktop(McpCase):
         self.assertFalse(copy.exists())
         self.assertEqual(server.close(), b"")
 
+    def test_a_chat_signs_in_by_link_and_its_next_call_finishes_it(self):
+        """Theodore set up from the Claude app's chat (the account's plugin started by the app, no installer, no code)
+        signs in by the browser link. A chat has no shell: the answer never names the launcher's `login --finish`, and
+        the chat's next call after the approval finishes the sign-in itself (lane chat, 28 Nov)."""
+        server = self.server(args=("--for", "claude-desktop"), env={"HOME": str(self.box.tmp)})
+        first = server.call("theodore", action="check")
+        self.assertTrue(first.get("isError"))
+        text = first["content"][0]["text"]
+        self.assertIn("THEODORE SIGN_IN_REQUIRED", text)
+        self.assertIn("/device", text, "the link the person opens")
+        self.assertNotIn("login --finish", text)
+        self.assertNotIn("login --start", text)
+        self.assertIn("call theodore again with the same action: it finishes the sign-in itself", text)
+        waiting = server.call("theodore", action="check")              # asked again before approving: the same link
+        self.assertTrue(waiting.get("isError"))
+        self.assertNotIn("login --finish", waiting["content"][0]["text"])
+        self.api.approve_device()
+        signed = server.call("theodore", action="check")
+        self.assertFalse(signed.get("isError"), signed)
+        self.assertIn("THEODORE OK", signed["content"][0]["text"])
+        self.assertFalse((self.box.home / "state" / "device.json").exists(), "the pending sign-in is used up")
+        self.assertEqual(server.close(), b"")
+
     def test_a_revoked_device_is_refused_on_the_chat_route_too(self):
         self.ready()
         folder = self.box.tmp / "Documents" / "Board"

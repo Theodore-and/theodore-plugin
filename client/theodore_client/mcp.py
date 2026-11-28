@@ -105,6 +105,11 @@ SERVICE_LAUNCHER_LINES = ("Run the Theodore launcher (scripts/theodore in the fo
                           "on Windows) with:", "Run the Theodore launcher you used to get these instructions with:")
 DESKTOP_LAUNCHER_LINE = (f'Call the {DESKTOP_TOOL} tool with action "report" and, as its fields kind, title, details, verb, code '
                          f'and origin, the values this command gives its options:')
+# The sign-in statuses' launcher steps (account.login_start, login_finish, api.sign_in_required, _static_sign_in): the
+# launcher is `theodore` or its quoted absolute path (core.quoted_launcher).
+_LAUNCHER = r'(?:"[^"\n]+"|theodore|\S+theodore(?:\.cmd)?)'
+LOGIN_FINISH_STEP = re.compile(rf'run: {_LAUNCHER} login --finish --wait \d+')
+LOGIN_START_STEP = re.compile(rf'run {_LAUNCHER} login --start and follow what it prints')
 
 
 def desktop_tools(index: dict | None = None) -> list[dict]:
@@ -161,6 +166,10 @@ def desktop_text(text: str, begin: bool = False) -> str:
     out = SERVICE_SECTION_CALL.sub(lambda m: f'call {DESKTOP_TOOL} with action "guide" and section "{m.group(1)}"', out)
     for line in SERVICE_LAUNCHER_LINES:
         out = out.replace(line, DESKTOP_LAUNCHER_LINE)
+    # A sign-in's next step names the launcher, which a chat cannot run: the tool's next call finishes it instead
+    # (service/chat.py, account.finish_pending).
+    out = LOGIN_FINISH_STEP.sub(f'call {DESKTOP_TOOL} again with the same action: it finishes the sign-in itself', out)
+    out = LOGIN_START_STEP.sub(f'call {DESKTOP_TOOL} with action "check" and follow what it answers', out)
     # The remote connector's own names stay where a text sends the assistant to that connector (CONNECTOR_REQUIRED).
     out = re.sub(r"(?<!connector's )`?theodore_(begin|guide|specimen|report|preference_add|preference_list|preference_remove)`?",
                  lambda m: f'`{DESKTOP_TOOL}` with action "{m.group(1)}"', out)
