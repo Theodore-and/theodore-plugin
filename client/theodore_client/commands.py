@@ -3547,13 +3547,25 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
     # Still the settings file Theodore created and last wrote? Decided before the assistants' own unregistration,
     # which rewrites the file.
     file_ours = bool(record.get("file_created")) and record.get("file_identity") == _identity(settings_path)
-    # A Codex without `plugin remove` (before 0.131) has its registration taken back from its files, as when it is not found.
-    codex_files = bool(codex) and not _codex_offers(_codex_cli(codex), "plugin", "remove")
+    # A Codex without `plugin remove` (before 0.131): its plugin is taken out of its files (config.toml's table, only as
+    # Codex's install wrote it, and its copy), unless the record says it was there before Theodore; its marketplace by
+    # `plugin marketplace remove` where it has that (0.122 on). The launchers' own uninstall does the same.
+    cli = _codex_cli(codex) if codex else {}
+    codex_files = bool(codex) and not _codex_offers(cli, "plugin", "remove")
     if codex_files:
-        changed = _codex_take_back(record, left)
+        market_command = "marketplace" in (cli.get("plugin") or []) and _codex_offers(cli, "marketplace", "remove")
+        view = {**record, "codex_registered": record.get("codex_registered") is not False,
+                "codex_added_marketplace": False if market_command else record.get("codex_added_marketplace")}
+        if record.get("codex_registered") is False:
+            notes.append("codex: its Theodore plugin registration was there before Theodore's installer and was kept")
+        changed = _codex_take_back(view, left)
         if changed:
-            edits.append(f"codex: this Codex has no command that removes a plugin, so Theodore took back its registration by removing "
-                         f"its two tables from {', '.join(changed)} directly (nothing else in the file changed)")
+            edits.append(f"codex: this Codex has no command that removes a plugin, so Theodore took its registration out of "
+                         f"{', '.join(changed)} directly (nothing else in the file changed)")
+        if market_command and record.get("codex_added_marketplace") is not False:
+            problem = _unregistered([codex, "plugin", "marketplace", "remove", "theodore"])
+            if problem:
+                left.append(f"the codex registration (plugin marketplace remove theodore: {problem})")
         codex = None
     for name, tool, key, plugin_args, market_args in (
             ("claude-code", claude, "claude", ["plugin", "uninstall", "theodore@theodore"], ["plugin", "marketplace", "remove", "theodore"]),

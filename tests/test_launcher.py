@@ -638,6 +638,69 @@ class Failures(LauncherCase):
         self.assertIn("codex plugin remove theodore@theodore", calls)
         self.assertFalse([c for c in calls if "marketplace remove" in c], calls)
 
+    def _fake_codex(self, folder: Path, log: Path, commands: list[str]) -> None:
+        """A Codex whose `plugin --help` lists `commands` (0.125 lists marketplace only; 0.131 on add, list, remove)."""
+        folder.mkdir(parents=True, exist_ok=True)
+        if IS_WINDOWS:
+            listed = "".join(f"echo   {c}        Does {c}\r\n" for c in commands)
+            (folder / "codex.cmd").write_text(
+                f'@echo off\r\n>>"{log}" echo codex %*\r\nif not "%1 %2"=="plugin --help" exit /b 0\r\n'
+                f'echo Manage Codex plugins\r\necho.\r\necho Usage: codex plugin [OPTIONS] ^<COMMAND^>\r\necho.\r\necho Commands:\r\n'
+                f'{listed}exit /b 0\r\n')
+        else:
+            listed = "".join(f"  {c}        Does {c}\\n" for c in commands)
+            (folder / "codex").write_text(f'#!/bin/sh\necho "codex $*" >> "{log}"\n'
+                                          f'[ "$1 $2" = "plugin --help" ] && printf \'Manage Codex plugins\\n\\nUsage: codex plugin [OPTIONS] <COMMAND>\\n\\n'
+                                          f'Commands:\\n{listed}\'\nexit 0\n')
+            (folder / "codex").chmod(0o755)
+
+    def test_uninstall_without_python_takes_theodore_out_of_a_codex_with_no_plugin_remove(self):
+        """Codex 0.122 to 0.130 has `plugin marketplace` but no `plugin remove`: the plugin's table (as Codex's install
+        wrote it) and its copy go from Codex's files, the marketplace by its own command, the rest of config.toml stays."""
+        state = self.box.home / "state"
+        state.mkdir(parents=True)
+        (state / "host-settings.json").write_text(json.dumps({"codex_registered": True, "codex_added_marketplace": True}, indent=2) + "\n")
+        codex_home = self.box.user_home / ".codex"
+        cache = codex_home / "plugins" / "cache" / "theodore" / "theodore" / "local"
+        cache.mkdir(parents=True)
+        (codex_home / "plugins" / "cache" / "other").mkdir()
+        mine = '# mine\nmodel = "gpt-5"\n\n[marketplaces.theodore]\nsource_type = "local"\nsource = "x"\n\n'
+        tail = '[mcp_servers.docs]\ncommand = "docs"\n'
+        config = codex_home / "config.toml"
+        config.write_text(mine + '[plugins."theodore@theodore"]\nenabled = true\n\n' + tail)
+        log = self.box.tmp / "calls.log"
+        fake = self.box.tmp / "fakebin"
+        self._fake_codex(fake, log, ["marketplace", "help"])
+        env = {"PATH": f"{fake}{os.pathsep}{self.box.env['PATH']}", "CODEX_HOME": str(codex_home)}
+        self.assertStatus(self.run_launcher("uninstall", env=env), "OK", 0)
+        calls = [line.strip() for line in log.read_text().splitlines()]
+        self.assertIn("codex plugin marketplace remove theodore", calls)
+        self.assertFalse([c for c in calls if c.startswith("codex plugin remove")], calls)
+        self.assertEqual(config.read_text(), mine + tail, "only Theodore's plugin table goes; the marketplace's is Codex's to remove")
+        self.assertFalse((codex_home / "plugins" / "cache" / "theodore").exists())
+        self.assertTrue((codex_home / "plugins" / "cache" / "other").exists())
+
+    def test_uninstall_without_python_keeps_a_codex_plugin_table_someone_changed_and_uses_plugin_remove_where_codex_has_it(self):
+        state = self.box.home / "state"
+        state.mkdir(parents=True)
+        codex_home = self.box.user_home / ".codex"
+        codex_home.mkdir(parents=True)
+        changed = '[plugins."theodore@theodore"]\nenabled = true\nsomething = 1\n'
+        (codex_home / "config.toml").write_text(changed)
+        log = self.box.tmp / "calls.log"
+        fake = self.box.tmp / "fakebin"
+        self._fake_codex(fake, log, ["marketplace", "help"])
+        env = {"PATH": f"{fake}{os.pathsep}{self.box.env['PATH']}", "CODEX_HOME": str(codex_home)}
+        first, _n, _t = self.assertStatus(self.run_launcher("uninstall", env=env), "RETRY", 75)
+        self.assertIn("theodore@theodore", first)
+        self.assertEqual((codex_home / "config.toml").read_text(), changed)
+        self._fake_codex(fake, log, ["add", "list", "marketplace", "remove", "help"])           # Codex 0.131 on
+        state.mkdir(parents=True, exist_ok=True)
+        (codex_home / "plugins" / "cache" / "theodore" / "theodore").mkdir(parents=True)     # what `plugin remove` leaves
+        self.run_launcher("uninstall", env=env)
+        self.assertIn("codex plugin remove theodore@theodore", [line.strip() for line in log.read_text().splitlines()])
+        self.assertFalse((codex_home / "plugins" / "cache" / "theodore").exists(), "Codex's empty cache folders for Theodore go")
+
     def _fake_hosts(self, folder: Path, log: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         for name in ("claude", "codex"):
