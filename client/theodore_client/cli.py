@@ -146,6 +146,23 @@ def _parser():
     return parser
 
 
+def _help_for(command: str) -> str | None:
+    """The lines of HELP that give ``command``'s form (with their continuation lines), or None when HELP has none."""
+    import re
+
+    named = re.compile(r"(?:^|\s{2,})" + re.escape(command) + r"(?:\s|$)")
+    lines, keep = [], False
+    for line in HELP.splitlines()[1:]:
+        if line.startswith("   ") and line.lstrip().startswith("("):      # a continuation of the line above
+            if keep:
+                lines.append(line)
+            continue
+        keep = bool(named.search(line[2:]))
+        if keep:
+            lines.append(line)
+    return "\n".join([HELP.splitlines()[0], *lines]) + "\n" if lines else None
+
+
 def _dispatch(argv: list[str]) -> int:
     if not argv or argv[0] in ("help", "-h", "--help"):
         print(HELP, end="")
@@ -153,6 +170,10 @@ def _dispatch(argv: list[str]) -> int:
     if argv[0] in ("pptx", "python"):
         from . import verbs
         return verbs.run_pptx(argv[1:]) if argv[0] == "pptx" else verbs.run_python(argv[1:])
+    if any(a in ("-h", "--help") for a in argv[1:]):
+        # `theodore report --help` is the command's form, never a usage error naming its missing options
+        print(_help_for(argv[0]) or HELP, end="")
+        return 0
     args = _parser().parse_args(argv)
     cmd = args.command
     if cmd == "guide":
