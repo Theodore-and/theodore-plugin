@@ -2517,7 +2517,7 @@ def _late_claude_app() -> None:
 # (Claude Code 2.1.273 and later, signed in with that account), beside the set-up's `theodore@theodore`. Claude Code
 # itself loads only the second (2.1.292: a same-named plugin from any other origin takes precedence and the synced copy
 # is "not loaded", with a warning row in /plugin). Theodore keeps `theodore@theodore`: it updates from Theodore's own
-# marketplace (theodoreand.ai, autoUpdate on, plus Theodore's update job), while the synced copy follows the account's
+# marketplace (Theodore's own host, autoUpdate on, plus Theodore's update job), while the synced copy follows the account's
 # copy of the GitHub marketplace, which claude.ai refreshes only on "Check for updates" or "Sync automatically" (an
 # account copy on the owner's Mac was still 0.3.8 on 28 Nov) and loads only in claude.ai sign-ins. So the synced copy is
 # turned off in Claude Code's user settings (`"theodore@synced": false`, what `claude plugin disable theodore@synced`
