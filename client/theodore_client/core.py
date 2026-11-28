@@ -275,11 +275,108 @@ def codex_sandboxed() -> bool:
     return bool(os.environ.get("CODEX_SANDBOX")) and not _chatgpt_cloud()
 
 
+def _process_program(pid: int) -> Path | None:
+    """The program file process `pid` runs, or None (no such process, not this user's, or not readable)."""
+    try:
+        if IS_WINDOWS:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                size = wintypes.DWORD(32768)
+                buffer = ctypes.create_unicode_buffer(size.value)
+                if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                    return None
+                return Path(buffer.value)
+            finally:
+                kernel32.CloseHandle(handle)
+        if sys.platform == "darwin":
+            import ctypes
+            libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+            buffer = ctypes.create_string_buffer(4096)
+            if libproc.proc_pidpath(ctypes.c_int(pid), buffer, ctypes.c_uint32(4096)) <= 0:
+                return None
+            return Path(os.fsdecode(buffer.value))
+        return Path(os.readlink(f"/proc/{pid}/exe"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def running_claude() -> list[Path]:
+    """The Claude Code that runs this command, as it says itself: CLAUDE_CODE_EXECPATH, the program it sets for the
+    commands it runs, then the program of its process CLAUDE_PID (a resident service sees only that one: C1's
+    allow-list). Claude Code's own binary wherever it lives: the Claude app's copy, an editor extension's, any
+    installer's. Only a program named claude counts (Claude Code run by Node names node, found elsewhere)."""
+    found: list[Path] = []
+    execpath = os.environ.get("CLAUDE_CODE_EXECPATH")
+    if execpath:
+        found.append(Path(execpath))
+    pid = (os.environ.get("CLAUDE_PID") or "").strip()
+    if pid.isdigit():
+        program = _process_program(int(pid))
+        if program:
+            found.append(program)
+    return [p for p in found if p.stem.lower() == "claude"]
+
+
+def _newest_first(paths) -> list[Path]:
+    """Paths whose names hold a version (claude-code/2.1.325/..., anthropic.claude-code-2.1.332-...), newest first."""
+    def key(path: Path):
+        numbers = re.findall(r"(?<![\d.])(\d+(?:\.\d+){1,3})(?![\d.])", path.as_posix())
+        return [tuple(int(n) for n in numbers[-1].split("."))] if numbers else [()]
+    return sorted(paths, key=key, reverse=True)
+
+
+def bundled_claude() -> list[Path]:
+    """Claude Code's binaries that come with other programs, newest version first, none of them ever on PATH: the
+    Claude app downloads its own into <its data folder>/claude-code/<version>/<sha256's first 12>/ (claude.exe; on macOS
+    claude.app/Contents/MacOS/claude; before that layout <version>/claude), its data folder being every one
+    desktop.config_dirs knows (on Windows inside the app's package, outside it, and %LOCALAPPDATA%\\Claude-Data since
+    November 2026); and the editor extensions (VS Code and its family) carry it in resources/native-binary."""
+    from . import desktop
+    exe = "claude.exe" if IS_WINDOWS else "claude"
+    found: list[Path] = []
+    with contextlib.suppress(OSError):
+        for folder in desktop.config_dirs():
+            store = folder / "claude-code"
+            if store.is_dir():
+                found += _newest_first([*store.glob(f"*/*/{exe}"), *store.glob("*/*/claude.app/Contents/MacOS/claude"), *store.glob(f"*/{exe}")])
+    user = Path.home()
+    with contextlib.suppress(OSError):
+        for editor in (".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".vscode-oss", ".positron"):
+            extensions = user / editor / "extensions"
+            if extensions.is_dir():
+                found += _newest_first(extensions.glob(f"anthropic.claude-code-*/resources/native-binary/{exe}"))
+    return found
+
+
+def bundled_codex() -> list[Path]:
+    """Codex's binary as the editor extension (OpenAI's, in VS Code and its family) carries it, newest first: never on
+    PATH, the Codex an editor's chat runs."""
+    exe = "codex.exe" if IS_WINDOWS else "codex"
+    found: list[Path] = []
+    with contextlib.suppress(OSError):
+        for editor in (".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".vscode-oss", ".positron"):
+            extensions = Path.home() / editor / "extensions"
+            if extensions.is_dir():
+                found += _newest_first(extensions.glob(f"openai.chatgpt-*/bin/*/{exe}"))
+    return found
+
+
 def host_executable(name: str) -> str | None:
     """An assistant's command (claude or codex), also when it is not on PATH: PATH first, then the path recorded when
-    Theodore registered it (state/host-settings.json, <name>_path), then where the assistant's own installers put it.
+    Theodore registered it (state/host-settings.json, <name>_path), then (claude) the Claude Code running this command,
+    then where the assistant's own installers put it, then the copies other programs carry (bundled_claude, bundled_codex).
     Claude Code's Windows installer puts claude.exe in %USERPROFILE%\\.local\\bin without adding that folder to PATH,
-    and npm, nvm, Volta and Homebrew folders are often only on PATH in an interactive shell. None when it is nowhere.
+    npm, nvm, Volta and Homebrew folders are often only on PATH in an interactive shell, and the Claude app's and the
+    editors' Claude Code is never on PATH (TR-HWBAFS, 28 Nov). None when it is nowhere.
     Test seam: against a loopback API the folders outside the user's home are THEODORE_TEST_HOST_DIRS (none when unset)."""
     found = shutil.which(name)
     if found:
@@ -288,6 +385,8 @@ def host_executable(name: str) -> str | None:
     recorded = read_json(home().state / "host-settings.json")
     if isinstance(recorded, dict) and isinstance(recorded.get(f"{name}_path"), str) and recorded[f"{name}_path"]:
         candidates.append(Path(recorded[f"{name}_path"]))
+    if name == "claude":
+        candidates += running_claude()
     user = Path.home()
     if IS_WINDOWS:
         appdata, local = os.environ.get("APPDATA"), os.environ.get("LOCALAPPDATA")
@@ -314,7 +413,10 @@ def host_executable(name: str) -> str | None:
         loopback = False
     if loopback:
         system = [Path(d) / (f"{name}.exe" if IS_WINDOWS else name) for d in (os.environ.get("THEODORE_TEST_HOST_DIRS") or "").split(os.pathsep) if d]
-    for candidate in candidates + system:
+    bundled = bundled_claude() if name == "claude" else bundled_codex() if name == "codex" else []
+    if loopback:
+        bundled = [p for p in bundled if p.is_relative_to(user)]
+    for candidate in candidates + system + bundled:
         try:
             if candidate.is_file() and (IS_WINDOWS or os.access(candidate, os.X_OK)):
                 return str(candidate)
