@@ -35,6 +35,13 @@ REGISTERED_KEYS = ("claude_registered", "codex_registered", "claude_entries", "c
 # assistants: late() never writes it again. (A record taken back whole is removed, and with it anything owed.)
 REMOVED_KEY = "claude_desktop_removed"
 FOR = "claude-desktop"
+# Theodore's plugin on the person's Claude account (added from claude.ai/customize/plugins): the app runs its server on
+# this computer for its chats and serves files into a chat from it, which the entry's server cannot. Where the app's
+# signed-in account has it, the plugin is Theodore's one route in the app and the entry is not written (one_route).
+PLUGIN_NAME = "theodore"
+PLUGIN_LIST_DIR = "plugin-list"         # <the app's data folder>/plugin-list/<account>/<organisation>/plugins.json
+APP_CONFIG = "config.json"              # the app's own settings: lastKnownAccountUuid, the signed-in account
+PLUGIN_LIST_ENV = "CLAUDE_PLUGIN_LIST_FILE"
 
 
 LEFT_MARKER = ".user-data-left."
@@ -144,14 +151,110 @@ def _write(path: Path, value: dict) -> None:
     core.write_atomic(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n", 0o644 if not core.IS_WINDOWS else None)
 
 
+def _lists_theodore(path: Path) -> bool:
+    """A plugin list the app wrote ({"plugins": [{"id": "theodore@<marketplace>", "name", "enabled", "installPath"}]})
+    names Theodore's plugin, on."""
+    value = core.read_json(path)
+    plugins = value.get("plugins") if isinstance(value, dict) else None
+    return isinstance(plugins, list) and any(
+        isinstance(p, dict) and p.get("name") == PLUGIN_NAME and p.get("enabled") is not False
+        and str(p.get("id") or f"{PLUGIN_NAME}@").startswith(f"{PLUGIN_NAME}@") for p in plugins)
+
+
+def account_plugin_present() -> bool:
+    """The Claude app's signed-in account has Theodore's plugin on this computer. Read from the app's own files, never
+    asked of it (Claude 7.37095.0, read 28 Nov 2026): at each plugin sync the app writes the account's plugins it runs
+    here to <its data folder>/plugin-list/<account>/<organisation>/plugins.json, and hands that file to the plugins'
+    servers as CLAUDE_PLUGIN_LIST_FILE; its config.json names the signed-in account (lastKnownAccountUuid). Folders are
+    named by the full ids or, where the app shortens its paths, by their first eight characters. The same layout in
+    every data folder the app has used (macOS; Windows: Claude-Data, the Microsoft Store package's folder, %APPDATA%).
+    Only the signed-in account counts: another account of the app may have the plugin and this one not. False when
+    anything cannot be read: the entry route then stays."""
+    given = os.environ.get(PLUGIN_LIST_ENV)
+    if given and _lists_theodore(Path(given)):
+        return True                         # run by the app as a plugin's server: the app's own pointer
+    for folder in config_dirs():
+        account = core.read_json(folder / APP_CONFIG).get("lastKnownAccountUuid")
+        if not isinstance(account, str) or not account.strip():
+            continue
+        names = {account.lower(), account[:8].lower()}
+        root = folder / PLUGIN_LIST_DIR
+        try:
+            accounts = [child for child in root.iterdir() if child.is_dir() and child.name.lower() in names]
+        except OSError:
+            continue
+        for child in accounts:
+            try:
+                lists = [org / "plugins.json" for org in child.iterdir() if org.is_dir()]
+            except OSError:
+                continue
+            if any(_lists_theodore(path) for path in lists):
+                return True
+    return False
+
+
+def _yield_to_plugin(record: dict, folders: list[Path]) -> list[str]:
+    """Theodore's plugin on the account serves the app's chats: Theodore never leaves a second copy of itself there.
+    The entry Theodore wrote goes (only that one: an entry the person wrote or changed stays), none is written, and it
+    stays owed (WANTED_KEY) so that it comes back if the plugin is taken off the account."""
+    lines = []
+    files = record.get(RECORD_KEY) or {}
+    for folder in folders:
+        path = folder / "claude_desktop_config.json"
+        settings = _load(path)
+        servers = settings.get("mcpServers") if isinstance(settings, dict) else None
+        current = servers.get(ENTRY_NAME) if isinstance(servers, dict) else None
+        mine = files.get(str(path)) or {}
+        if current is None:
+            files.pop(str(path), None)
+            continue
+        if not _ours(current, mine.get("entry")):
+            files[str(path)] = {"ours": False}
+            lines.append(f"claude-desktop: an entry named {ENTRY_NAME} that Theodore did not write is in {path}; it was kept")
+            continue
+        del servers[ENTRY_NAME]
+        if mine.get("created_servers") and servers == {}:
+            del settings["mcpServers"]
+        try:
+            _write(path, settings)
+        except OSError as exc:
+            lines.append(f"claude-desktop: FAILED ({path} could not be written: {exc.__class__.__name__})")
+            continue
+        files.pop(str(path), None)
+        lines.append(f"claude-desktop: Theodore's own entry was removed from {path}")
+    if files:
+        record[RECORD_KEY] = files
+    else:
+        record.pop(RECORD_KEY, None)
+    if not any(mine.get("ours") is False for mine in files.values()):
+        record[WANTED_KEY] = True
+    return ["claude-desktop: Theodore's plugin on the Claude account serves the app's chats"] + lines
+
+
+def ours_present(record: dict) -> bool:
+    """An entry Theodore wrote is in one of the app's configuration files."""
+    files = record.get(RECORD_KEY) or {}
+    for folder in config_dirs():
+        path = folder / "claude_desktop_config.json"
+        settings = _load(path)
+        servers = settings.get("mcpServers") if isinstance(settings, dict) else None
+        current = servers.get(ENTRY_NAME) if isinstance(servers, dict) else None
+        if current is not None and _ours(current, (files.get(str(path)) or {}).get("entry")):
+            return True
+    return False
+
+
 def register(record: dict) -> list[str]:
-    """Add the entry to each Claude Desktop configuration file found; one line per file. Idempotent."""
+    """Add the entry to each Claude Desktop configuration file found; one line per file. Idempotent. Where the app's
+    signed-in account has Theodore's plugin, that plugin is the route instead (_yield_to_plugin)."""
     record.pop(REMOVED_KEY, None)           # registering again is the person's word too
     folders = config_dirs()
     if not folders:
         if RECORD_KEY not in record:
             record[WANTED_KEY] = True       # owed: written when the app appears (late)
         return ["claude-desktop: not found on this computer"]
+    if account_plugin_present():
+        return _yield_to_plugin(record, folders)
     lines = []
     files = record.get(RECORD_KEY) or {}
     for folder in folders:
@@ -207,12 +310,23 @@ def owed(record: dict) -> bool:
 def late(record: dict) -> list[str]:
     """The Claude app arrived after Theodore's set-up (installed from Claude Code in a terminal or VS Code, or from Codex,
     before the app was installed or first opened): write the entry the set-up could not, once, as the set-up would have.
-    The app's chats, Cowork and chats with a folder reach Theodore's engine on this computer only through this entry.
-    Cheap when nothing is owed (the record) or the app is still absent (a folder check). Updates `record` in place; the
-    lines of register, or [] when nothing was done."""
+    The app's chats, Cowork and chats with a folder reach Theodore's engine on this computer only through this entry or
+    Theodore's plugin on the account. Cheap when nothing is owed (the record) or the app is still absent (a folder
+    check). Updates `record` in place; the lines of register, or [] when nothing was done."""
     if not owed(record) or not config_dirs():
         return []
     return register(record)
+
+
+def one_route(record: dict) -> list[str]:
+    """At each command: Theodore has exactly one route into the Claude app. The account's plugin, when the signed-in
+    account has it: Theodore's own entry goes (the app drops its server at its next start). Else the entry, written when
+    owed (late). Updates `record` in place; the lines, or [] when nothing changed."""
+    if not config_dirs():
+        return []
+    if account_plugin_present():
+        return register(record) if ours_present(record) else []
+    return late(record)
 
 
 def is_desktop_app(path: str) -> bool:

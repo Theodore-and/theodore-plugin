@@ -57,12 +57,14 @@ DESKTOP = "claude-desktop"
 CODEX = "codex"
 FOR: str | None = None              # set by serve(): None for the plugin's server (Claude Code, Codex, Cowork)
 # The plugin's own server (no --for) runs in the coding hosts and, when a Claude account has Theodore's plugin on, in the
-# Claude app's chat too. In a chat it must not be a second Theodore server: it serves the chat's one tool, or nothing at
-# all when the app already starts Theodore's own entry (desktop.py), so a person meets one tool and one approval.
+# Claude app's chat too. There it serves the chat's one tool. Theodore is never two servers in the app (the
+# coordinator's rule, 28 Nov): the account's plugin is preferred, because only a plugin's server can hand files into a
+# chat; Theodore's own entry (`--for claude-desktop`, desktop.py) is silent when the signed-in account has the plugin,
+# and the set-up removes that entry then (desktop.one_route), so a person meets one tool and one approval.
 # A client named as the Claude app (chatbuild.is_claude_app: its chat, a name with "claude" in it other than Claude
 # Code's "claude-code", or its agent mode, "local-agent-mode-...") is a chat; every other client keeps the plugin's
 # tools as before (Claude Code, Codex, tests, anything unknown).
-SILENT = False                      # the plugin's server in a chat whose app runs Theodore's entry: no tools
+SILENT = False                      # Theodore's entry in an app whose account has Theodore's plugin: no tools
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
 DESKTOP_ACTIONS = ("begin", "guide", "specimen", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
                    "preference_list", "preference_add", "preference_remove", "check")
@@ -250,19 +252,23 @@ PLUGIN_ROOT: str | None = None      # what --plugin-root named (the native front
 
 
 def _client_mode(info) -> None:
-    """The plugin's own server learns who started it: a coding host keeps the plugin's tools; a chat gets the chat's
-    one tool, or no tool when Theodore's entry in the app already serves it."""
+    """The server learns who started it: a coding host keeps the plugin's tools; a chat gets the chat's one tool. In the
+    Claude app the account's plugin is Theodore's one server: Theodore's own entry gives no tool when the signed-in
+    account has the plugin (desktop.account_plugin_present), and the plugin's server always serves."""
     global FOR, SILENT
     name = str((info or {}).get("name") or "") if isinstance(info, dict) else ""
     core.log(f"mcp initialize: client {name[:60] or 'unnamed'} (for {FOR or 'plugin'})")
     chatbuild.APP_CLIENT = chatbuild.is_claude_app(name)
-    if FOR is not None or not chatbuild.APP_CLIENT:
+    if not chatbuild.APP_CLIENT:
         return
     from . import desktop
+    if FOR == DESKTOP:
+        with contextlib.suppress(Exception):
+            SILENT = desktop.account_plugin_present()
+        return
+    if FOR is not None:
+        return
     FOR = DESKTOP
-    with contextlib.suppress(Exception):
-        # Silent only beside an entry the app has read: one it has not read yet serves nothing (desktop.entry_loaded).
-        SILENT = desktop.entry_loaded()
 
 
 def _text(text: str, error: bool = False) -> dict:

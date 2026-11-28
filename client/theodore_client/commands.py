@@ -2467,22 +2467,113 @@ def _follow_claude_app() -> None:
 
 
 def _late_claude_app() -> None:
-    """The Claude app came to this computer after Theodore's set-up (which said "claude-desktop: not found"): its entry,
-    the only way the app's chats, Cowork and chats with a folder reach the engine here, is written at the next command,
-    as the set-up would have written it (desktop.late). Costs a record read and, while one is owed, a folder check;
-    never fails or prints in the command it runs in. The app reads the entry when it next starts (doctor says so)."""
+    """Theodore's one route into the Claude app's chats, Cowork and chats with a folder (desktop.one_route), kept at
+    every command: Theodore's plugin on the app's signed-in account when it has it (Theodore's own entry then goes), else
+    the entry, written when owed (the app came after Theodore's set-up, or the plugin left the account). Costs a record
+    read and a few small reads of the app's folder; never fails or prints in the command it runs in. The app reads its
+    configuration when it next starts (doctor says so)."""
     try:
         if _hosts_unregistered_path().exists():      # one rule for every registration Theodore makes by itself
             return
         record = _host_record()
-        lines = desktop.late(record)
+        lines = desktop.one_route(record)
         if not lines:
             return
         for line in lines:
-            core.log(f"hosts: the Claude app arrived after the set-up: {line}")
-        _save_host_record(record)
+            core.log(f"hosts: the Claude app: {line}")
+        if record:
+            _save_host_record(record)
+        else:
+            core.remove_tree(_host_record_path())
     except Exception as exc:  # a convenience: never the reason a guide or doctor fails
-        core.log(f"hosts: the Claude app's entry was not written ({exc.__class__.__name__}: {exc})")
+        core.log(f"hosts: the Claude app's route was not kept ({exc.__class__.__name__}: {exc})")
+
+
+# --- Claude Code: one copy of Theodore ---------------------------------------------------------------------------------
+# A Claude account with Theodore's plugin on (the chat route's link adds it) also reaches Claude Code, as `theodore@synced`
+# (Claude Code 2.1.273 and later, signed in with that account), beside the set-up's `theodore@theodore`. Claude Code
+# itself loads only the second (2.1.292: a same-named plugin from any other origin takes precedence and the synced copy
+# is "not loaded", with a warning row in /plugin). Theodore keeps `theodore@theodore`: it updates from Theodore's own
+# marketplace (theodoreand.ai, autoUpdate on, plus Theodore's update job), while the synced copy follows the account's
+# copy of the GitHub marketplace, which claude.ai refreshes only on "Check for updates" or "Sync automatically" (an
+# account copy on the owner's Mac was still 0.3.8 on 28 Nov) and loads only in claude.ai sign-ins. So the synced copy is
+# turned off in Claude Code's user settings (`"theodore@synced": false`, what `claude plugin disable theodore@synced`
+# writes), recorded, and given back when the set-up's copy is gone or Theodore is unregistered.
+SYNCED_ID = "theodore@synced"
+SET_UP_ID = "theodore@theodore"
+SYNCED_RECORD_KEY = "claude_synced_off"
+
+
+def _claude_synced_theodore() -> bool:
+    """Claude Code holds the account's copy of Theodore: plugins/synced/<bucket>/manifest.json lists it
+    ({"plugins": [{"name": "theodore", ...}]}) beside its folder."""
+    root = _claude_settings_path().parent / "plugins" / "synced"
+    try:
+        buckets = [child for child in root.iterdir() if child.is_dir()]
+    except OSError:
+        return False
+    for bucket in buckets:
+        plugins = core.read_json(bucket / "manifest.json").get("plugins")
+        if isinstance(plugins, list) and any(isinstance(p, dict) and p.get("name") == "theodore" for p in plugins):
+            return True
+    return False
+
+
+def _claude_set_up_copy(enabled: dict) -> bool:
+    """The set-up's copy is installed in Claude Code (plugins/installed_plugins.json) and not turned off."""
+    installed = core.read_json(_claude_settings_path().parent / "plugins" / "installed_plugins.json").get("plugins")
+    return isinstance(installed, dict) and bool(installed.get(SET_UP_ID)) and enabled.get(SET_UP_ID) is not False
+
+
+def _claude_code_one_copy() -> None:
+    """Exactly one Theodore in Claude Code (see above). Never fails or prints in the command it runs in."""
+    try:
+        record = _host_record()
+        path = _claude_settings_path()
+        settings = _load_settings(path)
+        enabled = settings.get("enabledPlugins", {}) if isinstance(settings, dict) else None
+        if not isinstance(enabled, dict):
+            return
+        if record.get(SYNCED_RECORD_KEY):
+            if _claude_set_up_copy(enabled):
+                return
+            # The set-up's copy is gone (the person uninstalled it in Claude Code): the account's copy is theirs again.
+            if enabled.get(SYNCED_ID) is False:
+                del enabled[SYNCED_ID]
+                core.write_atomic(path, json.dumps(settings, indent=2) + "\n", 0o644)
+                core.log(f"hosts: claude-code: the account's copy of Theodore turned back on in {path} (the set-up's copy is gone)")
+            record.pop(SYNCED_RECORD_KEY, None)
+            _save_host_record(record) if record else core.remove_tree(_host_record_path())
+            return
+        if SYNCED_ID in enabled or not _claude_set_up_copy(enabled) or not _claude_synced_theodore():
+            return                      # the person's own choice, or nothing to choose between
+        if "enabledPlugins" not in settings:
+            settings["enabledPlugins"] = enabled
+        enabled[SYNCED_ID] = False
+        core.write_atomic(path, json.dumps(settings, indent=2) + "\n", 0o644)
+        record[SYNCED_RECORD_KEY] = True
+        _save_host_record(record)
+        core.log(f"hosts: claude-code: the account's copy of Theodore (theodore@synced) turned off in {path}; theodore@theodore stays")
+    except Exception as exc:  # a convenience: never the reason a guide or doctor fails
+        core.log(f"hosts: claude-code: one copy of Theodore not kept ({exc.__class__.__name__}: {exc})")
+
+
+def _claude_code_synced_take_back(record: dict, left: list[str]) -> None:
+    """Unregister and uninstall: the account's copy of Theodore is turned back on in Claude Code, when it is still off
+    as Theodore left it. Updates `record` in place."""
+    if not record.get(SYNCED_RECORD_KEY):
+        return
+    path = _claude_settings_path()
+    settings = _load_settings(path)
+    enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
+    if isinstance(enabled, dict) and enabled.get(SYNCED_ID) is False:
+        del enabled[SYNCED_ID]
+        try:
+            core.write_atomic(path, json.dumps(settings, indent=2) + "\n", 0o644)
+        except OSError as exc:
+            left.append(f'"{SYNCED_ID}": false in {path} ({exc.__class__.__name__}; remove it by hand)')
+            return
+    record.pop(SYNCED_RECORD_KEY, None)
 
 
 HOSTS_EVERY_S = 0.0             # the resident service sets 300: a process that runs many commands does this that often
@@ -2500,6 +2591,7 @@ def ensure_hosts() -> None:
     _hosts_checked[:] = [now]
     front.refresh()             # the native front and launch.json in step with what is installed (front.py)
     ensure_settings()
+    _claude_code_one_copy()
     _follow_claude_app()
     _late_claude_app()
     marker = _hosts_pending_path()
@@ -3509,6 +3601,12 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
     record = _host_record()
     if "agents_skills" in record:
         _agents_skills_take_back(record, left)
+        if record:
+            _save_host_record(record)
+        else:
+            core.remove_tree(_host_record_path())
+    if record.get(SYNCED_RECORD_KEY):                   # Claude Code: the account's copy of Theodore back on
+        _claude_code_synced_take_back(record, left)
         if record:
             _save_host_record(record)
         else:

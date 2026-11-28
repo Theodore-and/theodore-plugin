@@ -560,17 +560,26 @@ class Desktop(McpCase):
 
 
 class PluginServerInTheApp(McpCase):
-    """A Claude account with Theodore's plugin on: the plugin's own server also runs in the app's chat. There it is
-    never a second Theodore: no tool when the app runs Theodore's entry, else the chat's one tool. Claude Code keeps
+    """A Claude account with Theodore's plugin on: the plugin's own server also runs in the app's chat. Theodore is never
+    two servers there, and the plugin's is preferred (only a plugin's server can hand files into a chat; the
+    coordinator's rule, 28 Nov): the plugin's server always gives the chat's one tool, and Theodore's own entry
+    (`--for claude-desktop`) gives none while the app's signed-in account has the plugin. Claude Code and Codex keep
     the plugin's tools."""
 
-    def start(self, client: str, entry: bool):
-        home = self.box.tmp / f"home-{client}-{entry}"
+    ACCOUNT = "4428af27-0000-4000-8000-000000000001"
+
+    def start(self, client: str, entry: bool, plugin: bool = False, args: tuple = ()):
+        home = self.box.tmp / f"home-{client}-{entry}-{plugin}-{len(args)}"
         folder = home / "Library" / "Application Support" / "Claude" if sys.platform == "darwin" else home / "AppData" / "Roaming" / "Claude"
         folder.mkdir(parents=True)
         if entry:
             (folder / "claude_desktop_config.json").write_text(json.dumps({"mcpServers": {"theodore": {"command": "x", "args": ["mcp", "--for", "claude-desktop"]}}}))
-        server = Server(self, env={"HOME": str(home), "APPDATA": str(home / "AppData" / "Roaming")})
+        (folder / "config.json").write_text(json.dumps({"lastKnownAccountUuid": self.ACCOUNT}))
+        listed = folder / "plugin-list" / self.ACCOUNT / "698d7e55-0000-4000-8000-000000000002" / "plugins.json"
+        listed.parent.mkdir(parents=True)
+        plugins = [{"id": "theodore@theodore-plugin", "name": "theodore", "enabled": True, "installPath": "/x"}] if plugin else []
+        listed.write_text(json.dumps({"plugins": plugins}))
+        server = Server(self, env={"HOME": str(home), "APPDATA": str(home / "AppData" / "Roaming")}, args=args)
         self.addCleanup(lambda: server.proc.poll() is None and server.proc.kill())
         server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": client, "version": "1"}})
         return server
@@ -579,50 +588,34 @@ class PluginServerInTheApp(McpCase):
     def test_one_server_and_one_tool_whichever_way_theodore_reaches_the_chat(self):
         self.sign_in()
         names = lambda server: [t["name"] for t in server.send("tools/list")["result"]["tools"]]
-        with_entry = self.start("claude-ai", True)
-        self.assertEqual(names(with_entry), [], "the app's own Theodore entry serves the tool: the plugin's server is silent")
-        self.assertIn("unknown tool", with_entry.call("specimen", file="cover-01.jpg")["content"][0]["text"])
-        without = self.start("Claude Desktop", False)
+        beside_entry = self.start("claude-ai", True, plugin=True)
+        self.assertEqual(names(beside_entry), ["theodore"], "the account's plugin is preferred: its server serves, entry or not")
+        without = self.start("Claude Desktop", False, plugin=True)
         self.assertEqual(names(without), ["theodore"], "no entry: the plugin's server is the chat's one tool")
         code = self.start("claude-code", True)
         self.assertEqual(sorted(names(code)), ["guide", "list", "pptx", "specimen", "theodore"], "Claude Code keeps the plugin's tools")
-        agent = self.start("local-agent-mode-plugin:theodore:theodore", True)      # as the app names the plugin's server
-        self.assertEqual(names(agent), [], "the app's agent mode is the app too: silent beside Theodore's entry")
-        agent_alone = self.start("local-agent-mode-theodore", False)
-        self.assertEqual(names(agent_alone), ["theodore"])
+        agent = self.start("local-agent-mode-plugin:theodore:theodore", True, plugin=True)      # as the app names the plugin's server
+        self.assertEqual(names(agent), ["theodore"], "the app's agent mode is the app too")
         codex = self.start("codex-mcp-client", True)
         self.assertEqual(sorted(names(codex)), ["guide", "list", "pptx", "specimen", "theodore"], "Codex keeps the plugin's tools")
-        for server in (with_entry, without, code, agent, agent_alone, codex):
+        for server in (beside_entry, without, code, agent, codex):
             server.close()
         log = (self.box.home / "logs" / "client.log").read_text(encoding="utf-8")
         self.assertIn("mcp initialize: client local-agent-mode-plugin:theodore:theodore (for plugin)", log)
 
     @unittest.skipUnless(sys.platform == "darwin", "the app's configuration folder as on macOS")
-    def test_an_entry_the_running_app_has_not_read_yet_leaves_the_plugin_server_serving(self):
-        """The app reads its configuration only when it starts (7.37095.0). An entry Theodore wrote after the app started
-        (the set-up from the app's Code tab, or the entry written when the app came after the set-up) serves nothing
-        until the app is opened again; the plugin's server stays the chat's one tool until then (lane cowork, 28 Nov)."""
+    def test_theodores_own_entry_gives_no_tool_while_the_account_has_the_plugin(self):
+        """Before 0.5.5 the entry's server always served, and the plugin's server was the one that went quiet: a chat
+        had two Theodores, or none while the app had not read a new entry."""
         self.sign_in()
-        home = self.box.tmp / "home-unread"
-        config = home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
-        config.parent.mkdir(parents=True)
-        config.write_text(json.dumps({"mcpServers": {"theodore": {"command": "x", "args": ["mcp", "--for", "claude-desktop"]}}}))
-        record = self.box.home / "state" / "host-settings.json"
-        record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(json.dumps({"claude_desktop": {str(config): {"ours": True, "written_at": 2000.0}}}))
-
-        def tools_when_the_app_started(at: str) -> list[str]:
-            server = Server(self, env={"HOME": str(home), "THEODORE_TEST_CLAUDE_APP_STARTED": at})
-            self.addCleanup(lambda: server.proc.poll() is None and server.proc.kill())
-            server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-ai", "version": "1"}})
-            names = [t["name"] for t in server.send("tools/list")["result"]["tools"]]
+        names = lambda server: [t["name"] for t in server.send("tools/list")["result"]["tools"]]
+        with_plugin = self.start("claude-ai", True, plugin=True, args=("--for", "claude-desktop"))
+        self.assertEqual(names(with_plugin), [], "the signed-in account has the plugin: its server is Theodore's one server")
+        self.assertIn("unknown tool", with_plugin.call("theodore", action="begin")["content"][0]["text"])
+        alone = self.start("local-agent-mode-theodore", True, plugin=False, args=("--for", "claude-desktop"))
+        self.assertEqual(names(alone), ["theodore"], "no plugin on the account: the entry is the route, as before")
+        for server in (with_plugin, alone):
             server.close()
-            return names
-
-        self.assertEqual(tools_when_the_app_started("1000"), ["theodore"],
-                         "the app started before the entry was written: the plugin's server is the chat's tool")
-        self.assertEqual(tools_when_the_app_started("3000"), [],
-                         "opened again since: the app serves its entry and the plugin's server is silent, as before")
 
 
 APP_TELL = ("TELL THE USER: Theodore is set up and ready for your presentations here. To have it used for every presentation "
