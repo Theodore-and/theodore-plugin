@@ -334,9 +334,17 @@ def check_folder(raw) -> Path:
     return folder
 
 
+def render_roots() -> list[Path]:
+    """Where a chat's pictures are written: the engine's per-user cache, and the page store and its grids in the work
+    folder of the chat's own THEODORE_HOME (sandbox_home()/work), where the 2.0 renderer keeps them. Measured in the
+    Claude app's chat on 28 Nov (engine rc.41): apply and render named pages there, and none came back as an image."""
+    work = sandbox_home() / "work"
+    return [cache_root(), _real(work / "pages"), _real(work / "thumbs")]
+
+
 def _roots(folder: Path, *, write: bool) -> list[Path]:
     roots = [folder, *[f for f in FOLDERS if f != folder]]
-    return roots if write else roots + [cache_root()]
+    return roots if write else roots + render_roots()
 
 
 def _engine_docs() -> Path | None:

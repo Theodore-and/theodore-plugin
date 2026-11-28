@@ -490,6 +490,13 @@ class Desktop(McpCase):
         (spaced / "slide 2.jpg").write_bytes(JPEG)
         found = server.call("theodore", action="run", folder=str(folder), args=["render", str(spaced / "slide 2.jpg")])
         self.assertEqual([base64.b64decode(b["data"]) for b in found["content"] if b["type"] == "image"], [JPEG])
+        # the 2.0 renderer's pages, in the work folder of the chat's own Theodore home (lane chatproof, engine rc.41:
+        # apply and render named them there and no image came back)
+        page = self.box.home / "state" / "chat" / "work" / "pages" / "a5a6599d" / "4d" / "4db1.jpg"
+        page.parent.mkdir(parents=True)
+        page.write_bytes(JPEG)
+        paged = server.call("theodore", action="run", folder=str(folder), args=["render", str(page)])
+        self.assertEqual([base64.b64decode(b["data"]) for b in paged["content"] if b["type"] == "image"], [JPEG])
         quiet = server.call("theodore", action="run", folder=str(folder), args=["render", "slide-1.jpg"], images=False)
         self.assertFalse([b for b in quiet["content"] if b["type"] == "image"])
         wrote = server.call("theodore", action="write", folder=str(folder), path="notes/design.md", content="# Design\nline\n")
