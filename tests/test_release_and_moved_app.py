@@ -122,6 +122,15 @@ class TheClaudeAppMovedItsData(unittest.TestCase):
         self.assertEqual(list(record[desktop.RECORD_KEY]), [str(new)])
         self.assertTrue(desktop.entry_present())
 
+    def test_the_apps_own_msix_package_folder_is_found_before_the_move(self):
+        """The app's own MSIX names its family AnthropicPBC.Claude_<hash> (a Windows desktop app's Code tab, 28 Nov):
+        its package folder holds the app's data before the move, as the Store build's Claude_<hash> did."""
+        own = self.local / "Packages" / "AnthropicPBC.Claude_0abc1def2ghj3" / "LocalCache" / "Roaming" / "Claude"
+        self.config(own, {"preferences": {}})
+        self.assertEqual(desktop.config_dirs(), [own])
+        self.assertEqual(desktop.register({}), ["claude-desktop: registered for the Claude app's chats"])
+        self.assertIn("theodore", self.servers(own / "claude_desktop_config.json"))
+
     def test_the_roaming_folder_the_app_left_is_skipped_too(self):
         self.leave(self.roaming / "Claude")
         self.config(self.new, {})

@@ -15,6 +15,27 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when r
 from support import ClientCase, engine_zip, status_lines  # noqa: E402
 
 
+class HelpOnACommand(ClientCase):
+    """`theodore report --help` gives the command's form (a real session, 28 Nov, was answered "THEODORE USAGE: the
+    following arguments are required: --kind, --title", and wrote its report from the skill's text instead); any
+    client command's --help prints its line of the help and does nothing else."""
+
+    def test_report_help_is_its_form_not_a_usage_error(self):
+        out = self.client("report", "--help")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("report --kind bug|feedback --title T --details D|--details-file F", out.stdout)
+        self.assertIn("--details-file", out.stdout)
+        self.assertNotIn("THEODORE USAGE", out.stdout)
+        self.assertNotIn("prefs add", out.stdout)               # its own line, not the whole help
+
+    def test_help_on_a_command_that_acts_does_nothing_but_print(self):
+        before = sorted(p.name for p in self.box.home.rglob("*") if p.name != "client.log")
+        out = self.client("hosts", "register", "--help")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("hosts register | unregister", out.stdout)
+        self.assertEqual(before, sorted(p.name for p in self.box.home.rglob("*") if p.name != "client.log"))
+
+
 class DetailsOfSeveralLines(ClientCase):
     """A report's details of more than one line come from a file or standard input: cmd cuts an argument at its first
     line feed (the first Windows user's report arrived ten times, its details ending in the launcher's own text)."""
