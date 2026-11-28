@@ -103,6 +103,8 @@ DESKTOP_BINDINGS = DESKTOP_BINDINGS.format(role="")
 # skill, or the launcher. This tool's guide action finds the section by its name.
 SERVICE_SECTION_CALL = re.compile(r'call the Theodore guide tool with skill "[a-z-]+" and section "([A-Za-z0-9_-]{1,64})" '
                                   r'\(or run the launcher: `guide [a-z-]+ [A-Za-z0-9_-]{1,64}`\)')
+LAUNCHER_GUIDE = re.compile(r'(?:\brun )?(?:"[^"\n]*theodore(?:\.cmd)?"|(?<![\w/\\])theodore(?:\.cmd)?|[^\s"`]*[/\\]theodore(?:\.cmd)?) '
+                            r'guide (deck-design|pptx)(?: (<section>|[A-Za-z0-9][A-Za-z0-9_-]{0,63}))?( --role slide)?(?![\w-])')
 SERVICE_LAUNCHER_LINES = ("Run the Theodore launcher (scripts/theodore in the folder of either Theodore skill; scripts\\theodore.cmd "
                           "on Windows) with:", "Run the Theodore launcher you used to get these instructions with:")
 DESKTOP_LAUNCHER_LINE = (f'Call the {DESKTOP_TOOL} tool with action "report" and, as its fields kind, title, details, verb, code '
@@ -172,6 +174,10 @@ def desktop_text(text: str, begin: bool = False) -> str:
     # (service/chat.py, account.finish_pending).
     out = LOGIN_FINISH_STEP.sub(f'call {DESKTOP_TOOL} again with the same action: it finishes the sign-in itself', out)
     out = LOGIN_START_STEP.sub(f'call {DESKTOP_TOOL} with action "check" and follow what it answers', out)
+    # A guide command in the launcher's form (a missing section's answer names one) as this tool's call: the section,
+    # or the skill's own name for its entry text (service/chat.py), and the role (lane chatproof, 28 Nov).
+    out = LAUNCHER_GUIDE.sub(lambda m: f'call {DESKTOP_TOOL} with action "guide" and section "{m.group(2) or m.group(1)}"'
+                                       + (' and role "slide"' if m.group(3) else ""), out)
     # The remote connector's own names stay where a text sends the assistant to that connector (CONNECTOR_REQUIRED).
     out = re.sub(r"(?<!connector's )`?theodore_(begin|guide|specimen|report|preference_add|preference_list|preference_remove)`?",
                  lambda m: f'`{DESKTOP_TOOL}` with action "{m.group(1)}"', out)

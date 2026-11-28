@@ -327,6 +327,30 @@ class ClaudeDesktop(McpCase):
         self.assertIn("guide deck-design has no section 'no-such-part'", neither["content"][0]["text"])
         server.close()
 
+    def test_the_studio_agents_first_calls_from_a_chat_reach_its_entry_texts(self):
+        """Lane chatproof (28 Nov, the Claude app's chat): the studio agent's text names `theodore guide deck-design
+        --role slide` and `theodore guide pptx --role slide` (or this tool's guide with role "slide"); its first five calls
+        asked for sections "deck-design" and "pptx" and were refused, and the refusal named a launcher command. A
+        skill's name is now its entry text, begin and manual take the role, and a refusal names this tool's call."""
+        self.sign_in()
+        self.api.guides["deck-design"][""] = "# Deck design\n<!-- theodore:if lead -->\nLEAD ONLY\n<!-- theodore:end -->\nFOR EVERY ROLE\n"
+        self.api.guides["deck-design"]["critique"] = "CRITIQUE TEXT\n"
+        server = self.server(args=("--for", "claude-desktop"))
+        for call in ({"action": "guide", "section": "deck-design", "role": "slide"}, {"action": "begin", "role": "slide"}):
+            with self.subTest(call=call):
+                answer = server.call("theodore", **call)
+                self.assertFalse(answer.get("isError"), answer)
+                self.assertIn("FOR EVERY ROLE", answer["content"][0]["text"])
+                self.assertNotIn("LEAD ONLY", answer["content"][0]["text"], "the slide's text, not the lead's")
+        self.assertIn("LEAD ONLY", server.call("theodore", action="begin")["content"][0]["text"])
+        pptx = server.call("theodore", action="guide", section="pptx", role="slide")["content"][0]["text"]
+        self.assertNotIn("has no section", pptx, "the build instructions' entry (no engine here, so it waits for set-up)")
+        missing = server.call("theodore", action="guide", section="no-such-part", role="slide")
+        self.assertTrue(missing.get("isError"))
+        self.assertNotIn("run theodore guide", missing["content"][0]["text"])
+        self.assertIn('call theodore with action "guide" and section "deck-design" and role "slide"', missing["content"][0]["text"])
+        server.close()
+
     def test_the_build_manuals_launcher_sentences_are_said_for_this_tool(self):
         """The build manual comes as the launcher prints it. From a chat, the two sentences that name a launcher or a
         tool with a skill name this tool's guide action instead (the wording is the service's and the engine's)."""

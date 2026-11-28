@@ -1020,11 +1020,11 @@ def bindings(docs: Path | None) -> str:
     ])
 
 
-def manual() -> dict:
+def manual(role: str | None = None) -> dict:
     """The engine's build instructions (skills/pptx/SKILL.md, every part) with the chat's bindings in place of the
-    launcher's."""
+    launcher's; for role "slide", the text an agent given one slide reads."""
     from . import mcp
-    text = mcp._pptx_manual()
+    text = mcp._pptx_manual(role if role == "slide" else None)
     docs = _engine_docs()
     lines = text.split("\n")
     out, skipping = [], False
