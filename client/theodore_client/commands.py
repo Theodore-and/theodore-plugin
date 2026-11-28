@@ -1700,6 +1700,28 @@ def refresh_stable_launcher() -> str | None:
     return core.refresh_stable_launcher(sources)
 
 
+def update_check_job() -> int:
+    """Background (install.check_updates_when_due, from a command or the MCP server when no service runs this): the
+    update check as the service's clock runs it, when it is still due (another process may have run it meanwhile). A
+    moved channel's mark is taken first, as the service's clock takes it, so it starts one check, not one per command.
+    What the check learns that must stop the assistant (a withdrawn engine, a plugin too old) is kept in the update
+    state and said by the next command; nothing is printed here."""
+    job = Job(install.UPDATE_CHECK_JOB)
+    job.begin("check")
+    try:
+        if install.update_due():
+            if install.update_state().get("nudge_pending"):
+                install.save_update_state(nudge_pending=False)
+            install.check_updates(force=False, wait=0.0, timeout=10.0)
+    except Status as status:
+        core.log(f"update check: {status.name}: {status.summary}")
+    except Exception as exc:  # noqa: BLE001  logged, filed only when it is Theodore's own (faults.machine_condition)
+        core.log(f"update check: {exc.__class__.__name__}: {exc}")
+        faults.job_failed("update-check", exc)
+    job.finish()
+    return 0
+
+
 def plugin_update_job() -> int:
     """Background: bring the plugin's files up to the published version in each assistant Theodore is registered in,
     through that assistant's own command (see install.py, "How a release reaches a user"). Records per assistant

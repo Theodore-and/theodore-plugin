@@ -608,6 +608,10 @@ class SideBySide(McpCase):
         super().setUp()
         self.api.bundle_usage = False           # the log-in answer says the usage switch: no first refresh in a call
         self.sign_in()
+        # Checked for updates a moment ago: a due check (0.5.5: every call asks) would open a connection of its own.
+        now = int(time.time())
+        state = self.box.home / "state" / "update.json"
+        state.write_text(json.dumps({**(json.loads(state.read_text()) if state.exists() else {}), "last_check": now, "last_attempt": now}))
         for i in range(5):
             self.api.guides["deck-design"][f"part{i}"] = f"TEXT {i}\n"
 

@@ -1,0 +1,213 @@
+"""The update check is due by the wall clock kept on disk, and every entry point asks (client 0.5.5).
+
+Before, it ran only at a session's first skill load and on the service's six-hour clock counted from its start: the
+owner's computer (28 Nov) sat on client 0.5.2 with its last check 34 hours old, its service restarted often and used
+through the tools. Now: six hours since the last check or attempt by any process (update.json), a moved channel or an
+engine downloaded and not applied make it due; each command, the MCP server's start, every call the service answers
+and the service's own clock ask; not due costs a stat and no network; due, the check starts without anyone waiting."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
+import support  # noqa: E402,F401  (puts the client on the path)
+from support import ClientCase  # noqa: E402
+from theodore_client import core, install  # noqa: E402
+
+HOURS = 3600
+
+
+class HomeCase(unittest.TestCase):
+    def setUp(self):
+        home = Path(tempfile.mkdtemp(prefix="theodore-due-"))
+        self.addCleanup(shutil.rmtree, home, True)
+        (home / "bin").mkdir()
+        (home / "bin" / "launcher.json").write_text(json.dumps({"api_base": "http://127.0.0.1:9", "dl_base": "http://127.0.0.1:9"}))
+        (home / "bin" / ("theodore.cmd" if core.IS_WINDOWS else "theodore")).write_text("")
+        saved = (core._HOME, core._CONFIG)
+        core._HOME, core._CONFIG = core.Home(home), None
+        self.addCleanup(lambda: setattr(core, "_HOME", saved[0]) or setattr(core, "_CONFIG", saved[1]))
+        self.enterContext(mock.patch.dict(os.environ, {"THEODORE_HOME": str(home)}))
+        self.addCleanup(install.set_update_hook, None)
+        self.home = home
+
+    def checked(self, hours_ago: float, **more) -> None:
+        when = int(time.time() - hours_ago * HOURS)
+        install.save_update_state(last_check=when, last_attempt=when, **more)
+
+
+class DueByTheClockOnDisk(HomeCase):
+    def test_six_hours_since_the_last_check_or_attempt_whoever_made_it(self):
+        self.assertTrue(install.update_due(), "never checked")
+        self.checked(5.9)
+        self.assertFalse(install.update_due())
+        self.checked(34)                                    # the owner's computer
+        self.assertTrue(install.update_due())
+        install.save_update_state(last_attempt=int(time.time()))        # an attempt that failed counts
+        self.assertFalse(install.update_due())
+
+    def test_a_moved_channel_and_an_engine_waiting_to_be_applied_are_due_at_once(self):
+        self.checked(0)
+        install.nudge_update("1.0.0-rc.42")
+        self.assertTrue(install.update_due())
+        install.save_update_state(nudge_pending=False)
+        self.checked(0)
+        self.assertFalse(install.update_due())
+        install.save_update_state(pending={"version": "1.0.0-rc.42", "sha256": "x"})
+        self.assertTrue(install.update_due())
+        with mock.patch.object(core.Job, "alive", return_value=True):
+            self.assertFalse(install.update_due(), "still downloading: its job applies it")
+
+    def test_not_due_is_a_stat_and_starts_nothing(self):
+        self.checked(1)
+        with mock.patch.object(core.Job, "spawn") as spawn, mock.patch.object(install, "fetch_channel_manifest") as fetch:
+            self.assertFalse(install.check_updates_when_due())
+        spawn.assert_not_called()
+        fetch.assert_not_called()
+
+    def test_due_it_starts_one_detached_check_and_never_waits(self):
+        self.checked(34)
+        with mock.patch.object(core.Job, "spawn") as spawn, mock.patch.object(core.Job, "alive", return_value=False):
+            self.assertTrue(install.check_updates_when_due())
+        spawn.assert_called_once_with(["update", "--check-job"])
+        with mock.patch.object(core.Job, "spawn") as spawn, mock.patch.object(core.Job, "alive", return_value=True):
+            self.assertFalse(install.check_updates_when_due(), "one at a time")
+        spawn.assert_not_called()
+
+    def test_in_the_service_it_wakes_the_services_clock_instead(self):
+        self.checked(34)
+        woken = []
+        install.set_update_hook(lambda: woken.append(1))
+        with mock.patch.object(core.Job, "spawn") as spawn:
+            self.assertTrue(install.check_updates_when_due())
+        self.assertEqual(woken, [1])
+        spawn.assert_not_called()
+
+    def test_never_in_a_cloud_sandbox_and_never_raises(self):
+        self.checked(34)
+        with mock.patch.object(core, "cloud_sandbox", return_value=True), mock.patch.object(core.Job, "spawn") as spawn:
+            self.assertFalse(install.check_updates_when_due())
+        spawn.assert_not_called()
+        with mock.patch.object(install, "update_state", side_effect=OSError("disk")):
+            self.assertFalse(install.check_updates_when_due())
+
+
+class TheServicesClock(HomeCase):
+    def clock(self, running: int = 0):
+        from theodore_client.service import timers
+        service = mock.Mock()
+        service.draining = False
+        service.router.running = running
+        clock = timers.Timers(service)
+        return clock, service
+
+    def test_it_asks_a_minute_after_its_start_and_then_every_minute_whatever_its_age(self):
+        from theodore_client.service import timers
+        clock, _service = self.clock()
+        update = [job for job in clock._jobs if job[1] == clock._updates_when_due]
+        self.assertEqual(len(update), 1)
+        self.assertEqual(update[0][0], timers.UPDATE_EVERY_S)
+        self.assertLessEqual(update[0][2] - time.monotonic(), 16.0, "soon after the service starts, not six hours after")
+        self.assertLessEqual(timers.UPDATE_EVERY_S, 60.0)
+
+    def test_due_and_idle_it_checks_once_busy_it_waits_for_the_call(self):
+        self.checked(34)
+        clock, service = self.clock(running=1)
+        clock._due = mock.Mock()
+        with mock.patch.object(install, "check_updates") as check:
+            clock._updates_when_due()
+            check.assert_not_called()
+            clock._due.set.assert_called_once()                 # asked again at the next tick
+            service.router.running = 0
+            clock._updates_when_due()
+            check.assert_called_once()
+            self.assertFalse(check.call_args.kwargs["force"])
+        self.checked(0)
+        with mock.patch.object(install, "check_updates") as check:
+            clock._updates_when_due()
+            check.assert_not_called()
+
+    def test_a_moved_channel_stays_with_the_nudge_rule(self):
+        self.checked(0)
+        install.nudge_update("1.0.0-rc.42")
+        clock, _service = self.clock()
+        with mock.patch.object(install, "check_updates") as check:
+            clock._updates_when_due()
+            check.assert_not_called()
+            clock._nudged()
+            check.assert_called_once()
+            self.assertTrue(check.call_args.kwargs["force"])
+
+    def test_every_call_the_service_answers_asks_the_chat_tools_too(self):
+        from theodore_client.service import tools
+        call = mock.Mock(tool="chat", env={}, host="claude-desktop", session="s", client_role="relay", proxy=None)
+        with mock.patch.object(install, "check_updates_when_due") as asked, \
+                mock.patch.dict(tools.HANDLERS, {"chat": lambda service, call: 0}):
+            tools.run(mock.Mock(), call)
+        asked.assert_called_once()
+
+
+class EveryEntryPoint(ClientCase):
+    """Against the fake service, in their own processes, as on a computer: what a restart cannot reset."""
+
+    def manifest_calls(self) -> int:
+        return len([r for r in self.api.requests if "releases" in r["path"] and "manifest" in r["path"]])
+
+    def set_checked(self, hours_ago: float, **more) -> None:
+        path = self.box.home / "state" / "update.json"
+        state = json.loads(path.read_text()) if path.exists() else {}
+        when = int(time.time() - hours_ago * HOURS)
+        state.update(last_check=when, last_attempt=when, **more)
+        path.write_text(json.dumps(state))
+
+    def update_state(self) -> dict:
+        return json.loads((self.box.home / "state" / "update.json").read_text())
+
+    def test_any_command_starts_the_check_when_it_is_due_and_only_then(self):
+        self.ready()
+        self.set_checked(34)
+        before = self.manifest_calls()
+        self.client("status")                 # not a skill load, not a guide: before 0.5.5 this never checked
+        self.box.wait_jobs()
+        self.assertEqual(self.manifest_calls(), before + 1)
+        self.assertGreater(self.update_state()["last_check"], time.time() - 120)
+        self.client("status")
+        self.client("version")
+        self.box.wait_jobs()
+        self.assertEqual(self.manifest_calls(), before + 1, "not due again for six hours, in any process")
+
+    def test_the_mcp_servers_start_starts_it(self):
+        self.ready()
+        self.set_checked(34)
+        before = self.manifest_calls()
+        self.client("mcp")                    # the host starts the server; it ends with its input
+        self.box.wait_jobs()
+        self.assertEqual(self.manifest_calls(), before + 1)
+
+    def test_a_moved_channel_is_checked_by_the_next_command_once(self):
+        self.ready()
+        self.set_checked(0, nudge_pending=True)
+        state = self.update_state()
+        state.update(last_check=0, last_attempt=0)
+        (self.box.home / "state" / "update.json").write_text(json.dumps(state))
+        before = self.manifest_calls()
+        self.client("status")
+        self.box.wait_jobs()
+        self.assertEqual(self.manifest_calls(), before + 1)
+        self.assertFalse(self.update_state().get("nudge_pending"), "taken by the check, not one check per command")
+        self.client("status")
+        self.box.wait_jobs()
+        self.assertEqual(self.manifest_calls(), before + 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

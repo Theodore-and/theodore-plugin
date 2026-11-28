@@ -89,6 +89,7 @@ def _parser():
     mode.add_argument("--engine-job", action="store_true")
     mode.add_argument("--plugin-job", action="store_true")
     mode.add_argument("--client-job", nargs="+")         # version sha256 runtime-id [issued]
+    mode.add_argument("--check-job", action="store_true")      # the due check an entry point starts (install.check_updates_when_due)
     rn = sub.add_parser("repin", add_help=False)
     rn.add_argument("workspace")
     rp = sub.add_parser("report", add_help=False)
@@ -189,6 +190,8 @@ def _dispatch(argv: list[str]) -> int:
             return commands.client_update_job(*args.client_job)
         if args.plugin_job:
             return commands.plugin_update_job()
+        if args.check_job:
+            return commands.update_check_job()
         action = "check" if args.check else "rollback" if args.rollback else "pin" if args.pin else "unpin" if args.unpin \
             else "reset" if args.reset_state \
             else "channel" if args.channel else "apply"
@@ -312,6 +315,9 @@ def main(argv: list[str] | None = None) -> int:
             blocked = status
         with contextlib.suppress(Exception):
             account.register_disk_secrets()
+        if blocked is None:
+            from . import install
+            install.check_updates_when_due()     # the MCP server's start: due by the clock on disk, a detached check
         rest = argv[1:]
         for_host = rest[rest.index("--for") + 1] if "--for" in rest[:-1] else None
         plugin_root = rest[rest.index("--plugin-root") + 1] if "--plugin-root" in rest[:-1] else None
@@ -320,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         from .service import control
         return control.stop()
     if argv[:1] == ["session-start"]:   # the plugin's hook: reads Theodore's session note only; silent, exit 0, no network unless resumed
-        from . import sessions
+        from . import sessions               # not an update entry point: the hook's promise is no network but a resume's
         return sessions.session_start()
     if argv[:1] == ["skill"]:       # injected into a skill by the host: whatever happens, exit 0 with something to act on
         code = _main(argv)
@@ -358,6 +364,9 @@ def _main(argv: list[str]) -> int:
     withdraw.resume()       # Theodore's files, when the service ended this computer's access and they are still here
     if argv[:1] and argv[0] not in _NO_USAGE_FLUSH:
         usage.send_in_background()      # a detached send when the oldest waiting line is 15 minutes old; never waits
+    if argv[:1] and argv[0] not in _NO_UPDATE_CHECK and not any(a.endswith("-job") or a in ("--job", "--send") for a in argv[1:]):
+        from . import install
+        install.check_updates_when_due()    # due by the clock on disk: a detached check; not due, a stat (install.py)
     code = _run(argv)
     withdraw.resume()       # learned by this command: removed now that it is done (never while an engine runs)
     last = core.last_emitted()
@@ -369,6 +378,10 @@ def _main(argv: list[str]) -> int:
 # Commands that never send the usage counts at their start: the one that shows them, and those that end the sign-in or
 # the installation (logout and uninstall remove the ledger).
 _NO_USAGE_FLUSH = ("usage", "logout", "uninstall", "install-plugin", "licence-check", "help", "-h", "--help")
+# Commands that never start the due update check: those that check, set up or remove the installation themselves, the
+# sign-in's own steps, the installer's, and the jobs (`--job`, `--*-job`, `--send`).
+_NO_UPDATE_CHECK = ("update", "setup", "uninstall", "install-plugin", "licence-check", "usage", "logout", "login", "activate",
+                    "welcome", "hosts", "help", "-h", "--help")
 
 
 def _run(argv: list[str]) -> int:
