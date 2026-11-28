@@ -605,6 +605,17 @@ class EngineError(Exception):
     pass
 
 
+# Beside an installed engine: the verbs its usage line lists (`pptx --help`, read by the self-test at install).
+ENGINE_VERBS_FILE = ".theodore-verbs.json"
+_USAGE_CHOICES = re.compile(r"\{([a-z][a-z0-9_-]*(?:,[a-z][a-z0-9_-]*)+)\}")
+
+
+def usage_verbs(text: str) -> list[str]:
+    """The subcommands an argparse usage line lists ({start,apply,...}); empty when there is none."""
+    found = _USAGE_CHOICES.search(text or "")
+    return found.group(1).split(",") if found else []
+
+
 def _self_test(directory: Path, runtime_id: str) -> None:
     script = directory / "skills" / "pptx" / "scripts" / "pptx.py"
     if not script.is_file():
@@ -616,6 +627,10 @@ def _self_test(directory: Path, runtime_id: str) -> None:
         raise EngineError(f"the engine did not start: {exc}") from None
     if done.returncode != 0:
         raise EngineError(f"the engine's self-test exited {done.returncode}: {core.child_text(done.stderr or done.stdout).strip()[-200:]}")
+    verbs = usage_verbs(core.child_text(done.stdout))
+    if verbs:           # what a chat may run is the engine's own list (chatbuild.engine_verbs), read without a start
+        with contextlib.suppress(OSError):
+            core.write_json(directory / ENGINE_VERBS_FILE, {"verbs": verbs})
     package = core.read_json(directory / "package.json")
     for name in (package.get("dependencies") or {}):
         if not (directory / "node_modules" / name / "package.json").is_file():

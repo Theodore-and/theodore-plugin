@@ -50,6 +50,49 @@ class Paths(unittest.TestCase):
         self.addCleanup(restore)
         self.folder = self.home / "Documents" / "decks"
 
+    def test_what_the_engine_writes_for_a_chat_can_be_read_and_shown_its_state_cannot(self):
+        """Lane chatproof (28 Nov, engine rc.41 in the Claude app's chat): pages, grids and zooms are printed from the
+        chat's own work folder and icon previews from the cache; a root list kept by kind missed the pages, then the
+        zooms. The rule is now one: what the engine may write for a chat, except that home's state (the licence copy)."""
+        chatbuild.FOLDERS.append(self.folder)
+        sandbox = chatbuild.sandbox_home()
+        kinds = {
+            "the workspace's note": self.folder / ".theodore" / "workspaces" / "deck" / "design.md",
+            "a part's block": self.folder / ".theodore" / "workspaces" / "deck" / "parts" / "s01" / "deck.js",
+            "a page": sandbox / "work" / "pages" / "a5a6599d" / "4d" / "4db1.jpg",
+            "a grid": sandbox / "work" / "thumbs" / "grid-1.jpg",
+            "a zoom": sandbox / "work" / "scratch" / "zoom" / "zoom-s001-1.jpg",
+            "a later engine's picture": sandbox / "work" / "anything-new" / "p.png",
+            "an icon preview": self.home / "cache" / "icon-previews" / "icon-bicycle-256.png",
+        }
+        for path in kinds.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(JPEG)
+        for kind, path in kinds.items():
+            self.assertEqual(chatbuild.resolve(str(path), self.folder), Path(os.path.realpath(path)), kind)
+        printed = json.dumps({"pictures": [{"path": str(p)} for p in kinds.values() if p.suffix in (".jpg", ".png")]})
+        self.assertEqual(len(chatbuild._images_in(printed, self.folder, 12)), 5)
+        licence = sandbox / "state" / "entitlement.json"
+        licence.parent.mkdir(parents=True, exist_ok=True)
+        licence.write_text("{}")
+        with self.assertRaises(core.Status):
+            chatbuild.resolve(str(licence), self.folder)
+
+    def test_the_verbs_are_the_engines_own(self):
+        """The engine's usage line is the source (recorded beside it by the install's self-test, so no engine starts for
+        it); the list in chatbuild only stands in for an engine installed before that record and for hidden aliases."""
+        self.assertEqual(chatbuild.install.usage_verbs("usage: pptx.py [-h] [--quiet]\n  {project,render,prepare,zap} ..."),
+                         ["project", "render", "prepare", "zap"])
+        engine = self.tmp / "engine"
+        engine.mkdir()
+        self.assertEqual(chatbuild.engine_verbs(engine), chatbuild.VERBS, "an engine without the record")
+        (engine / chatbuild.install.ENGINE_VERBS_FILE).write_text(json.dumps({"verbs": ["start", "zap", "not a verb!"]}))
+        verbs = chatbuild.engine_verbs(engine)
+        self.assertIn("zap", verbs, "a verb only the engine knows")
+        self.assertIn("split", verbs, "an alias the engine hides from its usage line")
+        self.assertNotIn("not a verb!", verbs)
+        self.assertEqual(chatbuild.engine_verbs(None), chatbuild.VERBS)
+
     def test_folders_a_deck_may_be_built_in(self):
         allowed = chatbuild.folder_allowed
         self.assertTrue(allowed(self.folder))
@@ -863,3 +906,41 @@ class DefaultFolder(unittest.TestCase):
         self.assertIn(f"the folder {named} cannot be written", status.summary)
         self.assertEqual(status.next_step, "ask the user for another folder, or leave folder out to use Theodore in the user's home folder.")
         self.assertEqual(chatbuild.NOTICE, [])
+
+
+class TaughtCommands(unittest.TestCase):
+    """Every engine command the texts teach (`pptx <verb>` in a code span or a code block of the build manual, the
+    deck-design texts and the studio agent) runs from a chat (lane chatproof, 28 Nov: `pptx prepare`, the method's
+    central step, was refused there). The texts are the engine repository's (served per call); this runs where a
+    checkout of it is beside this one (THEODORE_ENGINE_SRC names another)."""
+
+    def texts(self) -> list[Path]:
+        here = Path(__file__).resolve().parent.parent
+        named = os.environ.get("THEODORE_ENGINE_SRC")
+        roots = [Path(named)] if named else [p / "theodore-presentations" for p in list(here.parents)[:4]]
+        root = next((r for r in roots if (r / "skills" / "pptx" / "SKILL.md").is_file()), None)
+        if root is None:
+            self.skipTest("no engine checkout beside this one (set THEODORE_ENGINE_SRC)")
+        files = sorted((root / "skills" / "pptx").glob("*.md")) + sorted((root / "skills" / "pptx" / "references").glob("*.md"))
+        files += sorted((root / "skills" / "deck-design").rglob("*.md")) + [root / "agents" / "studio.md"]
+        files += sorted((Path(__file__).resolve().parent.parent / "plugins" / "theodore").rglob("*.md"))
+        return [f for f in files if f.is_file()]
+
+    def test_every_taught_engine_command_passes_the_chat_tools_check(self):
+        taught: dict[str, str] = {}
+        for path in self.texts():
+            text = path.read_text(encoding="utf-8")
+            code = re.findall(r"`([^`\n]+)`", text) + re.findall(r"```[^\n]*\n(.*?)```", text, re.S)
+            for chunk in code:
+                for verb in re.findall(r"(?:^|[\s(\"'])pptx ([a-z][a-z-]*)", chunk, re.M):
+                    taught.setdefault(verb, path.name)
+        self.assertIn("prepare", taught, "the scan reads the method's texts")
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        refused = {}
+        for verb, where in taught.items():
+            try:
+                chatbuild.check_args([verb], folder)
+            except core.Status as status:
+                refused[verb] = f"{where}: {status.summary}"
+        self.assertEqual(refused, {}, "taught by the texts, refused by the chat tool")
