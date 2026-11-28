@@ -2528,6 +2528,8 @@ def _claude_set_up_copy(enabled: dict) -> bool:
 def _claude_code_one_copy() -> None:
     """Exactly one Theodore in Claude Code (see above). Never fails or prints in the command it runs in."""
     try:
+        if _hosts_unregistered_path().exists():      # one rule for every registration Theodore makes by itself
+            return
         record = _host_record()
         path = _claude_settings_path()
         settings = _load_settings(path)

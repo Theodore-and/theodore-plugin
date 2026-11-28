@@ -246,6 +246,8 @@ class OneCopyInClaudeCode(ClientCase):
         self.assertIs(self.enabled().get("theodore@synced"), False)
         self.client("hosts", "unregister")
         self.assertNotIn("theodore@synced", self.enabled())
+        self.client("doctor")
+        self.assertNotIn("theodore@synced", self.enabled(), "never turned off again by itself after unregister")
 
 
 if __name__ == "__main__":
