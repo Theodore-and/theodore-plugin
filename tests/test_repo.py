@@ -357,6 +357,12 @@ class HostLimits(unittest.TestCase):
             data = json.loads(manifest.read_text())
             self.assertNotIn("hooks", data, "the one hook is hooks/hooks.json, which Claude Code loads by itself")
             self.assertNotIn("userConfig", data)
+        # claude.ai syncs the Claude manifest with its plugin SDK, which strips keys it does not know and shows the
+        # marketplace "Synced with warnings" (lane chatproof, 28 Nov: 'icon'). Codex's own manifest keeps the icon.
+        claude = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+        known = {"$schema", "name", "displayName", "version", "description", "author", "homepage", "repository", "license",
+                 "keywords", "commands", "agents", "skills", "hooks", "mcpServers", "lspServers", "outputStyles"}
+        self.assertEqual(set(claude) - known, set(), "keys claude.ai's sync would strip with a warning")
 
     def test_the_one_hook_runs_session_start_after_a_compaction_or_a_resume_only(self):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json"])
