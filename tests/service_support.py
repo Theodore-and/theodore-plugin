@@ -80,7 +80,7 @@ if os.environ.get("FAKE_WARM_AFTER"):
         except FileExistsError:
             WARM_AFTER = float(os.environ.get("FAKE_WARM_LATE") or 30)
 send({"t": "ready", "v": 1, "protocol": 1, "features": FEATURES, "engine": {"version": VERSION, "build": "test", "semantics": "b1"},
-      "pid": os.getpid(), "warm_ms": 1, "rss_mb": 20.0, "verbs": ["echo", "sleep", "slide"]})
+      "pid": os.getpid(), "warm_ms": 1, "rss_mb": 20.0, "verbs": ["echo", "sleep", "slide", "show-file"]})
 if WARM_AFTER is not None:
     def warm_later():
         time.sleep(WARM_AFTER)
@@ -192,7 +192,9 @@ while True:
         for target in targets:
             note("apply", target)
         time.sleep(float(os.environ.get("FAKE_APPLY_HANG_S") or 0))      # an apply that is stuck (deck.js without an end)
-    if verb == "sleep":
+    if verb == "show-file":                 # as `slide show` prints a block: a file's text, whatever its characters
+        say(open(argv[1], encoding="utf-8", newline="").read())
+    elif verb == "sleep":
         end = time.monotonic() + float(argv[1])
         while time.monotonic() < end:
             if call in cancelled:

@@ -86,6 +86,8 @@ elif verb == "list":     # what a chat's run sees (mcp --for claude-desktop): fo
                       "tmp": os.environ.get("TMPDIR"), "stdin": sys.stdin.read() if not sys.stdin.isatty() else None,
                       "script_root": os.environ.get("THEODORE_NODE_SCRIPT_ROOT"), "args": args[1:],
                       "licence_copy": (Path(os.environ.get("THEODORE_HOME", "/nonexistent")) / "state" / "entitlement.json").is_file()}))
+elif verb == "show-file":       # as `slide show` prints a block: a file's bytes, whatever its characters
+    sys.stdout.buffer.write(Path(args[1]).read_bytes()); sys.stdout.buffer.flush()
 elif verb == "exit":
     sys.exit(int(args[1]))
 elif verb == "env":

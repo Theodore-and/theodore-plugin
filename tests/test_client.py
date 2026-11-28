@@ -3334,9 +3334,9 @@ class Internals(unittest.TestCase):
             written = raw.getvalue()
         finally:
             sys.stdout = saved
-        # UTF-8 whatever the code page: letters (here Arabic) arrive whole. On Windows the symbols and typographic punctuation
-        # are written as ASCII on purpose (hot.fold, 0.5.3: a Windows shell decoded them as mojibake); elsewhere they are kept.
-        symbols = "a -> b - c" if os.name == "nt" else "a \u2192 b \u2014 c"
+        # UTF-8 whatever the code page, every character as written, on every platform (0.5.3 and 0.5.4 folded symbols and
+        # typographic punctuation to ASCII on Windows, a deck's text included).
+        symbols = "a \u2192 b \u2014 c"
         self.assertEqual(written.decode("utf-8"), symbols + " \u0645\u0631\u062d\u0628\u0627\n")
         self.assertEqual(wrapper.encoding, "utf-8")
 

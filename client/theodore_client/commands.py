@@ -434,8 +434,8 @@ def _pptx_header(directory: Path, on_disk: bool, role: str | None = None, bindin
                 f"          Theodore's other commands (guide, specimen, status, report, ...)  ->  {launcher} <command>",
                 _pptx_files_binding(directory, on_disk, launcher, role)]
     reader = ' and role "slide"' if role == "slide" else ""
-    lines = [f"Bindings: pptx <verb> …  ->  the Theodore tool pptx, args [<verb>, …]; only where that tool is missing: "
-             f"{launcher} pptx <verb> … in a shell",
+    lines = [f"Bindings: pptx <verb> ...  ->  the Theodore tool pptx, args [<verb>, ...]; only where that tool is missing: "
+             f"{launcher} pptx <verb> ... in a shell",
              f"          python3 ...  ->  {launcher} python ...",
              f"          Theodore's other commands (guide, specimen, status, report, ...)  ->  the Theodore tools guide, specimen "
              f"and theodore; only where they are missing: {launcher} <command>"]

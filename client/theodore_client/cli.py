@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import account, core, hot, specimens, usage, withdraw
+from . import account, core, specimens, usage, withdraw
 from .core import Status
 
 # An engine command (`pptx`, `python`) goes to verbs.py: the command table, the argument parser and the network stack
@@ -287,19 +287,6 @@ def cut_command_line(argv: list[str]) -> Status | None:
                       "one line, then run the command again.")
 
 
-class _Folding:
-    """Standard output and error on Windows: text written through it has its symbols folded to ASCII (hot.fold)."""
-
-    def __init__(self, stream):
-        self._stream = stream
-
-    def write(self, text):
-        return self._stream.write(hot.fold(text) if isinstance(text, str) else text)
-
-    def __getattr__(self, name):
-        return getattr(self._stream, name)
-
-
 def _utf8_streams() -> None:
     """Text goes out as UTF-8 whatever the system's code page: on Windows a pipe or a file otherwise gets the ANSI code
     page (cp1252), and a guidance character outside it would end the command with UnicodeEncodeError."""
@@ -308,11 +295,6 @@ def _utf8_streams() -> None:
         if encoding != "utf8" and hasattr(stream, "reconfigure"):
             with contextlib.suppress(Exception):
                 stream.reconfigure(encoding="utf-8", errors="replace")
-    if os.name == "nt":
-        for name in ("stdout", "stderr"):
-            stream = getattr(sys, name)
-            if stream is not None and not isinstance(stream, _Folding):
-                setattr(sys, name, _Folding(stream))
 
 
 def main(argv: list[str] | None = None) -> int:
