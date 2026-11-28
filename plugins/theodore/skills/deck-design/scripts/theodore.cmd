@@ -894,7 +894,7 @@ rem it), and its marketplace goes by `plugin marketplace remove` where Codex has
 rem answers `codex plugin ...` with its top help (it takes the word for a prompt): nothing of Theodore's is there. A help
 rem that cannot be read (no "Usage: codex") keeps the commands.
 set "CHELP=%TEMP%\theodore-codex-help-%RANDOM%%RANDOM%.txt"
-call "%CODEX_CMD%" plugin --help <nul >"%CHELP%" 2>&1
+call "%%CODEX_CMD%%" plugin --help <nul >"%CHELP%" 2>&1
 set "CX_HELP="
 set "CX_REMOVE="
 set "CX_MARKET="
