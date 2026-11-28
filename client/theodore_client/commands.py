@@ -2471,6 +2471,8 @@ def _late_claude_app() -> None:
     as the set-up would have written it (desktop.late). Costs a record read and, while one is owed, a folder check;
     never fails or prints in the command it runs in. The app reads the entry when it next starts (doctor says so)."""
     try:
+        if _hosts_unregistered_path().exists():      # one rule for every registration Theodore makes by itself
+            return
         record = _host_record()
         lines = desktop.late(record)
         if not lines:
