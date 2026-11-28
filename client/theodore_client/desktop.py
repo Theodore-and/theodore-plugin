@@ -72,10 +72,12 @@ def config_dirs() -> list[Path]:
         appdata = os.environ.get("APPDATA")
         if appdata:
             older.append(Path(appdata) / "Claude")
-        # The Microsoft Store build kept its roaming folder inside its package.
+        # The Microsoft Store build kept its roaming folder inside its package: the package family is Claude_<hash>, or
+        # AnthropicPBC.Claude_<hash> for the app's own MSIX (its data folder anthropicpbc.claude_<hash>, 28 Nov).
         packages = Path(local) / "Packages" if local else None
         if packages and packages.is_dir():
-            older += [package / "LocalCache" / "Roaming" / "Claude" for package in sorted(packages.glob("Claude_*"))]
+            families = sorted({*packages.glob("Claude_*"), *packages.glob("*.Claude_*")})
+            older += [package / "LocalCache" / "Roaming" / "Claude" for package in families]
         # A folder the app has left is not one of its folders any more: an entry written there would load nowhere.
         found += [folder for folder in older if folder.is_dir() and not data_left(folder)]
         return found
