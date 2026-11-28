@@ -23,6 +23,9 @@ from ..core import Status
 from . import capture, context, tools
 
 _SERVICE = None
+# How long a chat's call waits for a pending browser sign-in to be approved (account.finish_pending): the first poll
+# answers at once when the person approved before asking again; a few seconds more cover approving while Claude calls.
+CHAT_SIGN_IN_WAIT_S = 6.0
 
 
 class ChatState:
@@ -289,6 +292,10 @@ def desktop_call(service, params: dict) -> dict:
     action = params.get("action")
     verb = params.get("args")[0] if action == "run" and isinstance(params.get("args"), list) and params.get("args") else ""
     core.log(f"chat action {action}{' ' + verb if isinstance(verb, str) and verb.isalpha() else ''}")
+    # A chat has no shell to finish a browser sign-in with (`login --finish`): the next call after the person approved
+    # finishes it here (a Theodore set up from the Claude app's chat, through the account's plugin, signs in this way).
+    with contextlib.suppress(Exception):
+        account.finish_pending(CHAT_SIGN_IN_WAIT_S)
     if action == "begin":
         result = _guide(service, "deck-design", None, None)
     elif action == "guide":

@@ -491,6 +491,22 @@ def signed_in_status(claims: dict) -> Status:
                   "Theodore is signed in on this computer.")
 
 
+def finish_pending(wait_seconds: float) -> bool:
+    """A sign-in started from a chat, which has no shell for `login --finish`: when a browser sign-in is pending (and
+    not expired) and this computer has no credential yet, ask the service whether it was approved, for at most
+    `wait_seconds`, and adopt it. True when this computer is signed in now. Cheap when nothing is pending: one file
+    check, no credential read (state/device.json goes away with every sign-in)."""
+    pending_path = core.home().state / "device.json"
+    if not pending_path.exists():
+        return False
+    pending = core.read_json(pending_path)
+    if not pending.get("device_code") or core.now() >= float(pending.get("expires_at") or 0):
+        return False
+    if credentials.load():
+        return False
+    return login_finish(wait_seconds).name == "OK"
+
+
 def login_finish(wait_seconds: float) -> Status:
     pending_path = core.home().state / "device.json"
     pending = core.read_json(pending_path)
