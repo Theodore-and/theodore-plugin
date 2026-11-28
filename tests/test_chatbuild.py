@@ -223,6 +223,31 @@ t("binding", () => process.binding("spawn_sync"));
         self.assertEqual(json.loads((self.work / "out.json").read_text()),
                          ["from the engine", "ERR_THEODORE_SANDBOX", "ERR_ACCESS_DENIED", "ERR_THEODORE_SANDBOX"])
 
+    def test_a_library_that_extends_a_blocked_modules_class_loads_and_its_network_stays_refused(self):
+        """Lane chatproof (28 Nov, the Claude app's chat on engine rc.41): skia-canvas loads https-proxy-agent, whose
+        agent-base is TypeScript output: `const http = __importStar(require("http")); class Agent extends http.Agent`.
+        __importStar copies the module's own keys; the stand-in had none, so the class extended undefined and every
+        picture of a chat failed ("Class extends value undefined is not a constructor or null")."""
+        (self.engine / "ts_agent.js").write_text(
+            "var __importStar = function (mod) { if (mod && mod.__esModule) return mod; var result = {};\n"
+            "  if (mod != null) for (var k in mod) if (k !== 'default' && Object.prototype.hasOwnProperty.call(mod, k)) result[k] = mod[k];\n"
+            "  result['default'] = mod; return result; };\n"
+            "const http = __importStar(require('http'));\n"
+            "const net = __importStar(require('net'));\n"
+            "class Agent extends http.Agent { constructor() { super(); } }\n"
+            "module.exports = { Agent, connect: net.connect };\n")
+        results = self.run_script(self.PROBE + f"""
+const lib = require({json.dumps(str(self.engine / "ts_agent.js"))});
+t("load", () => typeof lib.Agent);
+t("construct", () => new lib.Agent());
+t("net.connect", () => lib.connect(80, "example.com"));
+t("own keys", () => Object.keys(require("https")).includes("request"));
+""")
+        self.assertEqual(results["load"], "ALLOWED function")
+        self.assertEqual(results["construct"], "DENIED ERR_THEODORE_SANDBOX")
+        self.assertEqual(results["net.connect"], "DENIED ERR_THEODORE_SANDBOX")
+        self.assertEqual(results["own keys"], "ALLOWED true")
+
     def test_node_started_with_inline_code_loads_the_guard(self):
         """The engine resolves an icon named by words with `node -e`. Under the options of a chat's engine processes
         that Node starts (it reads the guard's file) and the guard holds in it (TR-X7W78H: it stopped with

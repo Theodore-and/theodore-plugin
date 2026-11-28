@@ -37,10 +37,21 @@
   // A blocked module loads as a stand-in: requiring it, reading or setting its properties succeeds (a library that
   // only names it, or patches it as the engine's own no_web_media.js does, keeps working); calling or constructing
   // anything from it throws. Nothing in it reaches the real module.
+  // It lists the real module's export names, each as the refusing function: a library compiled by TypeScript copies a
+  // module's own keys (`__importStar(require("http"))`) before `class Agent extends http.Agent`, and agent-base, which
+  // skia-canvas loads, did that at load time, so every picture of a chat failed ("Class extends value undefined").
+  const exportNames = (name) => {
+    try { return Object.keys(load.call(Module, name, null, false)).filter((key) => key !== "default" && key !== "__esModule"); }
+    catch (_e) { return []; }
+  };
   const standIn = (name) => {
     const refuse = function () { throw refusal(`node:${name}`); };
+    const names = exportNames(name);
     return new Proxy({}, {
       get: (target, key) => (key in target ? target[key] : typeof key === "symbol" || key === "__esModule" ? undefined : refuse),
+      ownKeys: (target) => [...new Set([...Reflect.ownKeys(target), ...names])],
+      getOwnPropertyDescriptor: (target, key) => Reflect.getOwnPropertyDescriptor(target, key) ||
+        (names.includes(key) ? { value: refuse, writable: true, enumerable: true, configurable: true } : undefined),
     });
   };
   const standIns = new Map();
