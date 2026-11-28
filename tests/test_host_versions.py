@@ -1,8 +1,9 @@
 """Registration in the assistants as each version offers it (TR-RJB6PE, TR-HWBAFS, TR-S4HYBY, 28 Nov 2026).
 
 Codex: which plugin commands a Codex has is read from its own help, once per version, and the plugin goes in the way
-that version takes one: `codex plugin add` (0.131 on), the app server's plugin/install (0.117 to 0.130, which have no
-`plugin add`), or not at all (before 0.117), which is said and never a failure. The fake Codex here answers as the
+that version takes one: `codex plugin add` (0.131 on), the app server's plugin/install (0.122 to 0.130, which have no
+`plugin add`), or not at all (before 0.122, which cannot read Theodore's .claude-plugin manifest), which is said and
+never a failure. The fake Codex here answers as the
 releases do (openai/codex, codex-rs/cli: the commands per version are in commands.py above CODEX_PLUGINS_ON).
 
 Claude Code: found where it lives also when it is not on PATH: the Claude Code running the command (its
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -138,8 +140,9 @@ elif args[:2] == ["plugin", "install"]:
 VERSIONS = {          # what each Codex's help lists, and how it takes Theodore's plugin
     "0.105.0": ("none", None),
     "0.112.0": ("none", None),
-    "0.119.0": ("app-server", None),
-    "0.121.0": ("app-server", "marketplace add"),
+    "0.119.0": ("none", None),
+    "0.121.0": ("none", None),
+    "0.122.0": ("app-server", "plugin marketplace add"),
     "0.123.0": ("app-server", "plugin marketplace add"),
     "0.125.0": ("app-server", "plugin marketplace add"),
     "0.131.0": ("add", "plugin marketplace add"),
@@ -255,31 +258,30 @@ class CodexByVersion(_Hosts):
         self.assertFalse((self.codex_home / "plugins" / "cache" / "theodore").exists())
         self.assertFalse([c for c in self.calls() if c.startswith("codex plugin remove")])
 
-    def test_codex_0_121_adds_the_marketplace_with_its_top_command_and_0_119_with_none(self):
-        self.codex("0.121.0")
-        self.assertIn("codex: registered", self.client("hosts", "register").stdout)
-        self.assertIn(f"codex marketplace add {self.plugin}", self.calls())
-        self.assertFalse([c for c in self.calls() if c.startswith("codex plugin ") and "--help" not in c], self.calls())
-        self.log.unlink()
-        (self.codex_home / "config.toml").unlink()
-        (self.box.home / "state" / "host-settings.json").unlink()
-        self.codex("0.119.0")
-        self.assertIn("codex: registered", self.client("hosts", "register").stdout)
-        self.assertFalse([c for c in self.calls() if "marketplace add" in c], self.calls())
-        self.assertIn('[plugins."theodore@theodore"]', self.config())
+    def test_a_marketplace_added_before_a_failed_install_is_taken_back(self):
+        self.codex("0.172.0")
+        self.box.env["FAKE_CODEX_ADD"] = "readonly"
+        self.assertIn("codex:", self.client("hosts", "register").stdout)
+        self.assertIn("[marketplaces.theodore]", self.config())
+        self.assertTrue(self.record().get("codex_added_marketplace"))
+        self.client("hosts", "unregister")
+        self.assertNotIn("theodore", self.config())
 
-    def test_a_codex_with_no_plugins_is_said_and_never_a_failure(self):
-        self.codex("0.112.0")
-        result = self.client("hosts", "register")
-        self.assertStatus(result, "OK", 0)
-        self.assertNotIn("FAILED", result.stdout)
-        self.assertRegex(result.stdout, r"codex: (not added \(Codex 0\.112\.0 takes no plugins; Codex 0\.117 or later does\)|"
-                                        r"Codex 0\.112\.0 takes no plugins; Codex 0\.117 or later does, so Theodore's skills were linked)")
-        self.assertFalse([c for c in self.calls() if c in ("codex app-server",) or c.startswith(("codex plugin", "codex marketplace"))
-                          and "--help" not in c], self.calls())
-        self.assertFalse((self.box.home / "state" / "hosts.pending").exists(), "nothing left to retry")
-        doctor = self.client("doctor")
-        self.assertIn("Codex 0.112.0 takes no plugins", doctor.stdout)
+    def test_a_codex_that_cannot_load_theodores_plugin_is_said_and_never_a_failure(self):
+        for version in ("0.112.0", "0.121.0"):
+            with self.subTest(version=version):
+                self.codex(version)
+                self.log.unlink(missing_ok=True)
+                result = self.client("hosts", "register")
+                self.assertStatus(result, "OK", 0)
+                self.assertNotIn("FAILED", result.stdout)
+                said = f"Codex {version} cannot load Theodore's plugin; Codex 0.122 or later can"
+                self.assertRegex(result.stdout, rf"codex: (not added \({re.escape(said)}\)|{re.escape(said)}, so Theodore's skills were linked)")
+                self.assertFalse([c for c in self.calls() if c == "codex app-server" or c.startswith(("codex plugin", "codex marketplace"))
+                                  and "--help" not in c], self.calls())
+                self.assertFalse((self.box.home / "state" / "hosts.pending").exists(), "nothing left to retry")
+                self.assertIn(f"Codex {version} cannot load Theodore's plugin", self.client("doctor").stdout)
+                self.assertNotIn("theodore", self.config())
 
     def test_the_current_codex_is_registered_as_before(self):
         self.codex("0.172.0")

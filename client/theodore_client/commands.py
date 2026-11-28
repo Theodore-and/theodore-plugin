@@ -1388,7 +1388,7 @@ def doctor(as_json: bool) -> int:
         # A cloud session's plugins come from the account, not from this command: nothing to check there.
         cli = _codex_cli(found) if name == "codex" and not core.cloud_sandbox() else None
         if cli and _codex_way(cli) == "none":
-            add("warn", f"assistant {name}", f"{where}; Codex {cli.get('version') or 'here'} takes no plugins (Codex 0.117 or later does)")
+            add("warn", f"assistant {name}", f"{where}; Codex {cli.get('version') or 'here'} cannot load Theodore's plugin (Codex 0.122 or later can)")
             continue
         registered = None if core.cloud_sandbox() else _host_registration(name, found)
         if registered is False:
@@ -2155,10 +2155,13 @@ def _codex_plugin_add(codex: str, timeout: float = 300.0) -> tuple[int, str]:
 #   0.122 to 0.130  `codex plugin marketplace add|upgrade|remove`; no `plugin add`, `plugin list` or `plugin remove`
 #                   (TR-RJB6PE: a Windows Codex answered "unrecognized subcommand 'add'" to both add forms);
 #   0.131 on        `codex plugin add|list|remove` and `codex plugin marketplace ...`, `plugin marketplace list` from 0.133.
+# Theodore's plugin carries its manifest as .claude-plugin/plugin.json, which Codex reads from 0.122 on (before, only
+# .codex-plugin/plugin.json: 0.119 and 0.121 answered "missing plugin manifest" on the Windows rig, 28 Nov), so a Codex
+# before 0.122 is said to take no Theodore plugin, never a failure.
 # Which applies is read from the Codex itself, its own help, once per Codex version (state/codex-cli.json); only
 # `codex --version` is asked each time. A help that cannot be read leaves the commands unknown, and Theodore uses
 # today's form, as before.
-CODEX_PLUGINS_ON = (0, 117)
+CODEX_TAKES_THEODORE = (0, 122)
 CODEX_CLI = "codex-cli.json"
 CODEX_MARKETPLACE_FILE = (".agents", "plugins", "marketplace.json")
 
@@ -2228,18 +2231,16 @@ def _codex_way(cli: dict) -> str:
     if _codex_offers(cli, "plugin", "add"):
         return "add"
     version = _codex_version(cli)
-    if version and version < CODEX_PLUGINS_ON:
+    if version and version < CODEX_TAKES_THEODORE:
         return "none"
     return "app-server" if _codex_offers(cli, "top", "app-server") else "none"
 
 
 def _codex_marketplace_add(codex: str, cli: dict, plugin_dir: Path) -> list[str] | None:
-    """The command that adds Theodore's copy as a marketplace in this Codex, or None where it has none (0.117 to 0.120:
-    the app server's install takes the marketplace file directly)."""
-    if cli.get("plugin") is None or _codex_offers(cli, "marketplace", "add") and "marketplace" in (cli.get("plugin") or []):
+    """The command that adds Theodore's copy as a marketplace in this Codex (`codex plugin marketplace add`, 0.122 on),
+    or None where its help says it has none."""
+    if cli.get("plugin") is None or "marketplace" in cli["plugin"] and _codex_offers(cli, "marketplace", "add"):
         return [codex, "plugin", "marketplace", "add", str(plugin_dir)]
-    if "marketplace" in (cli.get("top") or []):
-        return [codex, "marketplace", "add", str(plugin_dir)]
     return None
 
 
@@ -2347,7 +2348,7 @@ def _codex_install(codex: str, plugin_dir: Path, cli: dict | None = None) -> tup
     way = _codex_way(cli)
     if way == "none":
         version = cli.get("version") or "this version"
-        return 1, f"Codex {version} takes no plugins; Codex 0.117 or later does", "none"
+        return 1, f"Codex {version} cannot load Theodore's plugin; Codex 0.122 or later can", "none"
     if way == "app-server":
         code, out, ours = _codex_app_server_install(codex, plugin_dir.joinpath(*CODEX_MARKETPLACE_FILE))
     else:
@@ -2673,6 +2674,13 @@ def _register_hosts(ours: list[str] | None = None) -> list[str]:
                 m_code, m_out = _run(market_add)
                 if m_code != 0:
                     core.log(f"hosts: codex marketplace add: {_why_failed(market_add, m_out)}")
+                elif not market_before:     # added, whatever the install does next: the uninstall takes it back
+                    record.setdefault("codex_added_marketplace", True)
+                    now = ((_codex_tables() or {}).get("marketplaces") or {}).get("theodore")
+                    entries = record.get("codex_entries") or {}
+                    if isinstance(now, dict) and tables_before is not None and "theodore" not in ((tables_before or {}).get("marketplaces") or {}):
+                        entries.setdefault("marketplaces", {}).setdefault("theodore", now)
+                        record["codex_entries"] = entries
             code, out, kind = _codex_install(codex, plugin_dir, cli)
             linked = None if code == 0 else _agents_skills_link(record, plugin_dir, out if kind == "none" else "its settings are read-only here")
             if kind == "ours" and ours is not None:
