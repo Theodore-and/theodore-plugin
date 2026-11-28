@@ -1388,7 +1388,8 @@ def doctor(as_json: bool) -> int:
         # A cloud session's plugins come from the account, not from this command: nothing to check there.
         cli = _codex_cli(found) if name == "codex" and not core.cloud_sandbox() else None
         if cli and _codex_way(cli) == "none":
-            add("warn", f"assistant {name}", f"{where}; Codex {cli.get('version') or 'here'} cannot load Theodore's plugin (Codex 0.122 or later can)")
+            add("ok", f"assistant {name}", f"{where}; Codex {cli.get('version') or 'here'}, before 0.122: it cannot load Theodore's plugin "
+                "(Theodore registers itself there once Codex is updated)")
             continue
         registered = None if core.cloud_sandbox() else _host_registration(name, found)
         if registered is False:
@@ -2347,8 +2348,8 @@ def _codex_install(codex: str, plugin_dir: Path, cli: dict | None = None) -> tup
     cli = cli or _codex_cli(codex)
     way = _codex_way(cli)
     if way == "none":
-        version = cli.get("version") or "this version"
-        return 1, f"Codex {version} cannot load Theodore's plugin; Codex 0.122 or later can", "none"
+        version = cli.get("version") or "older than 0.122"
+        return 1, f"this Codex is {version}: update Codex to 0.122 or later to use Theodore there", "none"
     if way == "app-server":
         code, out, ours = _codex_app_server_install(codex, plugin_dir.joinpath(*CODEX_MARKETPLACE_FILE))
     else:
@@ -2598,7 +2599,7 @@ def ensure_hosts() -> None:
     _late_claude_app()
     marker = _hosts_pending_path()
     try:
-        if not marker.exists() and _host_never_registered():
+        if not marker.exists() and (_host_never_registered() or _codex_updated()):
             core.write_atomic(marker, "0", 0o600)            # registered now, as an installer's unfinished registration
         if not marker.exists():
             return
@@ -2632,6 +2633,27 @@ def _host_never_registered() -> bool:
     if "claude_path" in record or "claude_registered" in record or _hosts_unregistered_path().exists() or shutil.which("claude"):
         return False
     return bool(core.host_executable("claude")) and not _claude_has_theodore()
+
+
+def _program_stamp(path: str) -> list:
+    """The program file's size and modification time (followed through links): it changes when the program is updated."""
+    try:
+        info = os.stat(path)
+        return [info.st_size, info.st_mtime_ns]
+    except OSError:
+        return []
+
+
+def _codex_updated() -> bool:
+    """A Codex too old for Theodore's plugin at its registration (codex_too_old) whose program has changed since: the
+    person updated it, so the next command registers Theodore in it. One stat; never after `hosts unregister`."""
+    record = _host_record()
+    old = record.get("codex_too_old")
+    if not isinstance(old, dict) or _hosts_unregistered_path().exists():
+        return False
+    path = record.get("codex_path")
+    stamp = _program_stamp(str(path)) if isinstance(path, str) and path else []
+    return bool(stamp) and stamp != old.get("stamp")
 
 
 def _host_registration(name: str, command: str) -> bool | None:
@@ -2776,7 +2798,14 @@ def _register_hosts(ours: list[str] | None = None) -> list[str]:
                         entries.setdefault("marketplaces", {}).setdefault("theodore", now)
                         record["codex_entries"] = entries
             code, out, kind = _codex_install(codex, plugin_dir, cli)
-            linked = None if code == 0 else _agents_skills_link(record, plugin_dir, out if kind == "none" else "its settings are read-only here")
+            linked = None if code == 0 else _agents_skills_link(
+                record, plugin_dir, f"Codex {cli.get('version') or 'here'} cannot load Theodore's plugin" if kind == "none" else "its settings are read-only here")
+            # A Codex too old for Theodore's plugin: said once, here; when the person updates it (its program changes), the
+            # next command registers Theodore in it by itself (_codex_updated).
+            if kind == "none":
+                record["codex_too_old"] = {"version": cli.get("version") or "", "stamp": _program_stamp(codex)}
+            else:
+                record.pop("codex_too_old", None)
             if kind == "ours" and ours is not None:
                 ours.append(f"codex {cli.get('version') or '(version unknown)'}: {out}")
             lines.append("codex: registered" if code == 0 else linked if linked else

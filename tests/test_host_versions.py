@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -267,21 +268,42 @@ class CodexByVersion(_Hosts):
         self.client("hosts", "unregister")
         self.assertNotIn("theodore", self.config())
 
-    def test_a_codex_that_cannot_load_theodores_plugin_is_said_and_never_a_failure(self):
+    def test_a_codex_that_cannot_load_theodores_plugin_gets_one_actionable_line_once_and_no_fault(self):
         for version in ("0.112.0", "0.121.0"):
             with self.subTest(version=version):
                 self.codex(version)
                 self.log.unlink(missing_ok=True)
+                (self.box.home / "state" / "host-settings.json").unlink(missing_ok=True)
                 result = self.client("hosts", "register")
                 self.assertStatus(result, "OK", 0)
                 self.assertNotIn("FAILED", result.stdout)
-                said = f"Codex {version} cannot load Theodore's plugin; Codex 0.122 or later can"
-                self.assertRegex(result.stdout, rf"codex: (not added \({re.escape(said)}\)|{re.escape(said)}, so Theodore's skills were linked)")
+                self.assertIn(f"codex: not added (this Codex is {version}: update Codex to 0.122 or later to use Theodore there)",
+                              result.stdout)
                 self.assertFalse([c for c in self.calls() if c == "codex app-server" or c.startswith(("codex plugin", "codex marketplace"))
                                   and "--help" not in c], self.calls())
                 self.assertFalse((self.box.home / "state" / "hosts.pending").exists(), "nothing left to retry")
-                self.assertIn(f"Codex {version} cannot load Theodore's plugin", self.client("doctor").stdout)
+                doctor = self.client("doctor").stdout
+                self.assertRegex(doctor, rf"OK +assistant codex: .*Codex {re.escape(version)}, before 0\.122")
+                self.assertNotIn("update Codex", doctor, "the sentence is said once, at registration")
                 self.assertNotIn("theodore", self.config())
+
+    def test_an_old_codex_updated_later_gets_theodore_at_the_next_command(self):
+        self.codex("0.121.0")
+        self.assertIn("update Codex to 0.122", self.client("hosts", "register").stdout)
+        commands = self.inside()
+        self.assertFalse(commands._codex_updated(), "the same program: nothing to do")
+        time.sleep(0.01)
+        self.codex("0.172.0")                                # the person updated Codex: its program changed
+        self.assertTrue(commands._codex_updated())
+        with mock.patch.object(commands.front, "refresh"), mock.patch.object(commands, "ensure_settings"), \
+                mock.patch.object(commands, "_follow_claude_app"), mock.patch.object(commands, "_late_claude_app"), \
+                mock.patch.object(commands.faults, "queue") as filed:
+            commands.ensure_hosts()
+        self.assertIn("codex plugin add theodore@theodore", self.calls())
+        self.assertIn('[plugins."theodore@theodore"]', self.config())
+        self.assertNotIn("codex_too_old", self.record())
+        self.assertFalse(commands._codex_updated())
+        filed.assert_not_called()
 
     def test_the_current_codex_is_registered_as_before(self):
         self.codex("0.172.0")
