@@ -351,6 +351,17 @@ class ClaudeDesktop(McpCase):
         self.assertIn('call theodore with action "guide" and section "deck-design" and role "slide"', missing["content"][0]["text"])
         server.close()
 
+    def test_the_reviewers_way_to_see_the_slides_is_this_tools_run(self):
+        """Lane chatproof (28 Nov, Claude app chat): the-deck's message for the fresh-eyes reviewer says to see the slides
+        with "the Theodore tool pptx" (or a shell); a chat has neither, and the lead reviewed alone, twice. In a chat's
+        answer that command is this tool's run action."""
+        from theodore_client import mcp
+        text = ("See the slides with the Theodore tool pptx: `render <wd> --slides 1-12` (twelve at most a call) puts their "
+                "pictures in its answer; where that tool is missing, the same render in a shell lists their paths.")
+        out = mcp.desktop_text(text)
+        self.assertIn('the Theodore tool `theodore` with action "run" and args ["render", "<wd>", "--slides", "1-12"] (twelve', out)
+        self.assertNotIn("tool pptx", out)
+
     def test_the_build_manuals_launcher_sentences_are_said_for_this_tool(self):
         """The build manual comes as the launcher prints it. From a chat, the two sentences that name a launcher or a
         tool with a skill name this tool's guide action instead (the wording is the service's and the engine's)."""

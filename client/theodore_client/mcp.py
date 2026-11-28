@@ -103,6 +103,10 @@ DESKTOP_BINDINGS = DESKTOP_BINDINGS.format(role="")
 # skill, or the launcher. This tool's guide action finds the section by its name.
 SERVICE_SECTION_CALL = re.compile(r'call the Theodore guide tool with skill "[a-z-]+" and section "([A-Za-z0-9_-]{1,64})" '
                                   r'\(or run the launcher: `guide [a-z-]+ [A-Za-z0-9_-]{1,64}`\)')
+# The engine's tool named with an engine command, as the texts give it to a reviewer the lead sends (the-deck: "See the
+# slides with the Theodore tool pptx: `render <wd> --slides 1-12`"): a chat has no tool pptx, so a lead read that its
+# reviewer could not see the slides and reviewed alone (lane chatproof, 28 Nov). This tool's run action is that tool here.
+PPTX_TOOL_COMMAND = re.compile(r"the Theodore tool pptx: `([a-z][a-z-]*)((?: [^`\n]+)?)`")
 LAUNCHER_GUIDE = re.compile(r'(?:\brun )?(?:"[^"\n]*theodore(?:\.cmd)?"|(?<![\w/\\])theodore(?:\.cmd)?|[^\s"`]*[/\\]theodore(?:\.cmd)?) '
                             r'guide (deck-design|pptx)(?: (<section>|[A-Za-z0-9][A-Za-z0-9_-]{0,63}))?( --role slide)?(?![\w-])')
 SERVICE_LAUNCHER_LINES = ("Run the Theodore launcher (scripts/theodore in the folder of either Theodore skill; scripts\\theodore.cmd "
@@ -176,6 +180,8 @@ def desktop_text(text: str, begin: bool = False) -> str:
     out = LOGIN_START_STEP.sub(f'call {DESKTOP_TOOL} with action "check" and follow what it answers', out)
     # A guide command in the launcher's form (a missing section's answer names one) as this tool's call: the section,
     # or the skill's own name for its entry text (service/chat.py), and the role (lane chatproof, 28 Nov).
+    out = PPTX_TOOL_COMMAND.sub(lambda m: f'the Theodore tool `{DESKTOP_TOOL}` with action "run" and args '
+                                          + json.dumps([m.group(1), *m.group(2).split()]), out)
     out = LAUNCHER_GUIDE.sub(lambda m: f'call {DESKTOP_TOOL} with action "guide" and section "{m.group(2) or m.group(1)}"'
                                        + (' and role "slide"' if m.group(3) else ""), out)
     # The remote connector's own names stay where a text sends the assistant to that connector (CONNECTOR_REQUIRED).
