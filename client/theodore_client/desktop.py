@@ -25,6 +25,15 @@ from . import core
 
 ENTRY_NAME = "theodore"
 RECORD_KEY = "claude_desktop"
+# Set while the Claude app was not on this computer when Theodore registered itself: its entry is still owed, and is
+# written by the first command after the app's folder appears (late). Gone once the entry is written or found.
+WANTED_KEY = "claude_desktop_wanted"
+# Keys of the record that say Theodore registered itself in an assistant (commands._register_hosts): an installation
+# from before WANTED_KEY whose record has one of these and no RECORD_KEY found no Claude app at its set-up.
+REGISTERED_KEYS = ("claude_registered", "codex_registered", "claude_entries", "codex_entries", "agents_skills")
+# Set when Theodore's entry was taken out on the person's word (unregister) while the record still names other
+# assistants: late() never writes it again. (A record taken back whole is removed, and with it anything owed.)
+REMOVED_KEY = "claude_desktop_removed"
 FOR = "claude-desktop"
 
 
@@ -125,8 +134,11 @@ def _write(path: Path, value: dict) -> None:
 
 def register(record: dict) -> list[str]:
     """Add the entry to each Claude Desktop configuration file found; one line per file. Idempotent."""
+    record.pop(REMOVED_KEY, None)           # registering again is the person's word too
     folders = config_dirs()
     if not folders:
+        if RECORD_KEY not in record:
+            record[WANTED_KEY] = True       # owed: written when the app appears (late)
         return ["claude-desktop: not found on this computer"]
     lines = []
     files = record.get(RECORD_KEY) or {}
@@ -166,7 +178,29 @@ def register(record: dict) -> list[str]:
         files[str(path)] = mine
     if files:
         record[RECORD_KEY] = files
+        record.pop(WANTED_KEY, None)        # written or found: nothing owed any more
     return lines
+
+
+def owed(record: dict) -> bool:
+    """Theodore's entry is still owed to the Claude app: the set-up found no app (WANTED_KEY, or, for an installation
+    from before that key, a record of other assistants registered and none of this app), and no entry was ever written
+    or found since. Never true after the person took Theodore out of the assistants (`hosts unregister` and the
+    uninstall remove the record) or removed the entry from the app's file by hand (RECORD_KEY stays)."""
+    if RECORD_KEY in record or record.get(REMOVED_KEY):
+        return False
+    return bool(record.get(WANTED_KEY)) or any(record.get(key) for key in REGISTERED_KEYS)
+
+
+def late(record: dict) -> list[str]:
+    """The Claude app arrived after Theodore's set-up (installed from Claude Code in a terminal or VS Code, or from Codex,
+    before the app was installed or first opened): write the entry the set-up could not, once, as the set-up would have.
+    The app's chats, Cowork and chats with a folder reach Theodore's engine on this computer only through this entry.
+    Cheap when nothing is owed (the record) or the app is still absent (a folder check). Updates `record` in place; the
+    lines of register, or [] when nothing was done."""
+    if not owed(record) or not config_dirs():
+        return []
+    return register(record)
 
 
 def is_desktop_app(path: str) -> bool:
@@ -285,6 +319,9 @@ def unregister(record: dict, left: list[str], notes: list[str]) -> list[str]:
         record[RECORD_KEY] = files
     else:
         record.pop(RECORD_KEY, None)
+    record.pop(WANTED_KEY, None)            # taken out on the person's word: never written again by late()
+    if any(record.get(key) for key in REGISTERED_KEYS):
+        record[REMOVED_KEY] = True          # the record keeps other assistants (a partial take-back): not a set-up without the app
     return changed
 
 

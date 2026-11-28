@@ -2244,6 +2244,23 @@ def _follow_claude_app() -> None:
         faults.job_failed("hosts", exc)
 
 
+def _late_claude_app() -> None:
+    """The Claude app came to this computer after Theodore's set-up (which said "claude-desktop: not found"): its entry,
+    the only way the app's chats, Cowork and chats with a folder reach the engine here, is written at the next command,
+    as the set-up would have written it (desktop.late). Costs a record read and, while one is owed, a folder check;
+    never fails or prints in the command it runs in. The app reads the entry when it next starts (doctor says so)."""
+    try:
+        record = _host_record()
+        lines = desktop.late(record)
+        if not lines:
+            return
+        for line in lines:
+            core.log(f"hosts: the Claude app arrived after the set-up: {line}")
+        _save_host_record(record)
+    except Exception as exc:  # a convenience: never the reason a guide or doctor fails
+        core.log(f"hosts: the Claude app's entry was not written ({exc.__class__.__name__}: {exc})")
+
+
 HOSTS_EVERY_S = 0.0             # the resident service sets 300: a process that runs many commands does this that often
 _hosts_checked: list[float] = []
 
@@ -2260,6 +2277,7 @@ def ensure_hosts() -> None:
     front.refresh()             # the native front and launch.json in step with what is installed (front.py)
     ensure_settings()
     _follow_claude_app()
+    _late_claude_app()
     marker = _hosts_pending_path()
     try:
         if not marker.exists():
