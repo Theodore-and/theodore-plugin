@@ -4,12 +4,20 @@ the outbox for a service that says "later", and one report per fault per install
 
 Three kinds, none of which an assistant can judge from what it sees: an answer that carried `engine_fault`, a worker
 stopped at a call ceiling or lost during a call, and an exception the client catches and only logs in a background job.
-Filing is always queued on a thread of its own; nothing here waits, raises or prints, so no answer is slower for it."""
+Filing is always queued on a thread of its own; nothing here waits, raises or prints, so no answer is slower for it.
+
+Only Theodore's own faults are filed. A condition of the person's computer that Theodore cannot change from its code
+(an assistant absent, too old or registered by other means, no network, a full or read-only disk, a file another
+program holds, an antivirus or policy block, a refusal of the service) is said where the person or the assistant
+reads it (the command's answer, `theodore hosts`, `theodore doctor`) and logged, never filed (TR-RJB6PE, TR-HWBAFS:
+two reports on 28 Nov were of that kind). `machine_condition` is that test, and `job_failed` applies it."""
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import re
+import subprocess
 import threading
 
 from . import core
@@ -80,10 +88,42 @@ def call_lost(verb: str | None, how: str, elapsed_s: float, stack: str | None, e
           "call_ceiling" if ceiling else "worker_lost")
 
 
+# errno values that name the computer's state, not Theodore's code: a full disk or quota, no permission or a read-only
+# file system, a file or program busy, out of descriptors, memory or processes.
+_MACHINE_ERRNOS = {errno.ENOSPC, errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EMFILE, errno.ENFILE,
+                   errno.ENOMEM, errno.EAGAIN, getattr(errno, "EDQUOT", -1), getattr(errno, "ETXTBSY", -1)}
+# Windows' own: access denied (5), sharing and lock violations (32, 33), disk full (39, 112), blocked as a virus (225,
+# 226), blocked by policy (1260), the file cannot be accessed (1920), no system resources or paging file (1450, 1455),
+# blocked by application control (4551).
+_MACHINE_WINERRORS = {5, 32, 33, 39, 112, 225, 226, 1260, 1450, 1455, 1920, 4551}
+
+
+def machine_condition(error: BaseException) -> bool:
+    """`error` is a condition of this computer or its network, not a fault in Theodore's code: never filed."""
+    from . import api
+    if isinstance(error, api.LocalFault):             # this computer's certificate check failing in itself: Theodore's to fix
+        return False
+    if isinstance(error, (api.NetworkError, api.ApiError, subprocess.TimeoutExpired, TimeoutError, ConnectionError, MemoryError)):
+        return True
+    if isinstance(error, core.Status):                # said to the person already; INTERNAL and a damaged download are faults
+        return error.name != "INTERNAL" and "HASH_MISMATCH" not in f"{getattr(error, 'cause', '') or ''} {error.summary}"
+    if isinstance(error, OSError):
+        import urllib.error
+        if isinstance(error, urllib.error.URLError) or error.__class__.__name__ in ("SSLError", "SSLCertVerificationError"):
+            return True
+        return error.errno in _MACHINE_ERRNOS or getattr(error, "winerror", None) in _MACHINE_WINERRORS
+    return False
+
+
 def job_failed(job: str, error: BaseException | str) -> None:
-    """A background job's exception the client caught and only logged: the job's name, the class and the message."""
+    """A background job's exception the client caught and only logged: the job's name, the class and the message. A
+    condition of the computer (machine_condition) is logged, not filed; a string is a fault the caller judged its own."""
     if isinstance(error, BaseException):
         kind, message = error.__class__.__name__, str(error)
+        if machine_condition(error):
+            with contextlib.suppress(Exception):
+                core.log(f"background job {job}: {kind}: {core.scrub_secrets(message)[:300]} (a condition of this computer; not filed)")
+            return
     else:
         kind, message = "Failure", str(error)
     queue(f"background job {job} failed: {kind}: {core.scrub_secrets(message)[:300]}", "job", f"job|{job}|{kind}",
