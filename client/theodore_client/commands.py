@@ -1181,9 +1181,10 @@ def setup_job() -> int:
         match = re.match(r"cause ([A-Z_]+): (.*)", status.summary)
         job.fail(match.group(1) if match else status.name, match.group(2) if match else status.summary)
         return status.code
-    except Exception as exc:  # the job has no terminal: record anything
+    except Exception as exc:  # the job has no terminal: record anything; file it when it is Theodore's own
         job.fail("INTERNAL", f"{exc.__class__.__name__}: {exc}")
-        file_internal_report(f"setup failed: {core.scrub_secrets(f'{exc.__class__.__name__}: {exc}')[:300]}", "setup")
+        if not faults.machine_condition(exc):
+            file_internal_report(f"setup failed: {core.scrub_secrets(f'{exc.__class__.__name__}: {exc}')[:300]}", "setup")
         return 78
 
 
@@ -1385,6 +1386,10 @@ def doctor(as_json: bool) -> int:
             continue
         where = found + ("" if shutil.which(name) else " (not on PATH; found where its installer puts it)")
         # A cloud session's plugins come from the account, not from this command: nothing to check there.
+        cli = _codex_cli(found) if name == "codex" and not core.cloud_sandbox() else None
+        if cli and _codex_way(cli) == "none":
+            add("warn", f"assistant {name}", f"{where}; Codex {cli.get('version') or 'here'} takes no plugins (Codex 0.117 or later does)")
+            continue
         registered = None if core.cloud_sandbox() else _host_registration(name, found)
         if registered is False:
             add("warn", f"assistant {name}", f"{where}; Theodore's plugin is not registered in it: run {quoted_launcher()} hosts register, "
@@ -1717,10 +1722,11 @@ def plugin_update_job() -> int:
         code, out = _run([claude, "plugin", "update", "theodore@theodore"], timeout=300)
         results["claude-code"] = "updated" if code == 0 else f"claude plugin update failed: {(out.splitlines() or ['no output'])[-1]}"[:200]
     codex = core.host_executable("codex")
-    if codex and record.get("codex_registered") is not False and _listed([codex, "plugin", "list"], "theodore@theodore"):
-        if not _listed([codex, "plugin", "marketplace", "list"], str(core.home().plugin)):
+    cli = _codex_cli(codex) if codex and record.get("codex_registered") is not False else None
+    if cli and _codex_lists(codex, cli, "plugin"):
+        if _codex_offers(cli, "marketplace", "upgrade") and not _codex_lists(codex, cli, "marketplace", str(core.home().plugin)):
             _run([codex, "plugin", "marketplace", "upgrade", "theodore"], timeout=300)
-        code, out = _codex_plugin_add(codex)
+        code, out, _kind = _codex_install(codex, core.home().plugin, cli)
         results["codex"] = "updated" if code == 0 else f"codex plugin add failed: {out}"[:300]
     refreshed = refresh_stable_launcher()
     if refreshed:
@@ -1764,7 +1770,8 @@ def engine_update_job() -> int:
         return status.code
     except Exception as exc:
         job.fail("INTERNAL", f"{exc.__class__.__name__}: {exc}")
-        file_internal_report(f"the engine could not be installed: {core.scrub_secrets(f'{exc.__class__.__name__}: {exc}')[:300]}", "update")
+        if not faults.machine_condition(exc):
+            file_internal_report(f"the engine could not be installed: {core.scrub_secrets(f'{exc.__class__.__name__}: {exc}')[:300]}", "update")
         return 78
 
 
@@ -2121,18 +2128,232 @@ def _why_failed(command: list[str], out: str) -> str:
     return f"{said} [{named}]"[:300]
 
 
+_USAGE_ERROR = re.compile(r"(?i)unexpected argument|unrecognized|invalid value|required arguments|^usage:", re.M)
+
+
 def _codex_plugin_add(codex: str, timeout: float = 300.0) -> tuple[int, str]:
     """`codex plugin add theodore@theodore`; when this Codex rejects that form as a usage error, the other form its
     help documents (`theodore --marketplace theodore`) is tried, and the failure names the argument Codex rejected."""
     command = [codex, "plugin", "add", "theodore@theodore"]
     code, out = _run(command, timeout=timeout)
-    if code != 0 and re.search(r"(?i)unexpected argument|unrecognized|invalid value|required arguments|^usage:", out, re.M):
+    if code != 0 and _USAGE_ERROR.search(out):
         again = [codex, "plugin", "add", "theodore", "--marketplace", "theodore"]
         code2, out2 = _run(again, timeout=timeout)
         if code2 == 0:
             return 0, out2
         return code2, f"{_why_failed(command, out)}; then {_why_failed(again, out2)}"
     return code, (out if code == 0 else _why_failed(command, out))
+
+
+# --- Codex's plugin commands, by version ---------------------------------------------------------------------------------
+# What each Codex offers (openai/codex, codex-rs/cli and its releases, read 28 Nov 2026):
+#   before 0.110    no plugins;
+#   0.110 to 0.116  plugins under development, off unless the person turns them on (Theodore does not);
+#   0.117 to 0.120  plugins on, no command for them: Codex's own /plugins menu installs one through its app server
+#                   (`codex app-server`, request plugin/install with the marketplace file);
+#   0.121           `codex marketplace add`, still no command that installs a plugin;
+#   0.122 to 0.130  `codex plugin marketplace add|upgrade|remove`; no `plugin add`, `plugin list` or `plugin remove`
+#                   (TR-RJB6PE: a Windows Codex answered "unrecognized subcommand 'add'" to both add forms);
+#   0.131 on        `codex plugin add|list|remove` and `codex plugin marketplace ...`, `plugin marketplace list` from 0.133.
+# Which applies is read from the Codex itself, its own help, once per Codex version (state/codex-cli.json); only
+# `codex --version` is asked each time. A help that cannot be read leaves the commands unknown, and Theodore uses
+# today's form, as before.
+CODEX_PLUGINS_ON = (0, 117)
+CODEX_CLI = "codex-cli.json"
+CODEX_MARKETPLACE_FILE = (".agents", "plugins", "marketplace.json")
+
+
+def _help_commands(command: list[str], usage: str) -> list[str] | None:
+    """The subcommands a clap help lists under "Commands:"; [] when the command does not exist; None when what came
+    back cannot be read as that help. The usage line is matched by its first and last words (Codex 0.122 to 0.124 wrote
+    `codex marketplace` in `codex plugin marketplace --help`); clap prints the top help for `codex plugin --help` when
+    `plugin` is not a command (it takes the word for a prompt)."""
+    code, out = _run(command, timeout=60)
+    if code != 0:
+        return [] if re.search(r"(?i)unrecognized subcommand", out) else None
+    words = usage.split()[1:]
+    tail = rf".*\b{re.escape(words[-1])}\b" if words else ""
+    if not re.search(rf"(?im)^\s*usage:\s+codex\b{tail}", out):
+        return [] if usage != "codex" and re.search(r"(?im)^\s*usage:\s+codex\b", out) else None
+    names: list[str] = []
+    listing = False
+    for line in out.splitlines():
+        if re.match(r"(?i)(commands|subcommands):\s*$", line):
+            listing = True
+        elif listing:
+            found = re.match(r"\s{1,8}([a-z][a-z0-9-]*)(?=\s|,|$)", line)
+            if found:
+                names.append(found.group(1))
+            elif line.strip() and not line[:1].isspace():
+                break
+    return names
+
+
+def _codex_cli(codex: str) -> dict:
+    """What this Codex offers for plugins: {"version", "top", "plugin", "marketplace"}, each list None when unknown.
+    Read from its help once per (command, version) and kept in state/codex-cli.json."""
+    code, out = _run([codex, "--version"], timeout=30)
+    found = re.search(r"(?<![\d.])(\d+\.\d+\.\d+)(?![\d.])", out) if code == 0 else None
+    version = found.group(1) if found else ""
+    path = core.home().state / CODEX_CLI
+    kept = core.read_json(path)
+    if version and kept.get("codex") == codex and kept.get("version") == version:
+        return kept
+    cli: dict = {"codex": codex, "version": version, "top": _help_commands([codex, "--help"], "codex"), "plugin": None, "marketplace": None}
+    if cli["top"] is not None:
+        cli["plugin"] = _help_commands([codex, "plugin", "--help"], "codex plugin") if "plugin" in cli["top"] else []
+    if cli["plugin"]:
+        cli["marketplace"] = _help_commands([codex, "plugin", "marketplace", "--help"], "codex plugin marketplace") \
+            if "marketplace" in cli["plugin"] else []
+    if version and cli["top"]:
+        with contextlib.suppress(OSError):
+            core.home().ensure()
+            core.write_json(path, cli, 0o600)
+    return cli
+
+
+def _codex_version(cli: dict) -> tuple[int, ...]:
+    return tuple(int(n) for n in cli["version"].split(".")) if cli.get("version") else ()
+
+
+def _codex_offers(cli: dict, level: str, name: str) -> bool:
+    """The Codex offers `name` at `level` ("top", "plugin", "marketplace"); an unread help counts as offering it."""
+    names = cli.get(level)
+    return names is None or name in names
+
+
+def _codex_way(cli: dict) -> str:
+    """How this Codex takes a plugin: "add" (`codex plugin add`), "app-server" (its app server's plugin/install), or
+    "none" (it takes no plugins)."""
+    if _codex_offers(cli, "plugin", "add"):
+        return "add"
+    version = _codex_version(cli)
+    if version and version < CODEX_PLUGINS_ON:
+        return "none"
+    return "app-server" if _codex_offers(cli, "top", "app-server") else "none"
+
+
+def _codex_marketplace_add(codex: str, cli: dict, plugin_dir: Path) -> list[str] | None:
+    """The command that adds Theodore's copy as a marketplace in this Codex, or None where it has none (0.117 to 0.120:
+    the app server's install takes the marketplace file directly)."""
+    if cli.get("plugin") is None or _codex_offers(cli, "marketplace", "add") and "marketplace" in (cli.get("plugin") or []):
+        return [codex, "plugin", "marketplace", "add", str(plugin_dir)]
+    if "marketplace" in (cli.get("top") or []):
+        return [codex, "marketplace", "add", str(plugin_dir)]
+    return None
+
+
+def _codex_lists(codex: str, cli: dict, what: str, name: str = "theodore") -> bool:
+    """Whether Codex has Theodore's plugin (`what` "plugin") or a marketplace named `name` ("marketplace"): by its own
+    list command where it has one, else by the table its config.toml keeps for it."""
+    if what == "plugin":
+        if _codex_offers(cli, "plugin", "list"):
+            return _listed([codex, "plugin", "list"], "theodore@theodore")
+        table, key = "plugins", "theodore@theodore"
+    else:
+        if cli.get("plugin") is None or "marketplace" in cli["plugin"] and _codex_offers(cli, "marketplace", "list"):
+            return _listed([codex, "plugin", "marketplace", "list"], name)
+        table, key = "marketplaces", "theodore"
+    holder = (_codex_tables() or {}).get(table)
+    entry = holder.get(key) if isinstance(holder, dict) else None
+    return isinstance(entry, dict) and entry.get("enabled", True) is not False
+
+
+def _codex_registered(codex: str, cli: dict | None = None) -> bool | None:
+    """Theodore's plugin is in this Codex (asked as it can be asked); None when its list command did not answer."""
+    cli = cli or _codex_cli(codex)
+    if _codex_offers(cli, "plugin", "list"):
+        code, out = _run([codex, "plugin", "list"], timeout=60)
+        return None if code != 0 else re.search(r"(?<![A-Za-z0-9_-])theodore@theodore(?![A-Za-z0-9_-])", out) is not None
+    return _codex_lists(codex, cli, "plugin")
+
+
+def _codex_app_server_install(codex: str, marketplace: Path, timeout: float = 120.0) -> tuple[int, str, bool]:
+    """Install Theodore's plugin through Codex's app server, as its /plugins menu does: `codex app-server` speaks JSON-RPC
+    lines on stdio (initialize, then initialized, then plugin/install with the marketplace file and the plugin's name).
+    (exit code, what it said, ours): ours when the server did not know the request or its shape, which is Theodore's
+    knowledge of this Codex being wrong; anything else is this Codex's own answer."""
+    import queue
+    import tempfile
+    import threading
+    lines: queue.Queue = queue.Queue()
+    with tempfile.TemporaryFile() as errors:
+        try:
+            server = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        except OSError as exc:
+            return 127, f"{exc.__class__.__name__}: {exc} [codex app-server]", False
+
+        def read() -> None:
+            for raw in server.stdout:
+                lines.put(raw)
+            lines.put(None)
+        threading.Thread(target=read, daemon=True, name="codex-app-server").start()
+        deadline = time.monotonic() + timeout
+
+        def send(message: dict) -> None:
+            server.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+            server.stdin.flush()
+
+        def answer(wanted: int) -> dict | None:
+            while True:
+                try:
+                    raw = lines.get(timeout=max(0.1, deadline - time.monotonic()))
+                except queue.Empty:
+                    return None
+                if raw is None:
+                    return None
+                with contextlib.suppress(ValueError):
+                    message = json.loads(core.child_text(raw))
+                    if isinstance(message, dict) and message.get("id") == wanted and ("result" in message or "error" in message):
+                        return message
+        try:
+            send({"id": 1, "method": "initialize",
+                  "params": {"clientInfo": {"name": "theodore", "title": "Theodore", "version": __version__}}})
+            hello = answer(1)
+            if hello is not None and "result" in hello:
+                send({"method": "initialized"})
+                send({"id": 2, "method": "plugin/install", "params": {"marketplacePath": str(marketplace), "pluginName": "theodore"}})
+                done = answer(2)
+            else:
+                done = hello
+        except OSError as exc:
+            done = {"error": {"code": 0, "message": f"{exc.__class__.__name__}: {exc}"}}
+        finally:
+            with contextlib.suppress(OSError):
+                server.stdin.close()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    server.wait(timeout=5)
+        if done is not None and "result" in done:
+            return 0, "installed through codex app-server", False
+        if done is None:
+            errors.seek(0)
+            said = [ln.strip() for ln in core.child_text(errors.read()).splitlines() if ln.strip()]
+            return 1, f"{said[-1] if said else 'no answer'} [codex app-server]"[:300], False
+        error = done.get("error") if isinstance(done.get("error"), dict) else {}
+        message = str(error.get("message") or "no message")
+        ours = error.get("code") == -32601 or bool(re.search(r"(?i)unknown variant|unknown field|missing field|invalid type", message))
+        return 1, f"{message} [codex app-server plugin/install]"[:300], ours
+
+
+def _codex_install(codex: str, plugin_dir: Path, cli: dict | None = None) -> tuple[int, str, str]:
+    """Theodore's plugin into this Codex the way it takes one (_codex_way). (exit code, what it said, kind): kind is
+    "ok", "none" (this Codex takes no plugins: a condition of the computer), "ours" (it rejected a form its own help
+    offered, or the app server did not know the request: Theodore's fault, to be filed) or "failed" (its own answer)."""
+    cli = cli or _codex_cli(codex)
+    way = _codex_way(cli)
+    if way == "none":
+        version = cli.get("version") or "this version"
+        return 1, f"Codex {version} takes no plugins; Codex 0.117 or later does", "none"
+    if way == "app-server":
+        code, out, ours = _codex_app_server_install(codex, plugin_dir.joinpath(*CODEX_MARKETPLACE_FILE))
+    else:
+        code, out = _codex_plugin_add(codex)
+        ours = code != 0 and cli.get("plugin") is not None and _USAGE_ERROR.search(out) is not None
+    return code, out, "ok" if code == 0 else "ours" if ours else "failed"
 
 
 def _listed(command: list[str], name: str = "theodore") -> bool:
@@ -2280,19 +2501,40 @@ def ensure_hosts() -> None:
     _late_claude_app()
     marker = _hosts_pending_path()
     try:
+        if not marker.exists() and _host_never_registered():
+            core.write_atomic(marker, "0", 0o600)            # registered now, as an installer's unfinished registration
         if not marker.exists():
             return
         tried = core.read_text(marker)
         if tried and tried.isdigit() and core.now() - int(tried) < HOSTS_RETRY_S:
             return
         core.write_atomic(marker, str(int(core.now())), 0o600)
-        for line in _register_hosts():
+        # A host that is absent, too old, or registered by other means is a condition of this computer, said in the
+        # lines (and in doctor), never filed (TR-RJB6PE, TR-HWBAFS); only Theodore's own failures are (`ours`).
+        ours: list[str] = []
+        for line in _register_hosts(ours):
             core.log(f"hosts: {line}")
-            if "FAILED" in line:
-                faults.job_failed("hosts", line)
+        for fault in ours:
+            faults.job_failed("hosts", fault)
     except Exception as exc:  # a convenience: never the reason a guide or doctor fails
         core.log(f"hosts: not registered ({exc.__class__.__name__}: {exc})")
         faults.job_failed("hosts", exc)
+
+
+def _hosts_unregistered_path() -> Path:
+    return core.home().state / "hosts.unregistered"
+
+
+def _host_never_registered() -> bool:
+    """Claude Code is on this computer where Theodore before 0.5.5 could not see it (not on PATH: the Claude app's own
+    copy, an editor's, the one running this command: TR-HWBAFS, TR-S4HYBY), Theodore's registration never met it, and
+    it has no Theodore plugin of its own. Then the next command registers it, with no new set-up sentence. Read from
+    files only (the record, Claude Code's installed_plugins.json), so it costs nothing measurable in the commands it
+    runs in. Never after `hosts unregister`."""
+    record = _host_record()
+    if "claude_path" in record or "claude_registered" in record or _hosts_unregistered_path().exists() or shutil.which("claude"):
+        return False
+    return bool(core.host_executable("claude")) and not _claude_has_theodore()
 
 
 def _host_registration(name: str, command: str) -> bool | None:
@@ -2301,8 +2543,7 @@ def _host_registration(name: str, command: str) -> bool | None:
     if name == "claude":
         code, out = _run([command, "plugin", "list", "--json"], timeout=60)
         return None if code != 0 else '"theodore@theodore"' in out
-    code, out = _run([command, "plugin", "list"], timeout=60)
-    return None if code != 0 else re.search(r"(?<![A-Za-z0-9_-])theodore@theodore(?![A-Za-z0-9_-])", out) is not None
+    return _codex_registered(command)
 
 
 AGENTS_SKILL_LINKS = {"deck-design": "theodore-deck-design", "pptx": "theodore-pptx"}
@@ -2312,7 +2553,7 @@ def _agents_skills_dir() -> Path:
     return Path.home() / ".agents" / "skills"
 
 
-def _agents_skills_link(record: dict, plugin_dir: Path) -> str | None:
+def _agents_skills_link(record: dict, plugin_dir: Path, why: str = "its settings are read-only here") -> str | None:
     """Where Codex cannot take the plugin (its config folder is read-only, as in ChatGPT's Work mode), link Theodore's two
     skills into ~/.agents/skills, the user skill folder Codex reads at the start of each session. Only links Theodore makes
     (recorded, taken back at uninstall); an existing entry of that name is left alone. The line to report, or None."""
@@ -2338,7 +2579,7 @@ def _agents_skills_link(record: dict, plugin_dir: Path) -> str | None:
         if str(link) not in made:
             made.append(str(link))
     record["agents_skills"] = made
-    return f"codex: its settings are read-only here, so Theodore's skills were linked into {target}"
+    return f"codex: {why}, so Theodore's skills were linked into {target}"
 
 
 def _agents_skills_take_back(record: dict, left: list[str]) -> None:
@@ -2355,15 +2596,18 @@ def _agents_skills_take_back(record: dict, left: list[str]) -> None:
         record["agents_skills"] = kept
 
 
-def _register_hosts() -> list[str]:
+def _register_hosts(ours: list[str] | None = None) -> list[str]:
     """Register the plugin in Claude Code and Codex when they are on this computer, and write the lines naming Theodore
     in their instructions. One line per assistant ("... FAILED (...)" when it did not work); prints nothing. Done, the
-    installer's marker (state/hosts.pending) goes: nothing is left for the next command to register."""
+    installer's marker (state/hosts.pending) goes: nothing is left for the next command to register. A failure that is
+    Theodore's own (an assistant rejected a form its own help offered) is also added to `ours`, for the background job
+    to file; every other line is a condition of this computer, said here and in doctor, never filed."""
     cfg, home = core.config(), core.home()
     lines: list[str] = []
     claude, codex = core.host_executable("claude"), core.host_executable("codex")
     plugin_dir = home.plugin
     record = _host_record()
+    core.remove_tree(_hosts_unregistered_path())
     if claude:
         record["claude_path"] = claude                              # found again at uninstall, also when off PATH
         code, out = _run([claude, "plugin", "list", "--json"])
@@ -2400,6 +2644,8 @@ def _register_hosts() -> list[str]:
                 record["file_created"] = bool(record.get("file_created")) or (not before_file and settings_path.exists())
                 if record["file_created"]:
                     record["file_identity"] = _identity(settings_path)
+    elif _claude_has_theodore():
+        lines.append("claude-code: already registered")                # by Claude Code itself; its command is not needed
     elif core.host_name() == "claude-code" and not core.cloud_sandbox():
         # Claude Code runs this, so it is on the computer: never "not found" and a success with no skills.
         lines.append("claude-code: FAILED (this runs inside Claude Code, but its claude command was not found on PATH "
@@ -2413,18 +2659,24 @@ def _register_hosts() -> list[str]:
             if core.IS_WINDOWS:             # an installation unpacked before 0.4.1 starts the tool server on Windows too
                 _codex_mcp_for_windows(plugin_dir / "plugins" / "theodore" / "mcp.json")
             record["codex_path"] = codex
+            cli = _codex_cli(codex)                 # what this Codex's version offers, read from its own help
             config_before = _codex_config().exists()
             tables_before = _codex_tables()
-            market_before = _listed([codex, "plugin", "marketplace", "list"])
-            if _listed([codex, "plugin", "list"], "theodore@theodore"):
+            market_before = _codex_lists(codex, cli, "marketplace")
+            if _codex_lists(codex, cli, "plugin"):
                 record.setdefault("codex_registered", False)       # there before Theodore's own: not ours to remove
                 record.setdefault("codex_added_marketplace", False)
-            m_code, m_out = _run([codex, "plugin", "marketplace", "add", str(plugin_dir)])
-            if m_code != 0:
-                core.log(f"hosts: codex marketplace add: {_why_failed([codex, 'plugin', 'marketplace', 'add', str(plugin_dir)], m_out)}")
-            code, out = _codex_plugin_add(codex)
-            linked = None if code == 0 else _agents_skills_link(record, plugin_dir)
-            lines.append("codex: registered" if code == 0 else linked if linked else f"codex: FAILED ({out})")
+            market_add = _codex_marketplace_add(codex, cli, plugin_dir) if _codex_way(cli) != "none" else None
+            if market_add:
+                m_code, m_out = _run(market_add)
+                if m_code != 0:
+                    core.log(f"hosts: codex marketplace add: {_why_failed(market_add, m_out)}")
+            code, out, kind = _codex_install(codex, plugin_dir, cli)
+            linked = None if code == 0 else _agents_skills_link(record, plugin_dir, out if kind == "none" else "its settings are read-only here")
+            if kind == "ours" and ours is not None:
+                ours.append(f"codex {cli.get('version') or '(version unknown)'}: {out}")
+            lines.append("codex: registered" if code == 0 else linked if linked else
+                         f"codex: not added ({out})" if kind == "none" else f"codex: FAILED ({out})")
             if code == 0:
                 record.setdefault("codex_registered", True)        # "not ours" (False) is never overwritten
                 record.setdefault("codex_added_marketplace", not market_before)
@@ -2458,6 +2710,21 @@ def _register_hosts() -> list[str]:
     elif marker.exists():           # tried now: the next commands try again only after HOSTS_RETRY_S
         core.write_atomic(marker, str(int(core.now())), 0o600)
     return lines
+
+
+def _claude_has_theodore() -> bool:
+    """Claude Code has Theodore's plugin installed, read from its own files when its command cannot be found: its
+    record of installed plugins (plugins/installed_plugins.json), or the plugin running this command (CLAUDE_PLUGIN_ROOT,
+    a folder of Claude Code's plugin cache whose manifest names theodore)."""
+    record = core.read_json(_claude_settings_path().parent / "plugins" / "installed_plugins.json")
+    plugins = record.get("plugins") if isinstance(record, dict) else None
+    if isinstance(plugins, dict) and plugins.get("theodore@theodore"):
+        return True
+    root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    if root and "cache" in Path(root).parts:
+        manifest = core.read_json(Path(root) / ".claude-plugin" / "plugin.json")
+        return isinstance(manifest, dict) and manifest.get("name") == "theodore"
+    return False
 
 
 _ASSISTANT_NAMES = {"claude-code": "Claude Code", "codex": "Codex", "claude-desktop": "the Claude app's chat"}
@@ -2499,6 +2766,8 @@ def hosts(action: str, apply: bool, remove: bool = False) -> int:
         left: list[str] = []
         edits: list[str] = []
         notes = _unregister_hosts(claude, codex, left, edits)
+        with contextlib.suppress(OSError):           # the next commands do not register Theodore again by themselves
+            core.write_atomic(_hosts_unregistered_path(), str(int(core.now())), 0o600)
         lines += [f"{name}: removed" for name, tool in (("claude-code", claude), ("codex", codex)) if tool]
         lines += edits + [f"not removed: {item}" for item in left] + notes
     elif action == "settings":
@@ -3174,6 +3443,14 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
     # Still the settings file Theodore created and last wrote? Decided before the assistants' own unregistration,
     # which rewrites the file.
     file_ours = bool(record.get("file_created")) and record.get("file_identity") == _identity(settings_path)
+    # A Codex without `plugin remove` (before 0.131) has its registration taken back from its files, as when it is not found.
+    codex_files = bool(codex) and not _codex_offers(_codex_cli(codex), "plugin", "remove")
+    if codex_files:
+        changed = _codex_take_back(record, left)
+        if changed:
+            edits.append(f"codex: this Codex has no command that removes a plugin, so Theodore took back its registration by removing "
+                         f"its two tables from {', '.join(changed)} directly (nothing else in the file changed)")
+        codex = None
     for name, tool, key, plugin_args, market_args in (
             ("claude-code", claude, "claude", ["plugin", "uninstall", "theodore@theodore"], ["plugin", "marketplace", "remove", "theodore"]),
             ("codex", codex, "codex", ["plugin", "remove", "theodore@theodore"], ["plugin", "marketplace", "remove", "theodore"])):
@@ -3212,7 +3489,7 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
             left.append(f"Theodore's registration in Claude Code: {' and '.join(residue)} in {settings_path} (Claude Code's claude command "
                         f"was not found, and these entries no longer hold what Theodore's registration wrote; in Claude Code, "
                         f"/plugin uninstall theodore@theodore removes them)")
-    if not codex:
+    if not codex and not codex_files:
         changed = _codex_take_back(record, left)
         if changed:
             edits.append(f"codex: its codex command was not found, so Theodore took back its registration by removing its two tables "

@@ -104,21 +104,55 @@ class FaultReports(ClientCase):
         self.faults.job_failed("hosts", "codex: FAILED (could not run codex)")
         self.assertEqual(2, len(self.posts()))
 
-    def test_the_client_hooks_file_a_failed_host_and_a_resume_that_could_not_start(self):
+    def test_the_client_hooks_file_theodores_own_host_fault_and_a_resume_that_could_not_start(self):
+        """A host absent, too old or refusing by itself is a condition of the computer: said, never filed (TR-RJB6PE,
+        TR-HWBAFS). Only what _register_hosts names as Theodore's own is."""
         from theodore_client import commands, core
         marker = commands._hosts_pending_path()
         marker.parent.mkdir(parents=True, exist_ok=True)
-        core.write_atomic(marker, "1", 0o600)
-        with mock.patch.object(commands.front, "refresh"), mock.patch.object(commands, "ensure_settings"), \
-                mock.patch.object(commands, "_follow_claude_app"), \
-                mock.patch.object(commands, "_register_hosts", return_value=["codex: FAILED (could not run codex)"]):
-            commands.ensure_hosts()
+
+        def register(lines, ours=()):
+            def fake(found=None):
+                if found is not None:
+                    found.extend(ours)
+                return lines
+            return fake
+        for lines, ours in ((["codex: FAILED (could not run codex)"], ()),
+                            (["claude-code: FAILED (this runs inside Claude Code, but its claude command was not found)"], ()),
+                            (["codex: FAILED (error: unrecognized subcommand 'add')"], ["codex 0.125.0: error: unrecognized subcommand 'add'"])):
+            core.write_atomic(marker, "1", 0o600)
+            with mock.patch.object(commands.front, "refresh"), mock.patch.object(commands, "ensure_settings"), \
+                    mock.patch.object(commands, "_follow_claude_app"), mock.patch.object(commands, "_register_hosts", register(lines, ours)):
+                commands.ensure_hosts()
         self.assertEqual(["background job failed: hosts"], [r["title"] for r in self.posts()])
+        self.assertIn("codex 0.125.0", self.posts()[0]["details"]["message"])
         with mock.patch.object(commands.install, "theodore_git_bash", side_effect=ValueError("boom")), \
                 mock.patch.object(commands.core.Job, "read", return_value={"started": 1, "failed": True}), \
                 mock.patch.object(commands.core.Job, "alive", return_value=False):
             commands.resume_background()
         self.assertEqual(["background job failed: hosts", "background job failed: resume"], [r["title"] for r in self.posts()])
+
+    def test_a_condition_of_the_computer_is_never_filed(self):
+        import errno
+        import subprocess
+        from theodore_client import api, core
+        conditions = [PermissionError(errno.EACCES, "denied"), OSError(errno.ENOSPC, "No space left on device"),
+                      OSError(errno.EROFS, "read-only"), api.NetworkError("timed out"), api.ApiError(403, "forbidden"),
+                      subprocess.TimeoutExpired(["codex"], 300), TimeoutError("slow"), ConnectionResetError("reset"),
+                      core.Status("NETWORK", "offline", "x", None), MemoryError()]
+        win = OSError(errno.EINVAL, "virus")
+        win.winerror = 225
+        conditions.append(win)
+        for error in conditions:
+            with self.subTest(error=repr(error)):
+                self.assertTrue(self.faults.machine_condition(error))
+                self.faults.job_failed("packs", error)
+        self.assertEqual([], self.posts())
+        ours = [ValueError("bad"), KeyError("x"), OSError(errno.ENOENT, "missing"), api.LocalFault("certificate store broken"),
+                core.Status("INTERNAL", "boom", "x", None), core.Status("SETUP_FAILED", "cause HASH_MISMATCH: x", "x", None)]
+        for error in ours:
+            with self.subTest(error=repr(error)):
+                self.assertFalse(self.faults.machine_condition(error))
 
     def test_switched_off_nothing_is_filed(self):
         self.api.auto_reports = False
