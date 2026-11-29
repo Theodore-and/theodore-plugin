@@ -229,6 +229,7 @@ class Specimen(ClientCase):
         self.assertEqual([p.name.split("-", 1)[1] for p in self.files()], ["edge.jpg"])
 
     def test_bad_names_and_counts_are_refused_before_any_request(self):
+        self.mark_updates_checked()           # the due update check is not this command's own request
         before = len(self.api.requests)
         for names in (["../cover-01.jpg"], ["a/b.jpg"], ["a\\b.jpg"], ["cover-01.png"], ["cover-01.JPG"], ["cover 01.jpg"], [".jpg"],
                       ["x" * 81 + ".jpg"], ["NUL.jpg"], ["com1.x.jpg"], ["cover-01.jpg", "bad name.jpg"], ["%2e%2e.jpg"], ["é.jpg"],

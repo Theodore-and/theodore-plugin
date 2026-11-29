@@ -367,7 +367,8 @@ def _main(argv: list[str]) -> int:
     withdraw.resume()       # Theodore's files, when the service ended this computer's access and they are still here
     if argv[:1] and argv[0] not in _NO_USAGE_FLUSH:
         usage.send_in_background()      # a detached send when the oldest waiting line is 15 minutes old; never waits
-    if argv[:1] and argv[0] not in _NO_UPDATE_CHECK and not any(a.endswith("-job") or a in ("--job", "--send") for a in argv[1:]):
+    if argv[:1] and argv[0] not in _NO_UPDATE_CHECK and not any(a.endswith("-job") or a in ("--job", "--send") for a in argv[1:]) \
+            and not _checks_itself(argv):
         from . import install
         install.check_updates_when_due()    # due by the clock on disk: a detached check; not due, a stat (install.py)
     code = _run(argv)
@@ -385,6 +386,17 @@ _NO_USAGE_FLUSH = ("usage", "logout", "uninstall", "install-plugin", "licence-ch
 # sign-in's own steps, the installer's, and the jobs (`--job`, `--*-job`, `--send`).
 _NO_UPDATE_CHECK = ("update", "setup", "uninstall", "install-plugin", "licence-check", "usage", "logout", "login", "activate",
                     "welcome", "hosts", "help", "-h", "--help")
+
+
+def _checks_itself(argv: list[str]) -> bool:
+    """The pptx manual (`skill pptx`, `guide pptx` without a section) runs the update check itself, in the foreground,
+    and applies what it finds before it answers (a session's first, a release, a downloaded engine): a detached check
+    started a moment before would take the check from it (its attempt counts), and the answer would miss the update."""
+    if argv[:2] == ["skill", "pptx"]:
+        return True
+    rest = argv[2:]
+    section = [a for i, a in enumerate(rest) if not a.startswith("-") and not (i and rest[i - 1] in ("--part", "--role"))]
+    return argv[:2] == ["guide", "pptx"] and not section
 
 
 def _run(argv: list[str]) -> int:

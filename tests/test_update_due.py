@@ -185,6 +185,22 @@ class EveryEntryPoint(ClientCase):
         self.box.wait_jobs()
         self.assertEqual(self.manifest_calls(), before + 1, "not due again for six hours, in any process")
 
+    def test_the_pptx_manual_checks_itself_and_starts_no_second_check(self):
+        """`guide pptx` and `skill pptx` check in the foreground and apply what they find before they answer: a detached
+        check started by the same command took the check from them (the CI's flaky engine test, 29 Nov)."""
+        from theodore_client import cli
+        self.assertTrue(cli._checks_itself(["skill", "pptx"]))
+        self.assertTrue(cli._checks_itself(["guide", "pptx", "--part", "2"]))
+        self.assertFalse(cli._checks_itself(["guide", "pptx", "build-api"]), "a section of the manual does not check")
+        self.assertFalse(cli._checks_itself(["guide", "deck-design"]))
+        self.ready()
+        self.set_checked(34)
+        before = self.manifest_calls()
+        self.client("guide", "pptx")
+        self.box.wait_jobs()
+        self.assertEqual(self.manifest_calls(), before + 1, "one check: the manual's own")
+        self.assertFalse((self.box.home / "state" / "jobs" / "update-check.json").exists(), "no detached check beside it")
+
     def test_the_mcp_servers_start_starts_it(self):
         self.ready()
         self.set_checked(34)
