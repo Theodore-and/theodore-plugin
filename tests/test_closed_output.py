@@ -6,13 +6,15 @@ closed it. The command's output had nowhere to go; nothing in Theodore failed.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
 import unittest
 
-from support import CLIENT_DIR, ClientCase
-from test_service import ServiceCase
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
+from support import CLIENT_DIR, ClientCase  # noqa: E402
+from test_service import ServiceCase  # noqa: E402
 
 
 class ClosedOutputThroughTheService(ServiceCase):
