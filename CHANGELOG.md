@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.6
+
+- A command whose output an assistant stops reading part-way (for example `theodore guide pptx | head`) now ends
+  cleanly with the command's own result. Before, it could wait without end, print an error, or report a fault to
+  Theodore that was not one.
+
 ## 0.5.5
 
 Fixes from real work on 0.5.4, and Theodore from the Claude app's chats.
