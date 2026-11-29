@@ -4079,6 +4079,19 @@ def _stop_theodore_processes(wait: float = 15.0) -> list[int]:
     return pids
 
 
+def _stop_all_theodore_processes() -> list[int]:
+    """_stop_theodore_processes until a pass finds none left: a job can start another as it is stopped (the due update
+    check a command started starts the packs download), and that one, recorded after the first pass read the records,
+    went on writing into the folder the uninstall removed (packs/ and state/ left, 29 Nov). At most four passes."""
+    stopped = _stop_theodore_processes()
+    for _ in range(3):
+        more = _stop_theodore_processes(wait=5.0)
+        if not more:
+            break
+        stopped += more
+    return stopped
+
+
 UNINSTALL_MARKER = ".theodore-uninstalling"
 # The cleanup's answer to whoever stopped it (0.4.32). The cleanup removes this file, then looks for the marker, before
 # every step that could touch what a new installation writes; it writes the file only where no such step is under way
@@ -4263,7 +4276,7 @@ def _uninstall(keep_hosts: bool) -> int:
     from .service import control            # the service and its workers first: they hold the runtime and engines
     with contextlib.suppress(Exception):
         core.log(f"uninstall: Theodore's service: {control.stop_service()}")
-    stopped = _stop_theodore_processes()
+    stopped = _stop_all_theodore_processes()
     if stopped:
         core.log(f"uninstall: stopped Theodore's own processes {stopped}")
     if account.release_installation():
@@ -4321,15 +4334,23 @@ def _uninstall(keep_hosts: bool) -> int:
               flush=True)
         return 0
     else:
-        for name in core.OWNED:
-            if name == "state" and specimens_left:          # the record of folders still to remove survives (it is read again)
-                for child in (root / name).iterdir() if (root / name).is_dir() else []:
-                    if child.name != specimens.registry().name:
-                        core.remove_tree(child)
-                continue
-            core.remove_tree(root / name)
-            if (root / name).exists():
-                left.append(f"{root / name}")
+        def remove_owned() -> list[str]:
+            still: list[str] = []
+            for name in core.OWNED:
+                if name == "state" and specimens_left:      # the record of folders still to remove survives (it is read again)
+                    for child in (root / name).iterdir() if (root / name).is_dir() else []:
+                        if child.name != specimens.registry().name:
+                            core.remove_tree(child)
+                    continue
+                core.remove_tree(root / name)
+                if (root / name).exists():
+                    still.append(f"{root / name}")
+            return still
+        still = remove_owned()
+        if still:       # written while it was removed (a job that started meanwhile): stopped, then removed once more
+            core.log(f"uninstall: written again while removed: {still}; stopped {_stop_theodore_processes(wait=5.0)}")
+            still = remove_owned()
+        left.extend(still)
         kept = sorted(p.name for p in root.iterdir() if p.name not in core.OWNED) if root.exists() else []
         if root.exists() and not any(root.iterdir()):
             try:
