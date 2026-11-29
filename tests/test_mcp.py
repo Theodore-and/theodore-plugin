@@ -739,6 +739,33 @@ class ReuseBounds(McpCase):
         self.assertLess(elapsed, 4 * 0.8, "four requests at once, not one after another")
 
 
+class InputClosedAfterTheFirstList(unittest.TestCase):
+    """A host that sends tools/list and closes our input at once still gets the list (the Windows test machine, 29 Nov:
+    the first list waits up to NAMES_WAIT_S for the names, and the close's 2 s moment ran out while it was being
+    built; and `listed_once`, set before the list is written, let close() leave early)."""
+
+    def test_the_first_list_is_written_before_the_relay_leaves(self):
+        import io
+        import threading
+
+        sys.path.insert(0, str(CLIENT_DIR))
+        from theodore_client import mcp
+        real_tools = mcp.tools
+
+        def slow_tools(names):                  # building the list on a slow, loaded computer
+            time.sleep(1.0)
+            return real_tools(names)
+        mcp.tools = slow_tools
+        self.addCleanup(setattr, mcp, "tools", real_tools)
+        out = io.BytesIO()
+        relay = mcp.Relay(out, Path(os.getcwd()))
+        relay.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})      # the names never come
+        relay.close()
+        answers = [json.loads(line) for line in out.getvalue().decode().splitlines() if line.strip()]
+        self.assertEqual([a.get("id") for a in answers], [2], "the list is written before the relay leaves")
+        self.assertFalse([t for t in threading.enumerate() if t.name == "relay-first-list"])
+
+
 class HeldBounds(unittest.TestCase):
     """What the service's texts hold (service/texts.py, contract C6): bodies in memory only, bounded in bytes, least
     recently used first; an item larger than the bound is not held; a refusal empties it (tests/test_texts.py)."""

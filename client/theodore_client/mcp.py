@@ -581,9 +581,11 @@ class Relay:
                 self._list_waiting = True
 
                 def later() -> None:
-                    self.names_known.wait(NAMES_WAIT_S)
-                    self._list(ident)
-                    self._list_waiting = False
+                    try:
+                        self.names_known.wait(NAMES_WAIT_S)
+                        self._list(ident)
+                    finally:
+                        self._list_waiting = False      # after the answer is written: close() waits for this
                 threading.Thread(target=later, name="relay-first-list", daemon=True).start()
             return
         if method == "tools/call":
@@ -648,12 +650,17 @@ class Relay:
 
     def close(self) -> None:
         """The host closed our input: answer what is about to be answered (the first tools/list, calls finishing),
-        a moment at most, then leave."""
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
+        a moment at most, then leave. The first tools/list is always answered: its own wait for the names is bounded
+        (NAMES_WAIT_S), and on a slow computer building and writing it can take longer than the moment calls get (a
+        Windows test machine, 29 Nov: the list was dropped at 2.0 s). `listed_once` is set before the list is written,
+        so the wait is on `_list_waiting`, which ends only once it is."""
+        start = time.monotonic()
+        deadline, list_deadline = start + 2.0, start + NAMES_WAIT_S + 10.0
+        while True:
+            now = time.monotonic()
             with self.lock:
                 waiting = [w for w in self.pending.values() if w.tool != "names" and not w.cancelled]
-            if not waiting and (self.listed_once or not self._list_waiting):
+            if (not waiting or now >= deadline) and (not self._list_waiting or now >= list_deadline):
                 break
             time.sleep(0.02)
         if self.client is not None:
