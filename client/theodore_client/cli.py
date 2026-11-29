@@ -413,4 +413,13 @@ def _run(argv: list[str]) -> int:
         return 130
     except Exception as exc:  # never show a traceback to the assistant: it would try to "fix" it
         core.log(f"internal error in {argv[:1]}: {exc.__class__.__name__}: {exc}")
-        return core.emit(core.internal(f"{exc.__class__.__name__}: {exc}"))
+        from . import faults
+        status = core.internal(f"{exc.__class__.__name__}: {exc}")
+        if faults.machine_condition(exc):   # this computer's state or a reader that left (`| head`): said, never filed
+            status.auto_report = False
+        try:
+            return core.emit(status)
+        except (OSError, ValueError):       # standard output has no reader any more: nobody is left to tell
+            from .hot import release
+            release(sys.stdout)
+            return 141                      # what a shell gives a command its closed pipe stopped (128 + SIGPIPE)

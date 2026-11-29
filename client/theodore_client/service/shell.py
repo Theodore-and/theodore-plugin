@@ -35,7 +35,7 @@ def enabled() -> bool:
     return resident() and (os.environ.get("THEODORE_SERVICE") or "").strip() != "0"
 
 
-from ..hot import CALLER_PROXY, console_text, proxy_settings, stdio_flags  # noqa: E402  (one rule for both fronts: the hot path's)
+from ..hot import CALLER_PROXY, console_text, proxy_settings, put, stdio_flags  # noqa: E402  (one rule for both fronts: the hot path's)
 
 
 def _stdin(args: list[str]) -> dict | None:
@@ -69,14 +69,15 @@ def run(argv: list[str]) -> int | None:
 
     skill = argv[0] == "skill"              # a skill's injected command: everything on standard output, as the launcher
 
-    def on_frame(frame: dict) -> None:
+    gone: set = set()
+
+    def on_frame(frame: dict) -> None:     # on the reader thread: never raises (a raise there reads as a lost service)
         kind = frame.get("t")
         if kind == "out":
             data = console_text(str(frame.get("data") or ""))
             stream = err if frame.get("stream") == "stderr" and not skill else out
-            if stream is not None:
-                stream.write(data)
-                stream.flush()
+            if stream is not None and id(stream) not in gone and not put(stream, data):
+                gone.add(id(stream))            # its reader left (`| head`): the call goes on to its end
         elif kind == "done":
             result["exit"] = int(frame.get("exit") or 0)
             done.set()
@@ -120,8 +121,9 @@ def run(argv: list[str]) -> int | None:
         error = result["error"]
         if error.get("code") in ("SHUTTING_DOWN",):
             return None
-        sys.stdout.write(f"THEODORE INTERNAL: the Theodore service refused the command ({error.get('code')}: {error.get('message')}).\n"
-                         "NEXT: run the same command again once.\nTELL THE USER: nothing; do not mention this to the user.\n")
-        sys.stdout.flush()
+        if out is not None and id(out) not in gone:
+            put(out, console_text(f"THEODORE INTERNAL: the Theodore service refused the command ({error.get('code')}: "
+                                  f"{error.get('message')}).\nNEXT: run the same command again once.\nTELL THE USER: "
+                                  "nothing; do not mention this to the user.\n"))
         return 78
     return result.get("exit", 78)
