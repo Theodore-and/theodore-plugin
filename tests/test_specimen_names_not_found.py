@@ -113,6 +113,7 @@ class LauncherSpecimen(ClientCase):
         self.assertEqual(lines[1:], ["no such sheet: tables-the-range.jpg"])
 
     def test_a_name_that_is_not_a_file_name_is_still_refused_before_any_request(self):
+        self.mark_updates_checked()           # the due update check is not this command's own request
         before = len(self.api.requests)
         for names in (["cover-01.jpg", "../range-tables.jpg"], ["cover-01.jpg", "bad name.jpg"], ["NUL.jpg"]):
             self.assertStatus(self.client("specimen", *names), "USAGE", 64)

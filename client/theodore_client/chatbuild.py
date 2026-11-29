@@ -5,11 +5,11 @@ A chat's own commands run in a cloud or a virtual machine, never on this compute
 server: it runs ONE Theodore engine command at a time (an argument list, never a shell string, only the engine's own
 verbs, `pptx <verb> ...`) and reads and writes the deck's working files. What is confined, and how:
 
-- Commands: the first argument is one of the engine's verbs (VERBS); `python`, a shell, or any other program cannot be
+- Commands: the first argument is one of the engine's verbs (engine_verbs: the engine's own list); `python`, a shell, or any other program cannot be
   named. Options that drive another application (`doctor --powerpoint`, `--oracle`) are refused.
 - Folders: every path in the arguments, and every path a file action names, is resolved (symbolic links followed) and
   must lie inside the deck's folder (the one the chat named, or the default: ~/Theodore on macOS,
-  ~/Documents/Theodore elsewhere) or Theodore's render cache;
+  ~/Documents/Theodore elsewhere) or what the engine writes for the chat (render_roots);
   reads may also open the engine's own manual and references. Writes are text files only (WRITABLE). The deck's folder
   itself is never the filesystem's root, the home folder, a hidden or system folder, or one that holds Theodore.
 - The deck script (deck.js, model-written JavaScript the engine runs with Node): every Node process the engine starts
@@ -38,9 +38,28 @@ from pathlib import Path
 from . import account, core, install, usage
 from .core import Status
 
-# The engine's verbs (`pptx --help`). Nothing else can be run.
-VERBS = ("start", "apply", "check", "finish", "render", "slide", "comments", "assets", "list", "doctor", "split", "rebase",
-         "task", "project", "cache")
+# The engine's verbs come from the engine itself (`pptx --help`, read once per engine version: engine_verbs); this list
+# is only what is taken when that answer cannot be read. A copy kept here drifted once: the engine renamed `split` to
+# `prepare`, the method's step that makes the slide parts, and a chat was refused the step the build instructions name
+# (lane chatproof, 28 Nov: the assistant fell back to split by guessing). tests/test_chatbuild.py scans the texts.
+VERBS = ("start", "apply", "check", "finish", "render", "slide", "comments", "assets", "list", "doctor", "prepare", "split",
+         "rebase", "task", "project", "cache")
+def engine_verbs(directory: Path | None) -> tuple[str, ...]:
+    """The verbs the engine in `directory` takes, as its own usage line lists them: recorded beside it when it was
+    installed (install.ENGINE_VERBS_FILE, from the self-test's `pptx --help`; no engine is started for this), with VERBS
+    (an engine's hidden aliases, such as `split`, and an engine installed before the record existed)."""
+    if directory is None:
+        return VERBS
+    recorded = core.read_json(directory / install.ENGINE_VERBS_FILE).get("verbs")
+    verbs = [v for v in recorded if isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9_-]*", v)] if isinstance(recorded, list) else []
+    return tuple(dict.fromkeys([*verbs, *VERBS]))
+
+
+def _selected_engine_dir() -> Path | None:
+    with contextlib.suppress(Exception):
+        version = install.selected_engine()
+        return install.engine_dir(version) if version else None
+    return None
 # Options that would make the engine drive another application (PowerPoint through AppleScript or COM).
 REFUSED_OPTIONS = ("--powerpoint", "--oracle")
 # Option values that are text, never paths: a brief with a slash in it is not a path.
@@ -334,9 +353,18 @@ def check_folder(raw) -> Path:
     return folder
 
 
+def render_roots() -> list[Path]:
+    """What the engine writes for a chat besides the deck's folder, readable by the chat: the per-user cache (icons and
+    their previews) and the work folder of the chat's own THEODORE_HOME (sandbox_home()/work: the 2.0 renderer's pages
+    and grids, its zooms in scratch/zoom, whatever a later engine keeps there). Not that home's state folder (the licence
+    copy). The same folders the engine may write (restricted_env), so whatever it prints there can be shown. Measured in
+    the Claude app's chat on 28 Nov (engine rc.41): pages and zooms were printed there and none came back."""
+    return [cache_root(), _real(sandbox_home() / "work")]
+
+
 def _roots(folder: Path, *, write: bool) -> list[Path]:
     roots = [folder, *[f for f in FOLDERS if f != folder]]
-    return roots if write else roots + [cache_root()]
+    return roots if write else roots + render_roots()
 
 
 def _engine_docs() -> Path | None:
@@ -373,8 +401,9 @@ def check_args(args, folder: Path) -> list[str]:
     if not isinstance(args, list) or not args or not all(isinstance(a, str) and "\x00" not in a for a in args):
         raise core.usage('args is a list of strings: the engine command without "pptx", for example ["apply", "<workspace>"].')
     rest = [a for a in args if a not in ("--quiet", "-q")]
-    if not rest or rest[0] not in VERBS:
-        raise _refuse(f"{args[0]!r} is not one of Theodore's engine verbs; only these run here: {', '.join(VERBS)}.",
+    verbs = engine_verbs(_selected_engine_dir())
+    if not rest or rest[0] not in verbs:
+        raise _refuse(f"{args[0]!r} is not one of Theodore's engine verbs; only these run here: {', '.join(verbs)}.",
                       'pass the engine command as the build instructions write it, without "pptx" (for example ["apply", "<workspace>"]).')
     out: list[str] = []
     text_next = False
@@ -991,11 +1020,11 @@ def bindings(docs: Path | None) -> str:
     ])
 
 
-def manual() -> dict:
+def manual(role: str | None = None) -> dict:
     """The engine's build instructions (skills/pptx/SKILL.md, every part) with the chat's bindings in place of the
-    launcher's."""
+    launcher's; for role "slide", the text an agent given one slide reads."""
     from . import mcp
-    text = mcp._pptx_manual()
+    text = mcp._pptx_manual(role if role == "slide" else None)
     docs = _engine_docs()
     lines = text.split("\n")
     out, skipping = [], False

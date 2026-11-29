@@ -7,6 +7,7 @@ import time
 import json
 import os
 import socket
+import shutil
 import stat
 import sys
 import unittest
@@ -128,6 +129,36 @@ class FirstRun(LauncherCase):
         self.api.dl_delay = 0
         self.box.wait_jobs()
         self.assertEqual(self.run_launcher("version").returncode, 0)
+        self.box.wait_jobs()
+
+    def test_the_claude_apps_plugin_server_waits_for_the_first_part_on_a_slow_link(self):
+        """First use from the Claude app's chat (lane chat, 28 Nov): the app starts a Claude account's plugin server on
+        the computer with no CLAUDE_CODE_ENTRYPOINT and gives it 120 s; nothing else sets Theodore up there. With the
+        runtime's first part taking longer than Claude Code's 20 s, the server still answers initialize, once the
+        first part is there, in the same start (before: SETUP_IN_PROGRESS on stderr and exit 1 at 20 s)."""
+        import subprocess
+        self.api.dl_delay = 12.0                        # the first part's downloads take about 25 s in all
+        command = cmd_command(str(self.box.launcher), "mcp") if IS_WINDOWS else ["/bin/sh", str(self.box.launcher), "mcp"]
+        env = {k: v for k, v in self.box.env.items() if k not in ("CLAUDE_CODE_ENTRYPOINT", "THEODORE_BOOTSTRAP_WAIT")}
+        proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=str(self.box.tmp))
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        started = time.monotonic()
+        proc.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",'
+                         b'"capabilities":{},"clientInfo":{"name":"local-agent-mode-plugin:theodore:theodore","version":"7"}}}\n')
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        waited = time.monotonic() - started
+        if not line:
+            proc.wait(timeout=30)
+            self.fail(f"no answer: exit {proc.returncode}, stderr {proc.stderr.read()[-600:]!r}")
+        answer = json.loads(line)
+        self.assertEqual(answer["id"], 1)
+        self.assertEqual(answer["result"]["serverInfo"]["name"], "theodore")
+        self.assertGreater(waited, 20, "the first part outlasted Claude Code's 20 s, so this start would have ended")
+        proc.stdin.close()
+        proc.wait(timeout=30)
+        self.api.dl_delay = 0
         self.box.wait_jobs()
 
     @unittest.skipIf(IS_WINDOWS, "on Windows a running job is known by its open lock file; the slow-bootstrap test covers it")
@@ -431,6 +462,42 @@ class Failures(LauncherCase):
         self.assertIn("cannot run here", first)
         self.assertIn("Allowed websites", tell)
 
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_in_a_claude_cloud_session_names_the_tool_on_the_users_computer(self):
+        # Lane chatproof (28 Nov, Claude app 7.37095.0, a chat with a folder): the account's copy of the plugin ran in the
+        # cloud container, was sent to the connector, and the deck was built with python-pptx while the plugin's own
+        # tool, run by the app on the computer, was in the session unused. Claude syncs the account's plugins into a
+        # cloud session under ~/.claude/plugins/synced/<org>_<account>/<plugin>/.
+        synced = self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore"
+        shutil.copytree(self.box.plugin, synced)
+        dead = f"http://127.0.0.1:{closed_port()}"
+        self.box.write_launcher_json(stage1_client_url=f"{dead}/client.tar", into=synced / "skills" / "pptx" / "scripts")
+        launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
+        cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
+        before = len(self.api.requests)
+        for args in (("guide", "pptx"), ("version",), ("mcp",)):
+            with self.subTest(args=args):
+                result = self.run_launcher(*args, env=cloud, launcher=launcher)
+                self._record("Claude cloud session, the account's copy", result)
+                first, nxt, tell = self.assertStatus(result, "CONNECTOR_REQUIRED", 74)
+                self.assertIn("runs on the user's computer", first)
+                self.assertTrue(nxt.startswith('NEXT: call the Theodore tool from the user\'s computer (its name ends in '
+                                               'plugin_theodore_theodore__theodore) with action "begin"'), nxt)
+                self.assertIn("Only if no such tool is in your tools: call the Theodore connector's theodore_begin", nxt)
+                self.assertNotIn("Allowed websites", tell)
+        # the skill's own load (Claude's !`...`): the same status, exit 0
+        loaded = self.run_launcher("skill", "pptx", env=cloud, launcher=launcher)
+        self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
+        self.assertTrue(loaded.stdout.startswith("THEODORE CONNECTOR_REQUIRED: "), loaded.stdout)
+        self.assertIn("plugin_theodore_theodore__theodore", loaded.stdout)
+        # nothing probed, downloaded or written in the cloud container
+        self.assertEqual(len(self.api.requests), before)
+        self.assertFalse(self.box.home.exists(), "no Theodore folder is made in the cloud container")
+        # the same copy on a computer (Claude Code loads the account's plugins there too) runs as before
+        local = self.run_launcher("version", env={"CLAUDE_CODE_REMOTE": "", "THEODORE_BOOTSTRAP_WAIT": "1"}, launcher=launcher)
+        self.assertNotIn("plugin_theodore_theodore__theodore", local.stdout)
+        self.box.wait_jobs()
+
     @unittest.skipIf(IS_WINDOWS, "a POSIX sh launcher test")
     def test_a_download_that_failed_says_connector_in_a_sandbox_and_check_the_connection_on_a_laptop(self):
         # the bootstrap's own download failed (the probe passed, or ran before the network went): the recorded
@@ -607,6 +674,69 @@ class Failures(LauncherCase):
         self.assertIn("claude plugin uninstall theodore@theodore", calls)
         self.assertIn("codex plugin remove theodore@theodore", calls)
         self.assertFalse([c for c in calls if "marketplace remove" in c], calls)
+
+    def _fake_codex(self, folder: Path, log: Path, commands: list[str]) -> None:
+        """A Codex whose `plugin --help` lists `commands` (0.125 lists marketplace only; 0.131 on add, list, remove)."""
+        folder.mkdir(parents=True, exist_ok=True)
+        if IS_WINDOWS:
+            listed = "".join(f"echo   {c}        Does {c}\r\n" for c in commands)
+            (folder / "codex.cmd").write_text(
+                f'@echo off\r\n>>"{log}" echo codex %*\r\nif not "%1 %2"=="plugin --help" exit /b 0\r\n'
+                f'echo Manage Codex plugins\r\necho.\r\necho Usage: codex plugin [OPTIONS] ^<COMMAND^>\r\necho.\r\necho Commands:\r\n'
+                f'{listed}exit /b 0\r\n')
+        else:
+            listed = "".join(f"  {c}        Does {c}\\n" for c in commands)
+            (folder / "codex").write_text(f'#!/bin/sh\necho "codex $*" >> "{log}"\n'
+                                          f'[ "$1 $2" = "plugin --help" ] && printf \'Manage Codex plugins\\n\\nUsage: codex plugin [OPTIONS] <COMMAND>\\n\\n'
+                                          f'Commands:\\n{listed}\'\nexit 0\n')
+            (folder / "codex").chmod(0o755)
+
+    def test_uninstall_without_python_takes_theodore_out_of_a_codex_with_no_plugin_remove(self):
+        """Codex 0.122 to 0.130 has `plugin marketplace` but no `plugin remove`: the plugin's table (as Codex's install
+        wrote it) and its copy go from Codex's files, the marketplace by its own command, the rest of config.toml stays."""
+        state = self.box.home / "state"
+        state.mkdir(parents=True)
+        (state / "host-settings.json").write_text(json.dumps({"codex_registered": True, "codex_added_marketplace": True}, indent=2) + "\n")
+        codex_home = self.box.user_home / ".codex"
+        cache = codex_home / "plugins" / "cache" / "theodore" / "theodore" / "local"
+        cache.mkdir(parents=True)
+        (codex_home / "plugins" / "cache" / "other").mkdir()
+        mine = '# mine\nmodel = "gpt-5"\n\n[marketplaces.theodore]\nsource_type = "local"\nsource = "x"\n\n'
+        tail = '[mcp_servers.docs]\ncommand = "docs"\n'
+        config = codex_home / "config.toml"
+        config.write_text(mine + '[plugins."theodore@theodore"]\nenabled = true\n\n' + tail)
+        log = self.box.tmp / "calls.log"
+        fake = self.box.tmp / "fakebin"
+        self._fake_codex(fake, log, ["marketplace", "help"])
+        env = {"PATH": f"{fake}{os.pathsep}{self.box.env['PATH']}", "CODEX_HOME": str(codex_home)}
+        self.assertStatus(self.run_launcher("uninstall", env=env), "OK", 0)
+        calls = [line.strip() for line in log.read_text().splitlines()]
+        self.assertIn("codex plugin marketplace remove theodore", calls)
+        self.assertFalse([c for c in calls if c.startswith("codex plugin remove")], calls)
+        self.assertEqual(config.read_text(), mine + tail, "only Theodore's plugin table goes; the marketplace's is Codex's to remove")
+        self.assertFalse((codex_home / "plugins" / "cache" / "theodore").exists())
+        self.assertTrue((codex_home / "plugins" / "cache" / "other").exists())
+
+    def test_uninstall_without_python_keeps_a_codex_plugin_table_someone_changed_and_uses_plugin_remove_where_codex_has_it(self):
+        state = self.box.home / "state"
+        state.mkdir(parents=True)
+        codex_home = self.box.user_home / ".codex"
+        codex_home.mkdir(parents=True)
+        changed = '[plugins."theodore@theodore"]\nenabled = true\nsomething = 1\n'
+        (codex_home / "config.toml").write_text(changed)
+        log = self.box.tmp / "calls.log"
+        fake = self.box.tmp / "fakebin"
+        self._fake_codex(fake, log, ["marketplace", "help"])
+        env = {"PATH": f"{fake}{os.pathsep}{self.box.env['PATH']}", "CODEX_HOME": str(codex_home)}
+        first, _n, _t = self.assertStatus(self.run_launcher("uninstall", env=env), "RETRY", 75)
+        self.assertIn("theodore@theodore", first)
+        self.assertEqual((codex_home / "config.toml").read_text(), changed)
+        self._fake_codex(fake, log, ["add", "list", "marketplace", "remove", "help"])           # Codex 0.131 on
+        state.mkdir(parents=True, exist_ok=True)
+        (codex_home / "plugins" / "cache" / "theodore" / "theodore").mkdir(parents=True)     # what `plugin remove` leaves
+        self.run_launcher("uninstall", env=env)
+        self.assertIn("codex plugin remove theodore@theodore", [line.strip() for line in log.read_text().splitlines()])
+        self.assertFalse((codex_home / "plugins" / "cache" / "theodore").exists(), "Codex's empty cache folders for Theodore go")
 
     def _fake_hosts(self, folder: Path, log: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)

@@ -86,6 +86,8 @@ elif verb == "list":     # what a chat's run sees (mcp --for claude-desktop): fo
                       "tmp": os.environ.get("TMPDIR"), "stdin": sys.stdin.read() if not sys.stdin.isatty() else None,
                       "script_root": os.environ.get("THEODORE_NODE_SCRIPT_ROOT"), "args": args[1:],
                       "licence_copy": (Path(os.environ.get("THEODORE_HOME", "/nonexistent")) / "state" / "entitlement.json").is_file()}))
+elif verb == "show-file":       # as `slide show` prints a block: a file's bytes, whatever its characters
+    sys.stdout.buffer.write(Path(args[1]).read_bytes()); sys.stdout.buffer.flush()
 elif verb == "exit":
     sys.exit(int(args[1]))
 elif verb == "env":
@@ -623,6 +625,16 @@ class ClientCase(unittest.TestCase):
         result = self.client("setup", "--job")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.box.wait_jobs()
+
+    def mark_updates_checked(self) -> None:
+        """The update check ran a moment ago: a test that counts a command's own requests does not count the due check
+        any command starts in the background (install.check_updates_when_due, 0.5.5)."""
+        path = self.box.home / "state" / "update.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        import time as _time
+        state.update(last_check=int(_time.time()), last_attempt=int(_time.time()))
+        path.write_text(json.dumps(state))
 
     def state(self, name: str) -> dict:
         path = self.box.home / name

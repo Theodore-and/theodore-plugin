@@ -80,6 +80,34 @@ class StopsOnlyItsOwn(unittest.TestCase):
         self.record("libreoffice", pid=proc.pid, phase="download", started=int(time.time()))
         self.assertTrue(self.alive_after_uninstall_stop(proc), "a process that does not run from Theodore's folder was stopped")
 
+    def test_a_job_a_stopped_job_starts_is_stopped_too(self):
+        # 29 Nov (0.5.6 check, both Macs): the due update check `specimen` started went on as the uninstall stopped it,
+        # and a job it started, recorded after the stop had read the records, kept writing into packs/.
+        packs = self.root / "packs"
+        packs.mkdir()
+        second = self.root / "state" / "jobs" / "packs.json"
+        writer = (f"import os, time\nwhile True:\n    open(os.path.join({str(packs)!r}, 'x'), 'w').close()\n    time.sleep(0.05)\n")
+        first = ("import json, os, signal, subprocess, sys, time\n"
+                 "def handover(*_):\n"
+                 f"    child = subprocess.Popen([sys.executable, '-c', {writer!r}, {str(self.root / 'client' / '0.5.6')!r}],"
+                 " start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                 f"    open({str(second)!r}, 'w').write(json.dumps({{'pid': child.pid, 'phase': 'download'}}))\n"
+                 "    os._exit(0)\n"
+                 "signal.signal(signal.SIGTERM, handover)\n"
+                 "time.sleep(60)\n")
+        proc = self.start(sys.executable, "-c", first, str(self.root / "client" / "0.5.6"))
+        self.record("update-check", pid=proc.pid, phase="check", started=int(time.time()))
+        stopped = commands._stop_all_theodore_processes()
+        child = json.loads(second.read_text())["pid"]
+        self.addCleanup(lambda: core.pid_alive(child) and os.kill(child, 9))
+        self.assertIn(proc.pid, stopped)
+        self.assertIn(child, stopped, "the job the stopped one started was found in the next pass")
+        time.sleep(0.3)
+        self.assertFalse(core.pid_alive(child))
+        before = len(os.listdir(packs))
+        time.sleep(0.3)
+        self.assertEqual(len(os.listdir(packs)), before, "nothing writes into the folder any more")
+
     def test_a_number_taken_over_after_the_record_was_written_is_not_stopped(self):
         path = self.record("libreoffice", pid=0, phase="download", started=int(time.time()) - 60)
         os.utime(path, (time.time() - 60, time.time() - 60))          # the job last wrote its record a minute ago

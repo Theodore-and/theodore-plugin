@@ -23,6 +23,9 @@ from ..core import Status
 from . import capture, context, tools
 
 _SERVICE = None
+# How long a chat's call waits for a pending browser sign-in to be approved (account.finish_pending): the first poll
+# answers at once when the person approved before asking again; a few seconds more cover approving while Claude calls.
+CHAT_SIGN_IN_WAIT_S = 6.0
 
 
 class ChatState:
@@ -269,8 +272,14 @@ _OWN_TEXTS = None
 def _desktop_guide(service, params: dict) -> dict:
     """A section of the design guidance, or else of the build instructions (mcp._desktop_guide)."""
     section, role = params["section"], params.get("role")
-    if commands._section_name(section).lower() in commands.MANUAL_NAMES:     # noqa: SLF001
-        return chatbuild.manual()
+    name = commands._section_name(section).lower()                          # noqa: SLF001
+    # A skill's own name is its entry text, as `theodore guide <skill> [--role slide]` gives it: what the studio agent's
+    # text names first (lane chatproof, 28 Nov: in a chat its first five calls asked for sections "deck-design" and
+    # "pptx" and were refused, so it found begin and manual by trying).
+    if name == "deck-design":
+        return _guide(service, "deck-design", None, role)
+    if name in commands.MANUAL_NAMES or name == "pptx":
+        return chatbuild.manual(role)
     try:
         return _guide(service, "deck-design", section, role)
     except Status as refusal:
@@ -289,8 +298,12 @@ def desktop_call(service, params: dict) -> dict:
     action = params.get("action")
     verb = params.get("args")[0] if action == "run" and isinstance(params.get("args"), list) and params.get("args") else ""
     core.log(f"chat action {action}{' ' + verb if isinstance(verb, str) and verb.isalpha() else ''}")
+    # A chat has no shell to finish a browser sign-in with (`login --finish`): the next call after the person approved
+    # finishes it here (a Theodore set up from the Claude app's chat, through the account's plugin, signs in this way).
+    with contextlib.suppress(Exception):
+        account.finish_pending(CHAT_SIGN_IN_WAIT_S)
     if action == "begin":
-        result = _guide(service, "deck-design", None, None)
+        result = _guide(service, "deck-design", None, params.get("role"))
     elif action == "guide":
         if not isinstance(params.get("section"), str) or not params["section"]:
             raise core.usage('action "guide" needs section, the name a link references/<name>.md gives.')
@@ -304,7 +317,7 @@ def desktop_call(service, params: dict) -> dict:
     elif action == "check":
         result = _check(service)
     elif action == "manual":
-        result = chatbuild.manual()
+        result = chatbuild.manual(params.get("role"))
     elif action == "run":
         result = chatbuild.run(params.get("args"), params.get("stdin"), params.get("folder"), params.get("images") is not False)
     elif action == "read":

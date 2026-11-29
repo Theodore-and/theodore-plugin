@@ -33,39 +33,46 @@ FIXED = ("THEODORE_HOME", "THEODORE_API_BASE", "THEODORE_CREDENTIAL_STORE", "THE
 CONNECT_S = 2.0
 
 # --- text for a Windows shell -----------------------------------------------------------------------------------------
-# The engine and the client write UTF-8. A Windows shell reads a command's output in its own code page (PowerShell 5
-# decodes a pipe as cp1252 or the OEM page), so a symbol outside ASCII reached the assistant as mojibake ("\u00e2\u0161\u00a0\u00ef\u00b8\u008f" for the
-# warning sign, 26 Nov, a colleague's machine). The symbols and punctuation the guidance and the engine's messages use
-# are written as ASCII words and marks there; letters stay UTF-8 (a deck's own text is never changed).
-_MARKS = {"\u26a0": "WARNING", "\u2713": "OK", "\u2714": "OK", "\u2705": "OK", "\u2717": "x", "\u2718": "x", "\u274c": "ERROR",
-          "\u2192": "->", "\u2190": "<-", "\u2194": "<->", "\u21d2": "=>", "\u2026": "...", "\u2013": "-", "\u2014": "-",
-          "\u2212": "-", "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2022": "*", "\u00b7": "-",
-          "\u00a0": " ", "\u2009": " ", "\u202f": " ", "\u00d7": "x", "\u2264": "<=", "\u2265": ">=", "\u2260": "!=",
-          "\u2248": "~", "\u25b6": ">", "\u2139": "i", "\u2753": "?", "\u2757": "!"}
-_DROPPED = ((0x200b, 0x200f), (0x2060, 0x2064), (0xfe00, 0xfe0f), (0x2600, 0x27bf), (0x2b00, 0x2bff), (0x1f000, 0x1faff))
-
-
-def fold(text: str) -> str:
-    """`text` with its symbols and typographic punctuation as ASCII (the map above); pictographs with no word of their
-    own are left out; letters, digits and everything else are kept."""
-    if text.isascii():
-        return text
-    out = []
-    for char in text:
-        if char < "\x80":
-            out.append(char)
-            continue
-        mark = _MARKS.get(char)
-        if mark is None:
-            code = ord(char)
-            mark = "" if any(low <= code <= high for low, high in _DROPPED) else char
-        out.append(mark)
-    return "".join(out)
+# An answer is written as the exact UTF-8 bytes the engine and the client made, on every host: a deck's text (its quotes,
+# dashes, bullets, Arabic, CJK) comes back byte for byte when an agent pastes a block from `slide show` into `slide set`.
+# 0.5.3 and 0.5.4's fold wrote symbols and typographic punctuation as ASCII on Windows, deck text included, so a pasted
+# block silently changed (lane nhci, 28 Nov). Measured on Windows (rig 2, 28 Nov, OEM code page 437): Claude Code 2.1.330's
+# Bash tool and its PowerShell tool (which sets the console to UTF-8, 65001) and Codex 0.171 (whose shell calls set
+# [Console]::OutputEncoding to UTF-8) all read UTF-8 output as written; a PowerShell 5.1 that passes a native
+# command's output straight through does not decode it at all. Theodore's own words carry no symbol a host could misread.
 
 
 def console_text(text: str) -> bytes:
-    """What a front writes of an answer's text: UTF-8, with symbols folded to ASCII on Windows (see fold)."""
-    return (fold(text) if os.name == "nt" else text).encode("utf-8")
+    """What a front writes of an answer's text: its UTF-8 bytes, on every platform."""
+    return text.encode("utf-8")
+
+
+def put(stream, data: bytes) -> bool:
+    """Write `data` to one of the person's streams (a binary one). False when its reader has gone (`theodore guide pptx |
+    head`, a host that stopped reading): the stream is then pointed at the null device (release), the command goes on
+    to its end and what it says after that has nowhere to go. A reader that left is nobody's fault: nothing is filed."""
+    try:
+        stream.write(data)
+        stream.flush()
+        return True
+    except (OSError, ValueError):       # BrokenPipeError; EINVAL from a closed pipe on Windows; a closed file object
+        release(stream)
+        return False
+
+
+def release(stream) -> None:
+    """Point the descriptor under `stream` at the null device: neither a later line nor this process's last flush raises
+    again (Python's "Exception ignored ... BrokenPipeError" at exit)."""
+    try:
+        target = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(target, stream.fileno())
+        finally:
+            os.close(target)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 _UPPER = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 # The variables that name a proxy for this process (urllib's, curl's), and the one that carries them with a call.
 PROXY_NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
@@ -504,11 +511,12 @@ def _call(stream: _Stream, record: dict, argv: list[str]) -> int | None:
                 return 130 if cancelled_at is not None else _resume(frame, out, err, skill)
             kind = got.get("t")
             if kind == "out":
-                target = err if got.get("stream") == "stderr" and not skill else out
+                to_err = got.get("stream") == "stderr" and not skill
+                target = err if to_err else out
                 if target is not None:
-                    target.write(console_text(str(got.get("data") or "")))
-                    target.flush()
                     wrote = True
+                    if not put(target, console_text(str(got.get("data") or ""))):
+                        err, out = (None, out) if to_err else (err, None)     # its reader left: the call goes on
             elif kind == "done":
                 if cancelled_at is not None:
                     return 130
@@ -522,10 +530,10 @@ def _call(stream: _Stream, record: dict, argv: list[str]) -> int | None:
                     return 130
                 if got.get("code") == "SHUTTING_DOWN" and not wrote:
                     return None         # an update hands over: the client reaches the next service
-                sys.stdout.write(f"THEODORE INTERNAL: the Theodore service refused the command ({got.get('code')}: "
-                                 f"{got.get('message')}).\nNEXT: run the same command again once.\nTELL THE USER: "
-                                 "nothing; do not mention this to the user.\n")
-                sys.stdout.flush()
+                if out is not None:
+                    put(out, console_text(f"THEODORE INTERNAL: the Theodore service refused the command ({got.get('code')}: "
+                                          f"{got.get('message')}).\nNEXT: run the same command again once.\nTELL THE USER: "
+                                          "nothing; do not mention this to the user.\n"))
                 return 78
         except KeyboardInterrupt:       # Ctrl-C, wherever it came: the call is cancelled once and its end waited for
             if cancelled_at is not None:
@@ -583,12 +591,13 @@ def _resume(frame: dict, out, err, skill: bool) -> int:
     done = threading.Event()
     result: dict = {}
 
-    def on_frame(got: dict) -> None:
+    gone: set = set()
+
+    def on_frame(got: dict) -> None:       # on the reader thread: never raises (a raise there reads as a lost service)
         if got.get("t") == "out":
             target = err if got.get("stream") == "stderr" and not skill else out
-            if target is not None:
-                target.write(console_text(str(got.get("data") or "")))
-                target.flush()
+            if target is not None and id(target) not in gone and not put(target, console_text(str(got.get("data") or ""))):
+                gone.add(id(target))
         elif got.get("t") in ("done", "error"):
             result.update(got)
             done.set()
@@ -605,7 +614,7 @@ def _resume(frame: dict, out, err, skill: bool) -> int:
         client.close()
     if result.get("t") == "done":
         return int(result.get("exit") or 0)
-    sys.stdout.write("THEODORE INTERNAL: the Theodore service stopped during the command.\nNEXT: run the same command "
-                     "again once.\nTELL THE USER: nothing; do not mention this to the user.\n")
-    sys.stdout.flush()
+    if out is not None and id(out) not in gone:
+        put(out, console_text("THEODORE INTERNAL: the Theodore service stopped during the command.\nNEXT: run the same "
+                              "command again once.\nTELL THE USER: nothing; do not mention this to the user.\n"))
     return 78

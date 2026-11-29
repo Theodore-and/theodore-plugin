@@ -327,6 +327,41 @@ class ClaudeDesktop(McpCase):
         self.assertIn("guide deck-design has no section 'no-such-part'", neither["content"][0]["text"])
         server.close()
 
+    def test_the_studio_agents_first_calls_from_a_chat_reach_its_entry_texts(self):
+        """Lane chatproof (28 Nov, the Claude app's chat): the studio agent's text names `theodore guide deck-design
+        --role slide` and `theodore guide pptx --role slide` (or this tool's guide with role "slide"); its first five calls
+        asked for sections "deck-design" and "pptx" and were refused, and the refusal named a launcher command. A
+        skill's name is now its entry text, begin and manual take the role, and a refusal names this tool's call."""
+        self.sign_in()
+        self.api.guides["deck-design"][""] = "# Deck design\n<!-- theodore:if lead -->\nLEAD ONLY\n<!-- theodore:end -->\nFOR EVERY ROLE\n"
+        self.api.guides["deck-design"]["critique"] = "CRITIQUE TEXT\n"
+        server = self.server(args=("--for", "claude-desktop"))
+        for call in ({"action": "guide", "section": "deck-design", "role": "slide"}, {"action": "begin", "role": "slide"}):
+            with self.subTest(call=call):
+                answer = server.call("theodore", **call)
+                self.assertFalse(answer.get("isError"), answer)
+                self.assertIn("FOR EVERY ROLE", answer["content"][0]["text"])
+                self.assertNotIn("LEAD ONLY", answer["content"][0]["text"], "the slide's text, not the lead's")
+        self.assertIn("LEAD ONLY", server.call("theodore", action="begin")["content"][0]["text"])
+        pptx = server.call("theodore", action="guide", section="pptx", role="slide")["content"][0]["text"]
+        self.assertNotIn("has no section", pptx, "the build instructions' entry (no engine here, so it waits for set-up)")
+        missing = server.call("theodore", action="guide", section="no-such-part", role="slide")
+        self.assertTrue(missing.get("isError"))
+        self.assertNotIn("run theodore guide", missing["content"][0]["text"])
+        self.assertIn('call theodore with action "guide" and section "deck-design" and role "slide"', missing["content"][0]["text"])
+        server.close()
+
+    def test_the_reviewers_way_to_see_the_slides_is_this_tools_run(self):
+        """Lane chatproof (28 Nov, Claude app chat): the-deck's message for the fresh-eyes reviewer says to see the slides
+        with "the Theodore tool pptx" (or a shell); a chat has neither, and the lead reviewed alone, twice. In a chat's
+        answer that command is this tool's run action."""
+        from theodore_client import mcp
+        text = ("See the slides with the Theodore tool pptx: `render <wd> --slides 1-12` (twelve at most a call) puts their "
+                "pictures in its answer; where that tool is missing, the same render in a shell lists their paths.")
+        out = mcp.desktop_text(text)
+        self.assertIn('the Theodore tool `theodore` with action "run" and args ["render", "<wd>", "--slides", "1-12"] (twelve', out)
+        self.assertNotIn("tool pptx", out)
+
     def test_the_build_manuals_launcher_sentences_are_said_for_this_tool(self):
         """The build manual comes as the launcher prints it. From a chat, the two sentences that name a launcher or a
         tool with a skill name this tool's guide action instead (the wording is the service's and the engine's)."""
@@ -608,6 +643,10 @@ class SideBySide(McpCase):
         super().setUp()
         self.api.bundle_usage = False           # the log-in answer says the usage switch: no first refresh in a call
         self.sign_in()
+        # Checked for updates a moment ago: a due check (0.5.5: every call asks) would open a connection of its own.
+        now = int(time.time())
+        state = self.box.home / "state" / "update.json"
+        state.write_text(json.dumps({**(json.loads(state.read_text()) if state.exists() else {}), "last_check": now, "last_attempt": now}))
         for i in range(5):
             self.api.guides["deck-design"][f"part{i}"] = f"TEXT {i}\n"
 
@@ -698,6 +737,33 @@ class ReuseBounds(McpCase):
         elapsed = time.monotonic() - started
         self.assertEqual(len([b for b in content if b["type"] == "image"]), 4)
         self.assertLess(elapsed, 4 * 0.8, "four requests at once, not one after another")
+
+
+class InputClosedAfterTheFirstList(unittest.TestCase):
+    """A host that sends tools/list and closes our input at once still gets the list (the Windows test machine, 29 Nov:
+    the first list waits up to NAMES_WAIT_S for the names, and the close's 2 s moment ran out while it was being
+    built; and `listed_once`, set before the list is written, let close() leave early)."""
+
+    def test_the_first_list_is_written_before_the_relay_leaves(self):
+        import io
+        import threading
+
+        sys.path.insert(0, str(CLIENT_DIR))
+        from theodore_client import mcp
+        real_tools = mcp.tools
+
+        def slow_tools(names):                  # building the list on a slow, loaded computer
+            time.sleep(1.0)
+            return real_tools(names)
+        mcp.tools = slow_tools
+        self.addCleanup(setattr, mcp, "tools", real_tools)
+        out = io.BytesIO()
+        relay = mcp.Relay(out, Path(os.getcwd()))
+        relay.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})      # the names never come
+        relay.close()
+        answers = [json.loads(line) for line in out.getvalue().decode().splitlines() if line.strip()]
+        self.assertEqual([a.get("id") for a in answers], [2], "the list is written before the relay leaves")
+        self.assertFalse([t for t in threading.enumerate() if t.name == "relay-first-list"])
 
 
 class HeldBounds(unittest.TestCase):
@@ -866,9 +932,8 @@ class WindowsLauncher(unittest.TestCase):
         done = subprocess.run(cmd_command(str(self.box.launcher), "skill", "deck-design"), env=self.box.env, capture_output=True,
                               timeout=600, cwd=str(self.box.tmp))
         self.assertEqual(done.returncode, 0, done.stdout)
-        # a Windows shell reads this in its own code page: the symbols and typographic marks arrive as ASCII (hot.fold, on
-        # purpose since 0.5.3), the letters (Arabic here) arrive whole as UTF-8
-        expected = "# Deck design\n\nA -> B - \"quoted\" \u0645\u0631\u062d\u0628\u0627\n"
+        # exactly as written, on Windows too (0.5.3 and 0.5.4 folded the symbols and the typographic marks to ASCII there)
+        expected = "# Deck design\n\nA \u2192 B \u2014 \u201cquoted\u201d \u0645\u0631\u062d\u0628\u0627\n"
         self.assertEqual(done.stdout.decode("utf-8"), expected.replace("\n", "\r\n") if b"\r\n" in done.stdout else expected)
 
     def test_before_setup_standard_output_stays_clean_then_the_server_answers(self):

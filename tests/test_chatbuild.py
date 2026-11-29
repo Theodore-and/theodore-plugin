@@ -50,6 +50,49 @@ class Paths(unittest.TestCase):
         self.addCleanup(restore)
         self.folder = self.home / "Documents" / "decks"
 
+    def test_what_the_engine_writes_for_a_chat_can_be_read_and_shown_its_state_cannot(self):
+        """Lane chatproof (28 Nov, engine rc.41 in the Claude app's chat): pages, grids and zooms are printed from the
+        chat's own work folder and icon previews from the cache; a root list kept by kind missed the pages, then the
+        zooms. The rule is now one: what the engine may write for a chat, except that home's state (the licence copy)."""
+        chatbuild.FOLDERS.append(self.folder)
+        sandbox = chatbuild.sandbox_home()
+        kinds = {
+            "the workspace's note": self.folder / ".theodore" / "workspaces" / "deck" / "design.md",
+            "a part's block": self.folder / ".theodore" / "workspaces" / "deck" / "parts" / "s01" / "deck.js",
+            "a page": sandbox / "work" / "pages" / "a5a6599d" / "4d" / "4db1.jpg",
+            "a grid": sandbox / "work" / "thumbs" / "grid-1.jpg",
+            "a zoom": sandbox / "work" / "scratch" / "zoom" / "zoom-s001-1.jpg",
+            "a later engine's picture": sandbox / "work" / "anything-new" / "p.png",
+            "an icon preview": self.home / "cache" / "icon-previews" / "icon-bicycle-256.png",
+        }
+        for path in kinds.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(JPEG)
+        for kind, path in kinds.items():
+            self.assertEqual(chatbuild.resolve(str(path), self.folder), Path(os.path.realpath(path)), kind)
+        printed = json.dumps({"pictures": [{"path": str(p)} for p in kinds.values() if p.suffix in (".jpg", ".png")]})
+        self.assertEqual(len(chatbuild._images_in(printed, self.folder, 12)), 5)
+        licence = sandbox / "state" / "entitlement.json"
+        licence.parent.mkdir(parents=True, exist_ok=True)
+        licence.write_text("{}")
+        with self.assertRaises(core.Status):
+            chatbuild.resolve(str(licence), self.folder)
+
+    def test_the_verbs_are_the_engines_own(self):
+        """The engine's usage line is the source (recorded beside it by the install's self-test, so no engine starts for
+        it); the list in chatbuild only stands in for an engine installed before that record and for hidden aliases."""
+        self.assertEqual(chatbuild.install.usage_verbs("usage: pptx.py [-h] [--quiet]\n  {project,render,prepare,zap} ..."),
+                         ["project", "render", "prepare", "zap"])
+        engine = self.tmp / "engine"
+        engine.mkdir()
+        self.assertEqual(chatbuild.engine_verbs(engine), chatbuild.VERBS, "an engine without the record")
+        (engine / chatbuild.install.ENGINE_VERBS_FILE).write_text(json.dumps({"verbs": ["start", "zap", "not a verb!"]}))
+        verbs = chatbuild.engine_verbs(engine)
+        self.assertIn("zap", verbs, "a verb only the engine knows")
+        self.assertIn("split", verbs, "an alias the engine hides from its usage line")
+        self.assertNotIn("not a verb!", verbs)
+        self.assertEqual(chatbuild.engine_verbs(None), chatbuild.VERBS)
+
     def test_folders_a_deck_may_be_built_in(self):
         allowed = chatbuild.folder_allowed
         self.assertTrue(allowed(self.folder))
@@ -222,6 +265,31 @@ t("binding", () => process.binding("spawn_sync"));
         self.assertNotIn("SecurityWarning", ran.stderr)
         self.assertEqual(json.loads((self.work / "out.json").read_text()),
                          ["from the engine", "ERR_THEODORE_SANDBOX", "ERR_ACCESS_DENIED", "ERR_THEODORE_SANDBOX"])
+
+    def test_a_library_that_extends_a_blocked_modules_class_loads_and_its_network_stays_refused(self):
+        """Lane chatproof (28 Nov, the Claude app's chat on engine rc.41): skia-canvas loads https-proxy-agent, whose
+        agent-base is TypeScript output: `const http = __importStar(require("http")); class Agent extends http.Agent`.
+        __importStar copies the module's own keys; the stand-in had none, so the class extended undefined and every
+        picture of a chat failed ("Class extends value undefined is not a constructor or null")."""
+        (self.engine / "ts_agent.js").write_text(
+            "var __importStar = function (mod) { if (mod && mod.__esModule) return mod; var result = {};\n"
+            "  if (mod != null) for (var k in mod) if (k !== 'default' && Object.prototype.hasOwnProperty.call(mod, k)) result[k] = mod[k];\n"
+            "  result['default'] = mod; return result; };\n"
+            "const http = __importStar(require('http'));\n"
+            "const net = __importStar(require('net'));\n"
+            "class Agent extends http.Agent { constructor() { super(); } }\n"
+            "module.exports = { Agent, connect: net.connect };\n")
+        results = self.run_script(self.PROBE + f"""
+const lib = require({json.dumps(str(self.engine / "ts_agent.js"))});
+t("load", () => typeof lib.Agent);
+t("construct", () => new lib.Agent());
+t("net.connect", () => lib.connect(80, "example.com"));
+t("own keys", () => Object.keys(require("https")).includes("request"));
+""")
+        self.assertEqual(results["load"], "ALLOWED function")
+        self.assertEqual(results["construct"], "DENIED ERR_THEODORE_SANDBOX")
+        self.assertEqual(results["net.connect"], "DENIED ERR_THEODORE_SANDBOX")
+        self.assertEqual(results["own keys"], "ALLOWED true")
 
     def test_node_started_with_inline_code_loads_the_guard(self):
         """The engine resolves an icon named by words with `node -e`. Under the options of a chat's engine processes
@@ -465,6 +533,13 @@ class Desktop(McpCase):
         (spaced / "slide 2.jpg").write_bytes(JPEG)
         found = server.call("theodore", action="run", folder=str(folder), args=["render", str(spaced / "slide 2.jpg")])
         self.assertEqual([base64.b64decode(b["data"]) for b in found["content"] if b["type"] == "image"], [JPEG])
+        # the 2.0 renderer's pages, in the work folder of the chat's own Theodore home (lane chatproof, engine rc.41:
+        # apply and render named them there and no image came back)
+        page = self.box.home / "state" / "chat" / "work" / "pages" / "a5a6599d" / "4d" / "4db1.jpg"
+        page.parent.mkdir(parents=True)
+        page.write_bytes(JPEG)
+        paged = server.call("theodore", action="run", folder=str(folder), args=["render", str(page)])
+        self.assertEqual([base64.b64decode(b["data"]) for b in paged["content"] if b["type"] == "image"], [JPEG])
         quiet = server.call("theodore", action="run", folder=str(folder), args=["render", "slide-1.jpg"], images=False)
         self.assertFalse([b for b in quiet["content"] if b["type"] == "image"])
         wrote = server.call("theodore", action="write", folder=str(folder), path="notes/design.md", content="# Design\nline\n")
@@ -503,6 +578,29 @@ class Desktop(McpCase):
         self.assertFalse(copy.exists())
         self.assertEqual(server.close(), b"")
 
+    def test_a_chat_signs_in_by_link_and_its_next_call_finishes_it(self):
+        """Theodore set up from the Claude app's chat (the account's plugin started by the app, no installer, no code)
+        signs in by the browser link. A chat has no shell: the answer never names the launcher's `login --finish`, and
+        the chat's next call after the approval finishes the sign-in itself (lane chat, 28 Nov)."""
+        server = self.server(args=("--for", "claude-desktop"), env={"HOME": str(self.box.tmp)})
+        first = server.call("theodore", action="check")
+        self.assertTrue(first.get("isError"))
+        text = first["content"][0]["text"]
+        self.assertIn("THEODORE SIGN_IN_REQUIRED", text)
+        self.assertIn("/device", text, "the link the person opens")
+        self.assertNotIn("login --finish", text)
+        self.assertNotIn("login --start", text)
+        self.assertIn("call theodore again with the same action: it finishes the sign-in itself", text)
+        waiting = server.call("theodore", action="check")              # asked again before approving: the same link
+        self.assertTrue(waiting.get("isError"))
+        self.assertNotIn("login --finish", waiting["content"][0]["text"])
+        self.api.approve_device()
+        signed = server.call("theodore", action="check")
+        self.assertFalse(signed.get("isError"), signed)
+        self.assertIn("THEODORE OK", signed["content"][0]["text"])
+        self.assertFalse((self.box.home / "state" / "device.json").exists(), "the pending sign-in is used up")
+        self.assertEqual(server.close(), b"")
+
     def test_a_revoked_device_is_refused_on_the_chat_route_too(self):
         self.ready()
         folder = self.box.tmp / "Documents" / "Board"
@@ -537,17 +635,26 @@ class Desktop(McpCase):
 
 
 class PluginServerInTheApp(McpCase):
-    """A Claude account with Theodore's plugin on: the plugin's own server also runs in the app's chat. There it is
-    never a second Theodore: no tool when the app runs Theodore's entry, else the chat's one tool. Claude Code keeps
+    """A Claude account with Theodore's plugin on: the plugin's own server also runs in the app's chat. Theodore is never
+    two servers there, and the plugin's is preferred (only a plugin's server can hand files into a chat; the
+    coordinator's rule, 28 Nov): the plugin's server always gives the chat's one tool, and Theodore's own entry
+    (`--for claude-desktop`) gives none while the app's signed-in account has the plugin. Claude Code and Codex keep
     the plugin's tools."""
 
-    def start(self, client: str, entry: bool):
-        home = self.box.tmp / f"home-{client}-{entry}"
+    ACCOUNT = "4428af27-0000-4000-8000-000000000001"
+
+    def start(self, client: str, entry: bool, plugin: bool = False, args: tuple = ()):
+        home = self.box.tmp / f"home-{client}-{entry}-{plugin}-{len(args)}"
         folder = home / "Library" / "Application Support" / "Claude" if sys.platform == "darwin" else home / "AppData" / "Roaming" / "Claude"
         folder.mkdir(parents=True)
         if entry:
             (folder / "claude_desktop_config.json").write_text(json.dumps({"mcpServers": {"theodore": {"command": "x", "args": ["mcp", "--for", "claude-desktop"]}}}))
-        server = Server(self, env={"HOME": str(home), "APPDATA": str(home / "AppData" / "Roaming")})
+        (folder / "config.json").write_text(json.dumps({"lastKnownAccountUuid": self.ACCOUNT}))
+        listed = folder / "plugin-list" / self.ACCOUNT / "698d7e55-0000-4000-8000-000000000002" / "plugins.json"
+        listed.parent.mkdir(parents=True)
+        plugins = [{"id": "theodore@theodore-plugin", "name": "theodore", "enabled": True, "installPath": "/x"}] if plugin else []
+        listed.write_text(json.dumps({"plugins": plugins}))
+        server = Server(self, env={"HOME": str(home), "APPDATA": str(home / "AppData" / "Roaming")}, args=args)
         self.addCleanup(lambda: server.proc.poll() is None and server.proc.kill())
         server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": client, "version": "1"}})
         return server
@@ -556,23 +663,34 @@ class PluginServerInTheApp(McpCase):
     def test_one_server_and_one_tool_whichever_way_theodore_reaches_the_chat(self):
         self.sign_in()
         names = lambda server: [t["name"] for t in server.send("tools/list")["result"]["tools"]]
-        with_entry = self.start("claude-ai", True)
-        self.assertEqual(names(with_entry), [], "the app's own Theodore entry serves the tool: the plugin's server is silent")
-        self.assertIn("unknown tool", with_entry.call("specimen", file="cover-01.jpg")["content"][0]["text"])
-        without = self.start("Claude Desktop", False)
+        beside_entry = self.start("claude-ai", True, plugin=True)
+        self.assertEqual(names(beside_entry), ["theodore"], "the account's plugin is preferred: its server serves, entry or not")
+        without = self.start("Claude Desktop", False, plugin=True)
         self.assertEqual(names(without), ["theodore"], "no entry: the plugin's server is the chat's one tool")
         code = self.start("claude-code", True)
         self.assertEqual(sorted(names(code)), ["guide", "list", "pptx", "specimen", "theodore"], "Claude Code keeps the plugin's tools")
-        agent = self.start("local-agent-mode-plugin:theodore:theodore", True)      # as the app names the plugin's server
-        self.assertEqual(names(agent), [], "the app's agent mode is the app too: silent beside Theodore's entry")
-        agent_alone = self.start("local-agent-mode-theodore", False)
-        self.assertEqual(names(agent_alone), ["theodore"])
+        agent = self.start("local-agent-mode-plugin:theodore:theodore", True, plugin=True)      # as the app names the plugin's server
+        self.assertEqual(names(agent), ["theodore"], "the app's agent mode is the app too")
         codex = self.start("codex-mcp-client", True)
         self.assertEqual(sorted(names(codex)), ["guide", "list", "pptx", "specimen", "theodore"], "Codex keeps the plugin's tools")
-        for server in (with_entry, without, code, agent, agent_alone, codex):
+        for server in (beside_entry, without, code, agent, codex):
             server.close()
         log = (self.box.home / "logs" / "client.log").read_text(encoding="utf-8")
         self.assertIn("mcp initialize: client local-agent-mode-plugin:theodore:theodore (for plugin)", log)
+
+    @unittest.skipUnless(sys.platform == "darwin", "the app's configuration folder as on macOS")
+    def test_theodores_own_entry_gives_no_tool_while_the_account_has_the_plugin(self):
+        """Before 0.5.5 the entry's server always served, and the plugin's server was the one that went quiet: a chat
+        had two Theodores, or none while the app had not read a new entry."""
+        self.sign_in()
+        names = lambda server: [t["name"] for t in server.send("tools/list")["result"]["tools"]]
+        with_plugin = self.start("claude-ai", True, plugin=True, args=("--for", "claude-desktop"))
+        self.assertEqual(names(with_plugin), [], "the signed-in account has the plugin: its server is Theodore's one server")
+        self.assertIn("unknown tool", with_plugin.call("theodore", action="begin")["content"][0]["text"])
+        alone = self.start("local-agent-mode-theodore", True, plugin=False, args=("--for", "claude-desktop"))
+        self.assertEqual(names(alone), ["theodore"], "no plugin on the account: the entry is the route, as before")
+        for server in (with_plugin, alone):
+            server.close()
 
 
 APP_TELL = ("TELL THE USER: Theodore is set up and ready for your presentations here. To have it used for every presentation "
@@ -788,3 +906,41 @@ class DefaultFolder(unittest.TestCase):
         self.assertIn(f"the folder {named} cannot be written", status.summary)
         self.assertEqual(status.next_step, "ask the user for another folder, or leave folder out to use Theodore in the user's home folder.")
         self.assertEqual(chatbuild.NOTICE, [])
+
+
+class TaughtCommands(unittest.TestCase):
+    """Every engine command the texts teach (`pptx <verb>` in a code span or a code block of the build manual, the
+    deck-design texts and the studio agent) runs from a chat (lane chatproof, 28 Nov: `pptx prepare`, the method's
+    central step, was refused there). The texts are the engine repository's (served per call); this runs where a
+    checkout of it is beside this one (THEODORE_ENGINE_SRC names another)."""
+
+    def texts(self) -> list[Path]:
+        here = Path(__file__).resolve().parent.parent
+        named = os.environ.get("THEODORE_ENGINE_SRC")
+        roots = [Path(named)] if named else [p / "theodore-presentations" for p in list(here.parents)[:4]]
+        root = next((r for r in roots if (r / "skills" / "pptx" / "SKILL.md").is_file()), None)
+        if root is None:
+            self.skipTest("no engine checkout beside this one (set THEODORE_ENGINE_SRC)")
+        files = sorted((root / "skills" / "pptx").glob("*.md")) + sorted((root / "skills" / "pptx" / "references").glob("*.md"))
+        files += sorted((root / "skills" / "deck-design").rglob("*.md")) + [root / "agents" / "studio.md"]
+        files += sorted((Path(__file__).resolve().parent.parent / "plugins" / "theodore").rglob("*.md"))
+        return [f for f in files if f.is_file()]
+
+    def test_every_taught_engine_command_passes_the_chat_tools_check(self):
+        taught: dict[str, str] = {}
+        for path in self.texts():
+            text = path.read_text(encoding="utf-8")
+            code = re.findall(r"`([^`\n]+)`", text) + re.findall(r"```[^\n]*\n(.*?)```", text, re.S)
+            for chunk in code:
+                for verb in re.findall(r"(?:^|[\s(\"'])pptx ([a-z][a-z-]*)", chunk, re.M):
+                    taught.setdefault(verb, path.name)
+        self.assertIn("prepare", taught, "the scan reads the method's texts")
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        refused = {}
+        for verb, where in taught.items():
+            try:
+                chatbuild.check_args([verb], folder)
+            except core.Status as status:
+                refused[verb] = f"{where}: {status.summary}"
+        self.assertEqual(refused, {}, "taught by the texts, refused by the chat tool")

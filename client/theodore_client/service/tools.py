@@ -52,6 +52,7 @@ HOSTS = {"claude-code": "claude-code", "codex": "codex", "claude-desktop": "clau
 
 
 def run(service, call) -> tuple[int, list]:
+    install.check_updates_when_due()        # every call, the chat tool's too: a stat; due, it wakes the service's clock
     env = context.overlay(call.env)
     if "THEODORE_HOST" not in env and HOSTS.get(call.host):     # the host the hello named, when the call names none
         env["THEODORE_HOST"] = HOSTS[call.host]

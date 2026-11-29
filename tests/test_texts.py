@@ -389,22 +389,22 @@ class PptxManualFromTexts(TextsCase):
             shell = self.texts.guide("pptx", None, None, bindings="launcher")[0].splitlines()
             body = self.texts.skill_body("pptx", bindings="tool")
         first = next(i for i, line in enumerate(tool) if line.startswith("Bindings: "))
-        self.assertTrue(tool[first].startswith("Bindings: pptx <verb> …  ->  the Theodore tool pptx, args [<verb>, …]; "
+        self.assertTrue(tool[first].startswith("Bindings: pptx <verb> ...  ->  the Theodore tool pptx, args [<verb>, ...]; "
                                                "only where that tool is missing: "), tool[first])
-        self.assertTrue(tool[first].endswith(" pptx <verb> … in a shell"), tool[first])
+        self.assertTrue(tool[first].endswith(" pptx <verb> ... in a shell"), tool[first])
         self.assertIn("->  the Theodore tools guide, specimen and theodore; only where they are missing: ", tool[first + 2])
         self.assertEqual(tool[first + 3], '          a text this manual names  ->  the Theodore tool guide with skill "pptx" and '
                                           'section "<name>"   (a name that is not one lists them)')
         self.assertIn('section "<name>" and role "slide"   (a name', designer)
         self.assertTrue(next(line for line in shell if line.startswith("Bindings: ")).startswith("Bindings: pptx <verb>  ->  "),
                         "the launcher form is unchanged")
-        self.assertTrue(body.startswith("Bindings: pptx <verb> …  ->  the Theodore tool pptx"), body[:120])
+        self.assertTrue(body.startswith("Bindings: pptx <verb> ...  ->  the Theodore tool pptx"), body[:120])
 
     def test_the_service_can_say_so_in_the_calls_environment(self):
         self.fake.guides["pptx"] = {"": "DIRECTIONS.\n", "manual": "# Manual\n\nServed manual text.\n"}
         with self.quiet(None), mock.patch.dict(os.environ, {"THEODORE_TOOLS": "1"}):
             body = self.texts.skill_body("pptx")
-        self.assertTrue(body.startswith("Bindings: pptx <verb> …  ->  the Theodore tool pptx"), body[:120])
+        self.assertTrue(body.startswith("Bindings: pptx <verb> ...  ->  the Theodore tool pptx"), body[:120])
         with self.quiet(None), mock.patch.dict(os.environ, {"THEODORE_TOOLS": ""}):
             body = self.texts.skill_body("pptx")
         self.assertTrue(body.startswith("Bindings: pptx <verb>  ->  "), body[:120])

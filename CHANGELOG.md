@@ -1,5 +1,30 @@
 # Changes
 
+## 0.5.6
+
+- A command whose output an assistant stops reading part-way (for example `theodore guide pptx | head`) now ends
+  cleanly with the command's own result. Before, it could wait without end, print an error, or report a fault to
+  Theodore that was not one.
+
+## 0.5.5
+
+Fixes from real work on 0.5.4, and Theodore from the Claude app's chats.
+
+- In the Claude app, Theodore works from a chat with a folder: a plain request builds the deck with Theodore's engine on
+  the computer. Pasting the install sentence in a chat gives one link that adds Theodore's plugin to the Claude
+  account; the app then sets Theodore up on the computer and asks once for a browser sign-in. The chat tool accepts
+  every command the guidance teaches, returns the slide pictures, finishes a sign-in started from a chat, and waits for
+  a slow first download.
+- Theodore registers with the Claude app's own Claude Code (the Code tab), which is not on PATH, and with every Codex
+  version in the way that version installs a plugin; a Codex before 0.122 gets one line asking for an update. A
+  computer already missing the registration gets it at its next command.
+- One copy of Theodore per assistant: the account's plugin in the Claude app, Theodore's own copy in Claude Code.
+- A condition of the user's computer (an assistant absent or too old) is noted, never filed as a Theodore fault.
+- Updates are checked by the clock at every way into Theodore (any command, the tools, a chat), so a computer is never
+  more than six hours of use behind.
+- On Windows, answers carry deck text exactly; 0.5.3's plain-text folding changed quotes, dashes and bullets.
+- `theodore <command> --help` prints that command's form.
+
 ## 0.5.4
 
 - When a new version of Theodore is published, a computer starts its update within seconds of its next quiet moment,

@@ -57,12 +57,14 @@ DESKTOP = "claude-desktop"
 CODEX = "codex"
 FOR: str | None = None              # set by serve(): None for the plugin's server (Claude Code, Codex, Cowork)
 # The plugin's own server (no --for) runs in the coding hosts and, when a Claude account has Theodore's plugin on, in the
-# Claude app's chat too. In a chat it must not be a second Theodore server: it serves the chat's one tool, or nothing at
-# all when the app already starts Theodore's own entry (desktop.py), so a person meets one tool and one approval.
+# Claude app's chat too. There it serves the chat's one tool. Theodore is never two servers in the app (the
+# coordinator's rule, 28 Nov): the account's plugin is preferred, because only a plugin's server can hand files into a
+# chat; Theodore's own entry (`--for claude-desktop`, desktop.py) is silent when the signed-in account has the plugin,
+# and the set-up removes that entry then (desktop.one_route), so a person meets one tool and one approval.
 # A client named as the Claude app (chatbuild.is_claude_app: its chat, a name with "claude" in it other than Claude
 # Code's "claude-code", or its agent mode, "local-agent-mode-...") is a chat; every other client keeps the plugin's
 # tools as before (Claude Code, Codex, tests, anything unknown).
-SILENT = False                      # the plugin's server in a chat whose app runs Theodore's entry: no tools
+SILENT = False                      # Theodore's entry in an app whose account has Theodore's plugin: no tools
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
 DESKTOP_ACTIONS = ("begin", "guide", "specimen", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
                    "preference_list", "preference_add", "preference_remove", "check")
@@ -101,10 +103,21 @@ DESKTOP_BINDINGS = DESKTOP_BINDINGS.format(role="")
 # skill, or the launcher. This tool's guide action finds the section by its name.
 SERVICE_SECTION_CALL = re.compile(r'call the Theodore guide tool with skill "[a-z-]+" and section "([A-Za-z0-9_-]{1,64})" '
                                   r'\(or run the launcher: `guide [a-z-]+ [A-Za-z0-9_-]{1,64}`\)')
+# The engine's tool named with an engine command, as the texts give it to a reviewer the lead sends (the-deck: "See the
+# slides with the Theodore tool pptx: `render <wd> --slides 1-12`"): a chat has no tool pptx, so a lead read that its
+# reviewer could not see the slides and reviewed alone (lane chatproof, 28 Nov). This tool's run action is that tool here.
+PPTX_TOOL_COMMAND = re.compile(r"the Theodore tool pptx: `([a-z][a-z-]*)((?: [^`\n]+)?)`")
+LAUNCHER_GUIDE = re.compile(r'(?:\brun )?(?:"[^"\n]*theodore(?:\.cmd)?"|(?<![\w/\\])theodore(?:\.cmd)?|[^\s"`]*[/\\]theodore(?:\.cmd)?) '
+                            r'guide (deck-design|pptx)(?: (<section>|[A-Za-z0-9][A-Za-z0-9_-]{0,63}))?( --role slide)?(?![\w-])')
 SERVICE_LAUNCHER_LINES = ("Run the Theodore launcher (scripts/theodore in the folder of either Theodore skill; scripts\\theodore.cmd "
                           "on Windows) with:", "Run the Theodore launcher you used to get these instructions with:")
 DESKTOP_LAUNCHER_LINE = (f'Call the {DESKTOP_TOOL} tool with action "report" and, as its fields kind, title, details, verb, code '
                          f'and origin, the values this command gives its options:')
+# The sign-in statuses' launcher steps (account.login_start, login_finish, api.sign_in_required, _static_sign_in): the
+# launcher is `theodore` or its quoted absolute path (core.quoted_launcher).
+_LAUNCHER = r'(?:"[^"\n]+"|theodore|\S+theodore(?:\.cmd)?)'
+LOGIN_FINISH_STEP = re.compile(rf'run: {_LAUNCHER} login --finish --wait \d+')
+LOGIN_START_STEP = re.compile(rf'run {_LAUNCHER} login --start and follow what it prints')
 
 
 def desktop_tools(index: dict | None = None) -> list[dict]:
@@ -161,6 +174,16 @@ def desktop_text(text: str, begin: bool = False) -> str:
     out = SERVICE_SECTION_CALL.sub(lambda m: f'call {DESKTOP_TOOL} with action "guide" and section "{m.group(1)}"', out)
     for line in SERVICE_LAUNCHER_LINES:
         out = out.replace(line, DESKTOP_LAUNCHER_LINE)
+    # A sign-in's next step names the launcher, which a chat cannot run: the tool's next call finishes it instead
+    # (service/chat.py, account.finish_pending).
+    out = LOGIN_FINISH_STEP.sub(f'call {DESKTOP_TOOL} again with the same action: it finishes the sign-in itself', out)
+    out = LOGIN_START_STEP.sub(f'call {DESKTOP_TOOL} with action "check" and follow what it answers', out)
+    # A guide command in the launcher's form (a missing section's answer names one) as this tool's call: the section,
+    # or the skill's own name for its entry text (service/chat.py), and the role (lane chatproof, 28 Nov).
+    out = PPTX_TOOL_COMMAND.sub(lambda m: f'the Theodore tool `{DESKTOP_TOOL}` with action "run" and args '
+                                          + json.dumps([m.group(1), *m.group(2).split()]), out)
+    out = LAUNCHER_GUIDE.sub(lambda m: f'call {DESKTOP_TOOL} with action "guide" and section "{m.group(2) or m.group(1)}"'
+                                       + (' and role "slide"' if m.group(3) else ""), out)
     # The remote connector's own names stay where a text sends the assistant to that connector (CONNECTOR_REQUIRED).
     out = re.sub(r"(?<!connector's )`?theodore_(begin|guide|specimen|report|preference_add|preference_list|preference_remove)`?",
                  lambda m: f'`{DESKTOP_TOOL}` with action "{m.group(1)}"', out)
@@ -241,18 +264,23 @@ PLUGIN_ROOT: str | None = None      # what --plugin-root named (the native front
 
 
 def _client_mode(info) -> None:
-    """The plugin's own server learns who started it: a coding host keeps the plugin's tools; a chat gets the chat's
-    one tool, or no tool when Theodore's entry in the app already serves it."""
+    """The server learns who started it: a coding host keeps the plugin's tools; a chat gets the chat's one tool. In the
+    Claude app the account's plugin is Theodore's one server: Theodore's own entry gives no tool when the signed-in
+    account has the plugin (desktop.account_plugin_present), and the plugin's server always serves."""
     global FOR, SILENT
     name = str((info or {}).get("name") or "") if isinstance(info, dict) else ""
     core.log(f"mcp initialize: client {name[:60] or 'unnamed'} (for {FOR or 'plugin'})")
     chatbuild.APP_CLIENT = chatbuild.is_claude_app(name)
-    if FOR is not None or not chatbuild.APP_CLIENT:
+    if not chatbuild.APP_CLIENT:
         return
     from . import desktop
+    if FOR == DESKTOP:
+        with contextlib.suppress(Exception):
+            SILENT = desktop.account_plugin_present()
+        return
+    if FOR is not None:
+        return
     FOR = DESKTOP
-    with contextlib.suppress(Exception):
-        SILENT = desktop.entry_present()
 
 
 def _text(text: str, error: bool = False) -> dict:
@@ -553,9 +581,11 @@ class Relay:
                 self._list_waiting = True
 
                 def later() -> None:
-                    self.names_known.wait(NAMES_WAIT_S)
-                    self._list(ident)
-                    self._list_waiting = False
+                    try:
+                        self.names_known.wait(NAMES_WAIT_S)
+                        self._list(ident)
+                    finally:
+                        self._list_waiting = False      # after the answer is written: close() waits for this
                 threading.Thread(target=later, name="relay-first-list", daemon=True).start()
             return
         if method == "tools/call":
@@ -620,12 +650,17 @@ class Relay:
 
     def close(self) -> None:
         """The host closed our input: answer what is about to be answered (the first tools/list, calls finishing),
-        a moment at most, then leave."""
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
+        a moment at most, then leave. The first tools/list is always answered: its own wait for the names is bounded
+        (NAMES_WAIT_S), and on a slow computer building and writing it can take longer than the moment calls get (a
+        Windows test machine, 29 Nov: the list was dropped at 2.0 s). `listed_once` is set before the list is written,
+        so the wait is on `_list_waiting`, which ends only once it is."""
+        start = time.monotonic()
+        deadline, list_deadline = start + 2.0, start + NAMES_WAIT_S + 10.0
+        while True:
+            now = time.monotonic()
             with self.lock:
                 waiting = [w for w in self.pending.values() if w.tool != "names" and not w.cancelled]
-            if not waiting and (self.listed_once or not self._list_waiting):
+            if (not waiting or now >= deadline) and (not self._list_waiting or now >= list_deadline):
                 break
             time.sleep(0.02)
         if self.client is not None:

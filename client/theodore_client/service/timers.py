@@ -1,8 +1,9 @@
 """The service's clock: everything today's commands did on their way that no command needs to wait for (DESIGN §3.1).
 
 - the usage counts (usage.flush, which sends only what is due) and the reports kept for later (outbox.flush);
-- the update check at each session's open and every 6 hours (install.check_updates, which keeps its own six-hour
-  floor), and the hourly heartbeat;
+- the update check when it is due by the clock on disk (install.update_due: six hours since the last check by any
+  process, a moved channel, a downloaded engine to apply), looked at every minute from the service's start and woken
+  by every call (install.check_updates_when_due), run when no call is in flight; and the hourly heartbeat;
 - a withdrawal of this computer's access (withdraw.resume), after the workers are stopped;
 - the sweeps: specimen folders older than an hour, transient sheet files, dead MCP servers' markers;
 - the pool: idle workers retired, statistics of busy ones.
@@ -23,7 +24,7 @@ WITHDRAW_EVERY_S = 60.0
 SWEEP_EVERY_S = 3600.0
 TEXTS_SWEEP_EVERY_S = 60.0
 KEEP_WARM_EVERY_S = 45.0           # the texts' kept-alive connection, while a relay is attached (lane D's keep_warm)
-UPDATE_EVERY_S = 6 * 3600.0
+UPDATE_EVERY_S = 60.0              # how often the clock asks whether the check is due (a stat): not how often it checks
 NUDGE_EVERY_S = 10.0              # a moved channel (install.nudge_update) is acted on at once, when no call is in flight
 HEARTBEAT_EVERY_S = 600.0
 POOL_EVERY_S = 10.0
@@ -44,7 +45,7 @@ class Timers:
             [USAGE_EVERY_S, self._usage, now + 30.0],
             [OUTBOX_EVERY_S, self._outbox, now + 60.0],
             [HEARTBEAT_EVERY_S, self._heartbeat, now + 120.0],
-            [UPDATE_EVERY_S, self._updates, now + UPDATE_EVERY_S],
+            [UPDATE_EVERY_S, self._updates_when_due, now + 15.0],
             [NUDGE_EVERY_S, self._nudged, now + NUDGE_EVERY_S],
             [SWEEP_EVERY_S, self._sweep, now + 10.0],
             [MARKERS_EVERY_S, self._markers, now + 15.0],
@@ -52,9 +53,14 @@ class Timers:
         ]
 
     def start(self) -> None:
+        from .. import install
+        self._due = threading.Event()
+        install.set_update_hook(self._due.set)      # every call's due check wakes this clock instead of a job
         threading.Thread(target=self._loop, name="service-timers", daemon=True).start()
 
     def stop(self) -> None:
+        from .. import install
+        install.set_update_hook(None)
         self._stop.set()
 
     def _loop(self) -> None:
@@ -62,6 +68,10 @@ class Timers:
             if not self.service.home_present():
                 continue                # removed (an uninstall): the service is stopping, and nothing writes it again
             now = time.monotonic()
+            woken = getattr(self, "_due", None)
+            if woken is not None and woken.is_set():
+                woken.clear()
+                self._safely(self._updates_when_due)
             for job in self._jobs:
                 every, run, due = job
                 if now >= due:
@@ -114,6 +124,18 @@ class Timers:
         if version:
             commands._heartbeat(version)            # noqa: SLF001  hourly at most, by its own record
 
+    def _updates_when_due(self) -> None:
+        """The update check when it is due by the clock on disk (install.update_due), with no call in flight (an engine
+        already on disk may be switched to); busy, it is asked again at the next tick. A moved channel is _nudged's."""
+        from .. import install
+        if not install.update_due() or install.update_state().get("nudge_pending"):
+            return
+        if self.service.router.running or self.service.draining:
+            if getattr(self, "_due", None) is not None:
+                self._due.set()
+            return
+        self._updates()
+
     def _updates(self, session_id: str | None = None) -> None:
         """install.check_updates as the first command of a session runs it (that session's id names it new)."""
         from .. import install
@@ -144,8 +166,8 @@ class Timers:
                 install.check_updates(force=True, wait=0.0, timeout=5.0)
 
     def session_opened(self, session) -> None:
-        """Nothing at a session's open: its first skill load (`skill pptx`, run in this service) checks for updates
-        for that session, as before; this clock checks every 6 hours for a service that outlives its sessions."""
+        """Nothing more at a session's open: its first skill load (`skill pptx`, run in this service) checks for updates
+        for that session, as before, and this clock checks whenever the check is due by the clock on disk."""
         del session
 
     def _sweep(self) -> None:

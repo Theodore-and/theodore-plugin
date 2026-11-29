@@ -226,8 +226,17 @@ goto :progress_status
 
 rem The MCP server's standard output carries only the protocol: setup reports to standard error, then the server starts
 rem once the client is there.
+rem Claude Code (it names itself in CLAUDE_CODE_ENTRYPOINT) gives a server about 30 s: the runtime's first part gets 20 s.
+rem The Claude app starts a Claude account's plugin server for its chats and Cowork without that variable and gives it
+rem 120 s (its 7.37095.0 code), and there nothing else sets Theodore up: the first part gets 80 s there.
 :mcp_not_ready
+if defined CLAUDE_CODE_ENTRYPOINT goto :mcp_setup_code
+if not defined THEODORE_BOOTSTRAP_WAIT set "THEODORE_BOOTSTRAP_WAIT=80"
+call "%%SELF%%" setup --wait 1 1>&2
+goto :mcp_setup_done
+:mcp_setup_code
 call "%%SELF%%" setup --wait 20 1>&2
+:mcp_setup_done
 call :check_ready
 if defined READY goto :run_client
 exit /b 1
@@ -878,6 +887,53 @@ call %1 %2 %3 %4 %5 >"%UOUT%" 2>&1 && exit /b 0
 set "LEFT=%LEFT%; the %UNAME% registration"
 exit /b 0
 
+:codex_unreg
+rem As the client does (commands._unregister_hosts), by what this Codex's own help offers: before 0.131 Codex has no
+rem `plugin remove`, so its plugin table and copy are taken out of its files (the table only as Codex's install wrote
+rem it), and its marketplace goes by `plugin marketplace remove` where Codex has that (0.122 on). Before 0.122 Codex
+rem answers `codex plugin ...` with its top help (it takes the word for a prompt): nothing of Theodore's is there. A help
+rem that cannot be read (no "Usage: codex") keeps the commands.
+set "CHELP=%TEMP%\theodore-codex-help-%RANDOM%%RANDOM%.txt"
+call "%%CODEX_CMD%%" plugin --help <nul >"%CHELP%" 2>&1
+set "CX_HELP="
+set "CX_REMOVE="
+set "CX_MARKET="
+"%SYS32%\findstr.exe" /i /r /c:"^ *usage: *codex" "%CHELP%" >nul 2>&1 && set "CX_HELP=1"
+"%SYS32%\findstr.exe" /r /c:"^  *remove " "%CHELP%" >nul 2>&1 && set "CX_REMOVE=1"
+"%SYS32%\findstr.exe" /i /r /c:"^ *usage: *codex.*plugin" "%CHELP%" >nul 2>&1 && "%SYS32%\findstr.exe" /r /c:"^  *marketplace " "%CHELP%" >nul 2>&1 && set "CX_MARKET=1"
+del /q "%CHELP%" >nul 2>&1
+if not defined CX_HELP goto :codex_unreg_commands
+if defined CX_REMOVE goto :codex_unreg_commands
+if not defined KEEP_CODEX_PLUGIN call :codex_files
+if defined CX_MARKET if not defined KEEP_CODEX_MARKET call :unreg codex "%CODEX_CMD%" plugin marketplace remove theodore
+goto :codex_unreg_done
+:codex_unreg_commands
+if not defined KEEP_CODEX_PLUGIN call :unreg codex "%CODEX_CMD%" plugin remove theodore@theodore
+if not defined KEEP_CODEX_MARKET call :unreg codex "%CODEX_CMD%" plugin marketplace remove theodore
+:codex_unreg_done
+rem What Codex keeps after it and that holds nothing: its plugin cache folders for Theodore (rmdir takes only empty ones).
+set "CX_DIR=%CODEX_HOME%"
+if not defined CX_DIR set "CX_DIR=%USERPROFILE%\.codex"
+rmdir "%CX_DIR%\plugins\cache\theodore\theodore" >nul 2>&1
+rmdir "%CX_DIR%\plugins\cache\theodore" >nul 2>&1
+exit /b 0
+
+:codex_files
+rem Codex's plugin table as its install wrote it ([plugins."theodore@theodore"], enabled = true; anything else in it and
+rem the table is named as left) and Codex's copy of the plugin. The rest of config.toml is written back byte for byte.
+set "CX_DIR=%CODEX_HOME%"
+if not defined CX_DIR set "CX_DIR=%USERPROFILE%\.codex"
+if exist "%CX_DIR%\plugins\cache\theodore" rmdir /s /q "%CX_DIR%\plugins\cache\theodore" >nul 2>&1
+if not exist "%CX_DIR%\config.toml" exit /b 0
+set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%PWSH%" goto :codex_files_left
+"%PWSH%" -NoProfile -NonInteractive -Command "$f = Join-Path $env:CX_DIR 'config.toml'; $h = '[plugins.' + [char]34 + 'theodore@theodore' + [char]34 + ']'; $lines = [IO.File]::ReadAllText($f) -split '(?<=\n)'; $i = -1; for ($k = 0; $k -lt $lines.Count; $k++) { if ($lines[$k].Trim() -eq $h) { $i = $k; break } }; if ($i -lt 0) { exit 0 }; $j = $i + 1; while ($j -lt $lines.Count -and -not $lines[$j].TrimStart().StartsWith('[')) { $j++ }; $body = ''; if ($j -gt $i + 1) { $body = (@($lines[($i + 1)..($j - 1)] | Where-Object { $_.Trim() }) | ForEach-Object { $_.Trim() -replace ' ', '' }) -join ';' }; if ($body -ne 'enabled=true') { exit 3 }; $kept = @(); if ($i -gt 0) { $kept += $lines[0..($i - 1)] }; if ($j -lt $lines.Count) { $kept += $lines[$j..($lines.Count - 1)] }; [IO.File]::WriteAllText($f, ($kept -join ''), (New-Object Text.UTF8Encoding($false))); exit 0" <nul >nul 2>&1
+if errorlevel 1 goto :codex_files_left
+exit /b 0
+:codex_files_left
+set "LEFT=%LEFT%; the plugins.theodore@theodore table in %CX_DIR%\config.toml (not as Theodore's registration wrote it, so it was left as it is)"
+exit /b 0
+
 :host_cmd
 rem %1 claude or codex: its command on PATH, else the path recorded at registration, else where its installer puts it.
 rem Result in HC.
@@ -917,8 +973,7 @@ call :host_cmd codex
 set "CODEX_CMD=%HC%"
 if not defined KEEP_CLAUDE_PLUGIN if defined CLAUDE_CMD call :unreg claude-code "%CLAUDE_CMD%" plugin uninstall theodore@theodore
 if not defined KEEP_CLAUDE_MARKET if defined CLAUDE_CMD call :unreg claude-code "%CLAUDE_CMD%" plugin marketplace remove theodore
-if not defined KEEP_CODEX_PLUGIN if defined CODEX_CMD call :unreg codex "%CODEX_CMD%" plugin remove theodore@theodore
-if not defined KEEP_CODEX_MARKET if defined CODEX_CMD call :unreg codex "%CODEX_CMD%" plugin marketplace remove theodore
+if defined CODEX_CMD call :codex_unreg
 del /q "%UOUT%" >nul 2>&1
 rem Settings Theodore changed cannot be taken back exactly without its Python: the record of what was there is kept.
 set "SETTINGS_LEFT="

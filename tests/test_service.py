@@ -2008,7 +2008,8 @@ class GatheringUnit(unittest.TestCase):
         self.burst(gatherer, lead, gap_s=4 * parts.GATHER_S)
         self.assertEqual(sorted(name for _t, names in sent for name in names),
                          [f"{lead}/parts/{name}" for name in ("s01", "s02", "s03")])
-        self.assertEqual(len({round(t, 2) for t, _names in sent}), 1, f"one cut, when the third came: {sent}")
+        times = [t for t, _names in sent]             # never by rounding: two sends 84 us apart straddled 0.795 (29 Nov)
+        self.assertLess(max(times) - min(times), 0.01, f"one cut, when the third came: {sent}")
         self.assertTrue(any(line.startswith("parts: 3 of a deck") for _t, line in logged), logged)
         self.assertEqual(gatherer.on_way, {}, "none is counted on its way once all are in")
         # A part that never reaches the gathering (refused on its way) is counted off by `arrived`, as before.

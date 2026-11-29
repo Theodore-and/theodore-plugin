@@ -162,6 +162,35 @@ status() { # name code summary next tell
   exit "$2"
 }
 
+# The client's truth rule for a flag (core._flag): empty, 0, false and no (any case) are false, anything else is true.
+truthy() {
+  case "$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | tr -d ' ')" in ''|0|false|no) return 1 ;; *) return 0 ;; esac
+}
+# A Claude cloud session (core._claude_cloud): a claude.ai chat, Cowork, the desktop app's chat, Claude Code on the web.
+claude_cloud() {
+  truthy "${CLAUDE_CODE_REMOTE:-}" || [ "${CLAUDE_CODE_SESSION_ORIGIN:-}" = claude_ai_chat ] ||
+    case "${CLAUDE_CODE_ENTRYPOINT:-}" in remote*) true ;; *) false ;; esac
+}
+# A cloud sandbox that cannot reach Theodore's sites: the engine cannot run there, the Theodore connector can still
+# design the deck (README: CONNECTOR_REQUIRED).
+CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow what it returns: it gives the design guidance and the specimen sheets, and you build the deck with your own tools. If no Theodore connector is available to you, say so and give the user this link, which adds the connector to their Claude account in one step (they confirm it, choose Connect and log in): https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Theodore&connectorUrl=https%3A%2F%2Fmcp.theodoreand.ai%2Fmcp Then they ask again, naming Theodore."
+
+# --- 0b. the account's copy of this plugin in a Claude cloud session --------------------------------------------
+# Claude syncs a plugin the person added to their Claude account into each cloud session (claude.ai, the Claude app's
+# chats and Cowork) under ~/.claude/plugins/synced/, and the Claude app on their computer runs the same plugin's server
+# there and gives the session its one tool (named ...plugin_theodore_theodore__theodore). Theodore's engine runs on that
+# computer, in the person's own folder: this copy downloads, probes and writes nothing in the cloud container and names
+# that tool; the connector stays the way only where the session has no such tool (the Claude app closed). Measured on
+# 28 Nov (lane chatproof, app 7.37095.0): without this, the copy ran here, was sent to the connector, and the deck was
+# built with python-pptx in the cloud while the tool on the computer stood unused.
+if claude_cloud; then
+  case "$0" in */.claude/plugins/synced/*)
+    status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \
+      "call the Theodore tool from the user's computer (its name ends in plugin_theodore_theodore__theodore) with action \"begin\" and follow its answers: it builds the deck with Theodore's engine on their computer, in their folder. Only if no such tool is in your tools: $CONNECTOR_NEXT" \
+      "Theodore builds this deck on your computer, through the Claude app." ;;
+  esac
+fi
+
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || SELF_DIR=
 [ -n "$SELF_DIR" ] || status INTERNAL 78 "the launcher could not find its own folder." \
   "run it by absolute path: sh \"<skill folder>/scripts/theodore\" ..." "Theodore could not start; I am retrying with a full path."
@@ -639,9 +668,16 @@ fi
 
 # --- not installed yet ----------------------------------------------------------------------------------------------
 # The MCP server's standard output carries only the protocol: setup reports to standard error, then the server starts
-# once the client is there.
+# once the client is there. Claude Code (it names itself in CLAUDE_CODE_ENTRYPOINT) gives a server about 30 s, so the
+# runtime's first part gets 20 s there. The Claude app starts a Claude account's plugin server for its chats and Cowork
+# without that variable and gives it 120 s to answer (its 7.37095.0 code), and there nothing else sets Theodore up: the
+# first part gets 80 s and the server starts as soon as it is there, the rest downloading behind it.
 if [ "${1:-}" = mcp ]; then
-  sh "$SELF" setup --wait 20 >&2
+  if [ -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]; then
+    sh "$SELF" setup --wait 20 >&2
+  else
+    THEODORE_BOOTSTRAP_WAIT=${THEODORE_BOOTSTRAP_WAIT:-80} sh "$SELF" setup --wait 1 >&2
+  fi
   stage1_ready && run_client "$@"
   exit 1
 fi
@@ -694,9 +730,37 @@ if [ "${1:-}" = "uninstall" ]; then
     left="$left; Theodore's registration in Claude Code (its claude command was not found): the enabledPlugins \"theodore@theodore\" and extraKnownMarketplaces.theodore entries in ${CLAUDE_CONFIG_DIR:-${HOME:-~}/.claude}/settings.json; in Claude Code, /plugin uninstall theodore@theodore removes them"
   fi
   if codex_cmd=$(host_cmd codex); then
-    if not_ours codex_registered; then notes="$notes; the Codex plugin registration was there before Theodore's installer and was kept"
-    else unreg codex "$codex_cmd" plugin remove theodore@theodore; fi
-    not_ours codex_added_marketplace || unreg codex "$codex_cmd" plugin marketplace remove theodore
+    # As the client does (commands._unregister_hosts), by what this Codex's own help offers: before 0.131 Codex has no
+    # `plugin remove`, so its plugin table and copy are taken out of its files (the table only as Codex's install wrote
+    # it), and its marketplace goes by `plugin marketplace remove` where Codex has that (0.122 on). Before 0.122 Codex
+    # answers `codex plugin ...` with its top help (it takes the word for a prompt): nothing of Theodore's is there.
+    # A help that cannot be read (no "Usage: codex") keeps the commands.
+    codex_help=$("$codex_cmd" plugin --help </dev/null 2>&1)
+    if printf '%s\n' "$codex_help" | grep -q '^ *[Uu]sage: *codex' && ! printf '%s\n' "$codex_help" | grep -qE '^ +remove( |$)'; then
+      if not_ours codex_registered; then notes="$notes; the Codex plugin registration was there before Theodore's installer and was kept"
+      else
+        cx=${CODEX_HOME:-${HOME:-/nonexistent}/.codex}
+        if [ -f "$cx/config.toml" ] && grep -q '^\[plugins\."theodore@theodore"\] *$' "$cx/config.toml"; then
+          body=$(awk '/^\[/ { t = ($0 ~ /^\[plugins\."theodore@theodore"\] *$/); next } t && NF' "$cx/config.toml")
+          if [ "$(printf '%s' "$body" | tr -d ' ')" = "enabled=true" ]; then
+            awk '/^\[/ { t = ($0 ~ /^\[plugins\."theodore@theodore"\] *$/) } !t' "$cx/config.toml" > "$cx/config.toml.theodore-new" &&
+              cat "$cx/config.toml.theodore-new" > "$cx/config.toml"
+            rm -f "$cx/config.toml.theodore-new"
+          else left="$left; the [plugins.\"theodore@theodore\"] table in $cx/config.toml (changed after Theodore's registration wrote it, so it was left as it is)"; fi
+        fi
+        [ -d "$cx/plugins/cache/theodore" ] && [ ! -L "$cx/plugins/cache/theodore" ] && rm -rf "$cx/plugins/cache/theodore"
+      fi
+      if printf '%s\n' "$codex_help" | grep -q '^ *[Uu]sage: *codex.*plugin' && printf '%s\n' "$codex_help" | grep -qE '^ +marketplace( |$)'; then
+        not_ours codex_added_marketplace || unreg codex "$codex_cmd" plugin marketplace remove theodore
+      fi
+    else
+      if not_ours codex_registered; then notes="$notes; the Codex plugin registration was there before Theodore's installer and was kept"
+      else unreg codex "$codex_cmd" plugin remove theodore@theodore; fi
+      not_ours codex_added_marketplace || unreg codex "$codex_cmd" plugin marketplace remove theodore
+    fi
+    # What Codex keeps after it and that holds nothing: its plugin cache folders for Theodore (rmdir takes only empty ones).
+    cx=${CODEX_HOME:-${HOME:-/nonexistent}/.codex}
+    rmdir "$cx/plugins/cache/theodore/theodore" "$cx/plugins/cache/theodore" 2>/dev/null || :
   elif ours codex_registered || ours codex_added_marketplace; then
     unfound=1
     left="$left; Theodore's registration in Codex (its codex command was not found): the [marketplaces.theodore] and [plugins.\"theodore@theodore\"] tables in ${CODEX_HOME:-${HOME:-~}/.codex}/config.toml; codex plugin remove theodore@theodore removes them"
@@ -778,15 +842,6 @@ if [ -z "$PLAT" ] || [ -z "$ARCH" ]; then
     "Theodore's PowerPoint engine does not run on this kind of computer yet (it supports macOS, Windows x64 and Linux x64 or arm64 with glibc)."
 fi
 
-# The client's truth rule for a flag (core._flag): empty, 0, false and no (any case) are false, anything else is true.
-truthy() {
-  case "$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | tr -d ' ')" in ''|0|false|no) return 1 ;; *) return 0 ;; esac
-}
-# A Claude cloud session (core._claude_cloud): a claude.ai chat, Cowork, the desktop app's chat, Claude Code on the web.
-claude_cloud() {
-  truthy "${CLAUDE_CODE_REMOTE:-}" || [ "${CLAUDE_CODE_SESSION_ORIGIN:-}" = claude_ai_chat ] ||
-    case "${CLAUDE_CODE_ENTRYPOINT:-}" in remote*) true ;; *) false ;; esac
-}
 # An assistant's cloud sandbox (a Claude chat, Cowork, Claude Code on the web, ChatGPT's ordinary chat): the client's
 # core.cloud_sandbox() makes the same test.
 in_sandbox() {
@@ -795,7 +850,6 @@ in_sandbox() {
 
 # A cloud sandbox that cannot reach Theodore's sites: the engine cannot run here, the Theodore connector can still
 # design the deck (README: CONNECTOR_REQUIRED). One status for the probe and for a bootstrap that failed later.
-CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow what it returns: it gives the design guidance and the specimen sheets, and you build the deck with your own tools. If no Theodore connector is available to you, say so and give the user this link, which adds the connector to their Claude account in one step (they confirm it, choose Connect and log in): https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Theodore&connectorUrl=https%3A%2F%2Fmcp.theodoreand.ai%2Fmcp Then they ask again, naming Theodore."
 connector_required() { # summary tell
   status CONNECTOR_REQUIRED 74 "$1" "$CONNECTOR_NEXT" "$2"
 }

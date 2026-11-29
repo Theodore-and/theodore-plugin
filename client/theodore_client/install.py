@@ -605,6 +605,17 @@ class EngineError(Exception):
     pass
 
 
+# Beside an installed engine: the verbs its usage line lists (`pptx --help`, read by the self-test at install).
+ENGINE_VERBS_FILE = ".theodore-verbs.json"
+_USAGE_CHOICES = re.compile(r"\{([a-z][a-z0-9_-]*(?:,[a-z][a-z0-9_-]*)+)\}")
+
+
+def usage_verbs(text: str) -> list[str]:
+    """The subcommands an argparse usage line lists ({start,apply,...}); empty when there is none."""
+    found = _USAGE_CHOICES.search(text or "")
+    return found.group(1).split(",") if found else []
+
+
 def _self_test(directory: Path, runtime_id: str) -> None:
     script = directory / "skills" / "pptx" / "scripts" / "pptx.py"
     if not script.is_file():
@@ -616,6 +627,10 @@ def _self_test(directory: Path, runtime_id: str) -> None:
         raise EngineError(f"the engine did not start: {exc}") from None
     if done.returncode != 0:
         raise EngineError(f"the engine's self-test exited {done.returncode}: {core.child_text(done.stderr or done.stdout).strip()[-200:]}")
+    verbs = usage_verbs(core.child_text(done.stdout))
+    if verbs:           # what a chat may run is the engine's own list (chatbuild.engine_verbs), read without a start
+        with contextlib.suppress(OSError):
+            core.write_json(directory / ENGINE_VERBS_FILE, {"verbs": verbs})
     package = core.read_json(directory / "package.json")
     for name in (package.get("dependencies") or {}):
         if not (directory / "node_modules" / name / "package.json").is_file():
@@ -1248,6 +1263,57 @@ def enforce_restrictions(engine_version: str | None = None) -> None:
         raise Status("UPDATE_REQUIRED", f"engine {engine_version} was withdrawn or is below the channel's minimum ({rules.get('min_version') or 'withdrawn'}).",
                      f"run {quoted_launcher()} update --apply, then run the same command again.",
                      "Theodore needs an update before it can continue. I am installing it.")
+
+
+# When the update check runs. Before 0.5.5 it ran only at a session's first skill load (and `guide pptx` from a shell) and
+# on the service's six-hour clock counted from the service's start: a computer whose service restarted often, or used
+# only through the plugin's tools or the chat tool, never checked (the owner's computer, 28 Nov: client 0.5.2, its last
+# check 34 hours old). Now the check is due by the wall clock kept on disk (update.json: the last check or attempt,
+# whichever process made it; a restart changes nothing), and every entry point asks: each command, the MCP server's
+# start, every call the service answers (the chat tool's too), the service's start and its clock. Not due, the answer
+# is a stat of update.json and nothing else; due, the check starts without anyone waiting for it.
+UPDATE_CHECK_JOB = "update-check"
+_UPDATE_HOOK = None         # the service's clock (service/timers.py) when this process is the service
+
+
+def set_update_hook(hook) -> None:
+    """The service runs the due check on its own clock (no call in flight); None goes back to the detached job."""
+    global _UPDATE_HOOK
+    _UPDATE_HOOK = hook
+
+
+def update_due() -> bool:
+    """The update check is due: six hours since the last check or attempt on disk, the channel moved since (the nudge a
+    licence or guide answer leaves), or an engine update downloaded and not yet applied. No network."""
+    state = update_state()
+    if state.get("nudge_pending"):
+        return True
+    if (state.get("pending") or {}).get("version") and not Job("engine-update").alive():
+        return True
+    last = max(float(state.get("last_check") or 0), float(state.get("last_attempt") or 0))
+    return core.now() - last >= UPDATE_CHECK_INTERVAL_S
+
+
+def check_updates_when_due() -> bool:
+    """What every entry point runs: when the update check is due (update_due), start it and return at once: on the
+    service's clock in the service, else as the detached job `update --check-job`. Never raises, never prints, never
+    waits. True when a check was started."""
+    try:
+        if not update_due() or core.cloud_sandbox() or not core.home().launcher().exists():
+            return False
+        hook = _UPDATE_HOOK
+        if hook is not None:
+            hook()
+            return True
+        job = Job(UPDATE_CHECK_JOB)
+        if job.alive():
+            return False
+        job.spawn(["update", "--check-job"])
+        return True
+    except Exception as exc:        # noqa: BLE001  an update check is never the reason a command fails
+        with contextlib.suppress(Exception):
+            core.log(f"update check: not started ({exc.__class__.__name__}: {exc})")
+        return False
 
 
 def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = UPDATE_CHECK_TIMEOUT_S) -> dict | None:

@@ -70,7 +70,7 @@ def main() -> int:
     if any(i.startswith("unittest.loader") for i in discovered):
         print("par_unittest: a module did not import: the suite runs whole, in one process", flush=True)
         whole = [f"tests.{m}" for m in sorted(only)] if only else ["discover", "-s", "tests"]
-        return subprocess.call([sys.executable, "-m", "unittest", "-v", *whole])
+        return subprocess.call([sys.executable, "-m", "unittest", *whole, "-v"])     # `discover` must come first
     def module_of(test_id: str) -> str:
         return test_id[len(prefix):].split(".")[0]
     modules = sorted({module_of(i) for i in discovered})
