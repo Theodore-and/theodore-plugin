@@ -7,8 +7,10 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
+import support
 from support import ClientCase, status_lines
 
 # Nothing a user is told describes how Theodore works, says "skills" or shouts.
@@ -236,7 +238,24 @@ class WelcomeAfterSignInByLink(ClientCase):
     def sign_in_by_link(self, env=None):
         self.assertStatus(self.client("login", "--start"), "SIGN_IN_REQUIRED", 65)
         self.api.approve_device()
-        return self.client("login", "--finish", "--wait", "5", env=env)
+        result = self.client("login", "--finish", "--wait", "5", env=env)
+        self.wait_sign_in_check()
+        return result
+
+    def wait_sign_in_check(self, timeout: float = 60.0):
+        """The sign-in's detached refresh (sign-in-check, 0.5.10) ends before the test goes on: in CI of 0.5.10 it ran
+        beside the test's logout. Only that job: a set-up job these tests start is asserted on while it runs."""
+        record = self.box.home / "state" / "jobs" / "sign-in-check.json"
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and record.exists():
+            try:
+                state = json.loads(record.read_text())
+            except (OSError, ValueError):
+                time.sleep(0.05)
+                continue
+            if state.get("done") or state.get("failed") or not support._alive(int(state.get("pid") or 0)):
+                return
+            time.sleep(0.05)
 
     def setup_job_running(self):
         """The setup job still fetching the engine: its record names a live process."""

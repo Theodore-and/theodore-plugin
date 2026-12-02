@@ -628,8 +628,9 @@ class Failures(LauncherCase):
         began = time.monotonic()
         result = self.run_launcher("uninstall", env={"THEODORE_TEST_SECURITY": str(hang)}, timeout=60)
         took = time.monotonic() - began
-        self.assertTrue(started.exists(), "the keychain was asked")
-        self.assertIn("delete-generic-password", started.read_text())
+        said = f"after {took:.1f} s, exit {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        self.assertTrue(started.exists(), f"the keychain was asked; {said}")
+        self.assertIn("delete-generic-password", started.read_text(), said)
         first, _n, _t = self.assertStatus(result, "RETRY", 75)
         self.assertIn("keychain", first, "a keychain that did not answer is named as left")
         self.assertLess(took, 30, f"the uninstall waited {took:.0f} s for the keychain")

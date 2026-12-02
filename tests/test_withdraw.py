@@ -172,6 +172,39 @@ class Withdrawal(ClientCase):
         self.assertKept()
         self.assertFalse((self.box.home / "state" / "withdrawn.json").exists())
 
+    def test_a_refusal_of_the_credential_a_logout_just_released_changes_nothing(self):
+        """CI of 0.5.10: a sign-in's detached refresh (sign-in-check) sent with the credential a logout released a moment
+        before was refused as revoked, and that removed the engine and the packs. The same race, without timing: the
+        credential is read, the logout releases it, then the request is sent with it."""
+        self.fresh()
+        script = ("import sys; sys.path.insert(0, sys.argv[1]);"
+                  "from theodore_client import account, api, credentials, withdraw;"
+                  "cred = credentials.load(); account.logout()\n"
+                  "try:\n api.call_json('licence_refresh', bearer=cred['installation_secret'], body={'client_version': '0.0.1'}, timeout=10)\n"
+                  "except api.ApiError as e:\n print(e.code)\n"
+                  "withdraw.resume()")
+        result = subprocess.run([sys.executable, "-c", script, str(CLIENT_DIR)], env=self.box.env, capture_output=True,
+                                text=True, timeout=60)
+        self.assertEqual(result.stdout.strip(), "installation_revoked", result.stdout + result.stderr)
+        self.assertKept()
+        self.assertFalse((self.box.home / "state" / "withdrawn.json").exists(), "no removal is even marked")
+        self.assertIn("refusal of a credential this computer no longer holds", (self.box.home / "logs" / "client.log").read_text())
+
+    def test_a_refusal_of_the_credential_still_held_removes_them_as_before(self):
+        """The other side of the same check: the stored credential refused, by the same request, still counts."""
+        self.fresh()
+        self.api.revoke_all()
+        script = ("import sys; sys.path.insert(0, sys.argv[1]);"
+                  "from theodore_client import api, credentials, withdraw;"
+                  "cred = credentials.load()\n"
+                  "try:\n api.call_json('licence_refresh', bearer=cred['installation_secret'], body={'client_version': '0.0.1'}, timeout=10)\n"
+                  "except api.ApiError as e:\n print(e.code)\n"
+                  "withdraw.resume()")
+        result = subprocess.run([sys.executable, "-c", script, str(CLIENT_DIR)], env=self.box.env, capture_output=True,
+                                text=True, timeout=60)
+        self.assertEqual(result.stdout.strip(), "installation_revoked", result.stdout + result.stderr)
+        self.assertRemoved()
+
     # --- not while a build runs ---------------------------------------------------------------------------------------
 
     def hold_engine_run(self) -> tuple[subprocess.Popen, Path]:

@@ -9,6 +9,9 @@
   slash command is kept as you typed it.
 - A new sign-in learns at once whether you share your requests (it used to wait for the first licence refresh, hours
   later).
+- Signing out a moment after a sign-in no longer removes Theodore's engine and packs. The service refused the sign-in
+  the logout had just given back, and Theodore took that for its access ending; a refusal of a sign-in this computer no
+  longer holds now changes nothing.
 
 ## 0.5.9
 

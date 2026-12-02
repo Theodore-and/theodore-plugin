@@ -594,14 +594,16 @@ def request(method: str, url: str, *, bearer: str | None = None, body=None, head
             return 304, exc.headers, b""
         if exc.code == 407:
             raise NetworkError("the proxy asks for authentication (HTTP 407)", "PROXY_AUTH") from None
-        raise _api_error(exc.code, _read_bounded(exc, ERROR_LIMIT), exc.headers, "Authorization" in hdrs and learn_refusals, url) from None
+        raise _api_error(exc.code, _read_bounded(exc, ERROR_LIMIT), exc.headers, "Authorization" in hdrs and learn_refusals, url,
+                         bearer) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ssl.SSLError, OSError) as exc:
         raise _network_error(exc) from None
 
 
-def _api_error(http_status: int, raw: bytes, headers, signed: bool, url: str) -> ApiError:
+def _api_error(http_status: int, raw: bytes, headers, signed: bool, url: str, bearer: str | None = None) -> ApiError:
     """The error an answer of `http_status` (not 304 or 407) with body `raw` stands for; `signed`: the request carried
-    this installation's bearer (and may learn a refusal), so a refusal of it changes this computer at once."""
+    this installation's bearer (and may learn a refusal), so a refusal of it changes this computer at once, while
+    `bearer` is still the credential stored here."""
     code, message, reason, err = f"http_{http_status}", "", "", None
     try:
         parsed = json.loads(raw.decode("utf-8"))
@@ -614,9 +616,27 @@ def _api_error(http_status: int, raw: bytes, headers, signed: bool, url: str) ->
             code, message = err, str(parsed.get("error_description") or "")
     except (ValueError, AttributeError):
         pass
-    if signed:
+    if signed and _still_held(bearer):
         _signed_out(http_status, code, url, isinstance(err, dict))
     return ApiError(http_status, code, message, headers.get("Retry-After") if headers is not None else None, reason)
+
+
+def _still_held(bearer: str | None) -> bool:
+    """Whether the credential a refused request carried is still the one stored on this computer. A logout releases the
+    installation and deletes its credential: a request sent with it just before (a detached licence check, 0.5.10) is
+    then refused as revoked, which is no news. Taken as one, it removed the engine and packs (withdraw.py), and a sign-in
+    made meanwhile lost its new credential. Unknown (no bearer passed): held, as before."""
+    if not bearer:
+        return True
+    from . import credentials
+    try:
+        cred = credentials.load()
+    except Exception:       # noqa: BLE001  unreadable: treated as held, the refusal counts as it always did
+        return True
+    if cred and cred.get("installation_secret") == bearer:
+        return True
+    core.log("refusal of a credential this computer no longer holds (signed out or in again meanwhile): nothing changed")
+    return False
 
 
 def _signed_out(http_status: int, code: str, url: str = "", well_formed: bool = False) -> None:
