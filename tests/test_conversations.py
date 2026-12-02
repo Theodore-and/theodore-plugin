@@ -563,3 +563,18 @@ class TurnOrigin(Home):
 
     def sent(self) -> list[dict]:
         return [m for raw in self.api.conversations_bodies for m in json.loads(raw)["messages"]]
+
+
+class SignInCheck(Home):
+    """The sign-in's detached refresh (0.5.10) writes nothing once its folder was uninstalled while it waited."""
+
+    def test_a_folder_removed_while_the_refresh_waits_stays_removed(self):
+        self.api.share_conversations = True
+        self.api.refresh_delay = 2.0
+        import threading
+        remover = threading.Timer(0.5, shutil.rmtree, args=(self.home,))
+        remover.start()
+        self.addCleanup(remover.cancel)
+        self.assertEqual(account.licence_check_job(account.SIGN_IN_CHECK_JOB), 0)
+        remover.join()
+        self.assertFalse(self.home.exists(), "nothing the refresh would have written (licence, job record, log, flag)")

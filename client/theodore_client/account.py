@@ -211,7 +211,7 @@ def import_pending_activation() -> None:
     core.remove_tree(pending)
 
 
-def refresh(timeout: float = 20.0, *, nudge_updates: bool = True) -> dict:
+def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: bool = False) -> dict:
     """POST /v1/licence/refresh. Saves the new token. Raises ApiError / NetworkError to the caller. `nudge_updates`:
     when the channel moved, the next guide checks the manifest at once (off for the refresh made only to learn the
     usage switch, which must not change when updates are looked for)."""
@@ -238,6 +238,8 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True) -> dict:
         if error.code in DELETE_CREDENTIAL_ON:
             credentials.delete()
         raise
+    if unless_gone and not core.home().state.is_dir():
+        return answer       # a detached refresh whose folder was uninstalled while it waited: it writes nothing
     token = answer.get("entitlement_token")
     if not token:
         raise core.internal("the licence refresh answer has no entitlement token.")
@@ -293,17 +295,27 @@ def check_in_background() -> None:
 def licence_check_job(name: str = BACKGROUND_CHECK_JOB) -> int:
     """The detached refresh an engine command starts (licence-check), or a sign-in (sign-in-check: its own record, so
     the hourly check keeps its own pace). Its outcome goes to the log only."""
+    def gone() -> bool:
+        # Uninstalled before the job began or while its refresh waited (the uninstall stops a job by its record; this
+        # is the second guard): the job writes nothing more, neither its record, nor the log, nor the licence, so the
+        # folder stays removed.
+        return not core.home().state.is_dir()
+    if gone():
+        return 0
     job = core.Job(name)
     job.begin("licence check")
     try:
-        refresh(timeout=20.0, nudge_updates=False)
-        job.finish()
+        refresh(timeout=20.0, nudge_updates=False, unless_gone=True)
+        if not gone():
+            job.finish()
     except api.ApiError as error:
-        job.fail("REFUSED", f"HTTP {error.http_status} {error.code}")
-        core.log(f"licence check: refused ({error.code})")
+        if not gone():
+            job.fail("REFUSED", f"HTTP {error.http_status} {error.code}")
+            core.log(f"licence check: refused ({error.code})")
     except Exception as exc:        # noqa: BLE001  offline or anything else: the licence stays as it was
-        job.fail("NOT_CHECKED", exc.__class__.__name__)
-        core.log(f"licence check: not made ({exc.__class__.__name__})")
+        if not gone():
+            job.fail("NOT_CHECKED", exc.__class__.__name__)
+            core.log(f"licence check: not made ({exc.__class__.__name__})")
     return 0
 
 

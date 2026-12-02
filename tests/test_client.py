@@ -1635,6 +1635,29 @@ class StatusDoctorUninstall(ClientCase):
         self.assertIsNone(bystander.poll(), "a process Theodore did not record is never stopped")
         self.assertFalse(self.box.home.exists())
 
+    def test_uninstall_right_after_a_sign_in_stops_its_detached_refresh_and_the_folder_stays_removed(self):
+        # 0.5.10: the sign-in's refresh runs detached (sign-in-check). Uninstalled seconds after the sign-in, while that
+        # refresh still waits for its answer: the uninstall stops the job by its record, as every job, and the folder
+        # stays removed after the moment its answer came. (The job's own second guard, writing nothing once the folder
+        # is gone, is test_conversations.SignInCheck.)
+        self.api.refresh_delay = 4.0
+        code = self.api.issue_activation_code("ABCD-1234")
+        self.assertStatus(self.client("login", "--code", code), "OK", 0)
+        job = self.box.home / "state" / "jobs" / "sign-in-check.json"
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (job.exists() and json.loads(job.read_text()).get("pid")):
+            time.sleep(0.05)
+        self.assertTrue(job.exists(), "the sign-in started its refresh")
+        refreshes = self.api.refreshes
+        self.assertStatus(self.client("uninstall"), "OK", 0)
+        self.assertFalse(self.box.home.exists())
+        deadline = time.monotonic() + self.api.refresh_delay + 10
+        while time.monotonic() < deadline and self.api.refreshes == refreshes:
+            time.sleep(0.1)
+        self.assertEqual(self.api.refreshes, refreshes + 1, "its answer came after the uninstall")
+        time.sleep(2.0)                 # the job's last steps after its answer
+        self.assertFalse(self.box.home.exists(), "nothing the refresh wrote brought the folder back")
+
     def test_uninstall_leaves_nothing_behind(self):
         self.ready()
         (self.box.home / "plugin.partial" / "plugins").mkdir(parents=True)          # an interrupted plugin unpack
