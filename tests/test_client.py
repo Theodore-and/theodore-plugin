@@ -1630,6 +1630,10 @@ class StatusDoctorUninstall(ClientCase):
         for cache in caches:
             (cache / "workspaces" / "k" / "renders").mkdir(parents=True)
             (cache / "workspaces" / "k" / "renders" / "slide-1.jpg").write_text("1")
+        # The command may have started background jobs (the due update check, which starts the packs download). Run from
+        # this repository, not from Theodore's folder, they are not Theodore's to stop for uninstall, which leaves them
+        # alone (commands._recorded_is_ours); one still writing into state/ while it is removed fails the uninstall.
+        self.box.wait_jobs()
         result = self.client("uninstall")
         self.assertStatus(result, "OK", 0)
         self.assertFalse(self.box.home.exists())
@@ -2475,6 +2479,10 @@ class HostsOffPath(ClientCase):
         self.assertTrue((self.claude_dir / "CLAUDE.md").exists(), "the routing line too")
         doctor = self.client("doctor").stdout
         self.assertIn(f"assistant claude: {self.box.user_home / '.local' / 'bin' / 'claude'} (not on PATH", doctor)
+        # The command may have started background jobs (the due update check, which starts the packs download). Run from
+        # this repository, not from Theodore's folder, they are not Theodore's to stop for uninstall, which leaves them
+        # alone (commands._recorded_is_ours); one still writing into state/ while it is removed fails the uninstall.
+        self.box.wait_jobs()
         self.assertStatus(self.client("uninstall"), "OK", 0)
         self.assertIn("claude plugin uninstall theodore@theodore", self.calls())
         self.assertIn("claude plugin marketplace remove theodore", self.calls())

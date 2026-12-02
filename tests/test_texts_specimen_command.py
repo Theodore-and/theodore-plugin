@@ -298,6 +298,10 @@ class Specimen(ClientCase):
     def test_uninstall_removes_every_sheet(self):
         path = Path(self.client("specimen", "cover-01.jpg").stdout.strip())
         self.assertTrue(path.exists())
+        # The command may have started background jobs (the due update check, which starts the packs download). Run from
+        # this repository, not from Theodore's folder, they are not Theodore's to stop for uninstall, which leaves them
+        # alone (commands._recorded_is_ours); one still writing into state/ while it is removed fails the uninstall.
+        self.box.wait_jobs()
         self.assertStatus(self.client("uninstall"), "OK", 0)
         self.assertFalse(path.exists())
         self.assertEqual(self.old_folders(), [])
