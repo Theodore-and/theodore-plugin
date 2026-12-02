@@ -133,6 +133,12 @@ def mark_like_the_service(data: bytes, token: bytes) -> bytes:
     return data[:offset] + b"\xff\xfe" + (len(payload) + 2).to_bytes(2, "big") + payload + data[offset:]
 
 
+def contact_sheet(cells: list[str]) -> bytes:
+    """A stand-in for the service's 3 x 3 contact sheet: a JPEG whose one APP0 segment names its cells (so the mark goes in)."""
+    label = ("contact sheet: " + " | ".join(f"{i}. {n}" for i, n in enumerate(cells, 1))).encode()
+    return b"\xff\xd8\xff\xe0" + (len(label) + 2).to_bytes(2, "big") + label + b"\xff\xda\x00\x02" + b"\x00" * 8 + b"\xff\xd9"
+
+
 class FakeApi:
     MANIFEST_KID = "manifest-test-1"
     ENTITLEMENT_KID = "ent-test-1"
@@ -203,6 +209,13 @@ class FakeApi:
         self.batch_route = True                        # POST /v1/guide/batch (C6); False: a service from before it (404)
         self.batches: list[list[dict]] = []            # the items of every batch received
         self.batch_failures: list[int] = []            # HTTP statuses the next batches answer first (a 5xx blip), one each
+        # Worked-slide search (POST /v1/search/worked and /v1/search/sheet, the contract of 2 December 2026).
+        self.worked: dict[str, dict] = {}              # worked note name -> its row's fields (shows, shape, use_when, ...)
+        self.search_rankings: dict[str, list[str]] = {}   # slide id -> names in rank order; otherwise every note by name
+        self.search_route = True                       # False: a service from before the routes (404)
+        self.search_bodies: list[dict] = []            # every search request's body, as it arrived
+        self.sheet_bodies: list[dict] = []             # every sheet request's body, as it arrived
+        self.search_failures: list[int] = []           # HTTP statuses the next search or sheet requests answer first, one each
         self.preferences: list[dict] = []
         # Lane ONBOARD: GET/PUT /v1/studio. None: a server before it (404); else the account's answer.
         self.studio: dict | None = {"studio_enabled": True, "included": True, "available": True}
@@ -586,6 +599,57 @@ class FakeApi:
                 archive.writestr(name, data)
         return self._send(h, 200, buffer.getvalue(), content_type="application/zip")
 
+    # --- worked-slide search (the contract of 2 December 2026) ------------------------------------------------------------
+    SLIDE_ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
+
+    def _search_refused(self, h, body: dict, most: int):
+        """A refusal of the whole request, as the service would answer it, or None."""
+        if not self.search_route:
+            return self._error(h, 404, "not_found", "no such route")
+        if "deck-design" not in self.features:
+            return self._error(h, 403, "entitlement_inactive")
+        if self.search_failures:
+            return self._error(h, self.search_failures.pop(0), "internal_error", "Something went wrong.")
+        slides = body.get("slides") if isinstance(body, dict) and body.get("skill") == "deck-design" else None
+        ids = [s.get("id") for s in slides] if isinstance(slides, list) and all(isinstance(s, dict) for s in slides) else []
+        if not slides or len(slides) > most or len(set(ids)) != len(ids) or not all(isinstance(i, str) and self.SLIDE_ID.fullmatch(i) for i in ids):
+            return self._error(h, 422, "validation_failed", "slides")
+        return None
+
+    def _search_worked(self, h, body: dict):
+        refused = self._search_refused(h, body, 40)
+        if refused is not None or not all(isinstance(s.get("shape"), str) and s["shape"].strip() for s in body["slides"]):
+            return refused or self._error(h, 422, "validation_failed", "shape")
+        self.search_bodies.append(body)
+        most = 30 if len(self.worked) < 1000 else 50
+        slides = [{"id": s["id"], "rows": [{"name": n, **self.worked[n]} for n in self.search_rankings.get(s["id"], sorted(self.worked))
+                                           if n in self.worked][:most]} for s in body["slides"]]
+        return self._send(h, 200, {"version": self.guide_version, "slides": slides})
+
+    def _search_sheet(self, h, body: dict):
+        refused = self._search_refused(h, body, 10)
+        if refused is not None:
+            return refused
+        for s in body["slides"]:
+            names, fill = s.get("names"), s.get("fill", [])
+            if not (isinstance(names, list) and 1 <= len(names) <= 6 and isinstance(fill, list) and len(fill) <= 9
+                    and all(isinstance(n, str) for n in names + fill)):
+                return self._error(h, 422, "validation_failed", "names")
+        self.sheet_bodies.append(body)
+        slides = []
+        for s in body["slides"]:
+            unknown = [n for n in s["names"] if n not in self.worked]
+            if unknown:
+                slides.append({"id": s["id"], "error": {"code": "not_found", "message": "unknown worked slides: " + ", ".join(unknown)}})
+                continue
+            cells = list(dict.fromkeys(s["names"]))
+            cells += [n for n in s.get("fill", []) if n not in cells][:9 - len(cells)]
+            data = contact_sheet(cells)
+            if self.specimen_mark is not None:
+                data = mark_like_the_service(data, self.specimen_mark)
+            slides.append({"id": s["id"], "cells": cells, "media_type": "image/jpeg", "data": base64.b64encode(data).decode("ascii")})
+        return self._send(h, 200, {"version": self.guide_version, "slides": slides})
+
     def _route(self, h, method: str, path: str, query: dict, body: dict) -> None:
         seg = [s for s in path.split("/") if s]
         if seg[:1] == ["dl"]:
@@ -722,6 +786,10 @@ class FakeApi:
                                                    "update_required": withdrawn, "kill": self.kill, "kill_message": self.kill_message or None}})
         if route == ["guide", "batch"] and method == "POST":
             return self._guide_batch(h, body)
+        if route == ["search", "worked"] and method == "POST":
+            return self._search_worked(h, body)
+        if route == ["search", "sheet"] and method == "POST":
+            return self._search_sheet(h, body)
         if route[:1] == ["guide"] and method == "GET" and self.guide_kill:
             return self._error(h, 426, "update_required", "Theodore is paused on this channel.")
         if route[:2] == ["guide", "specimens"] and method == "GET" and len(route) == 3:

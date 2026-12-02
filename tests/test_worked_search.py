@@ -1,0 +1,272 @@
+"""Worked-slide search (the contract of 2 December 2026): the plugin's `search` tool and the `sheet` option of `specimen`.
+
+The lead describes its slides; `search` sends them to POST /v1/search/worked in one request and prints each slide's
+ranked rows as compact text, and the session's server remembers each slide's ranking in memory (the latest search
+wins). `specimen` with `sheet` sends the lead's names for a slide with `fill`, that slide's best nine from its latest
+search, to POST /v1/search/sheet and returns one contact sheet per slide after one line naming its cells. Nothing of
+either is written to disk. Every name and card here is made up.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import sys
+import types
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
+from fake_api import contact_sheet  # noqa: E402
+from test_mcp import McpCase  # noqa: E402
+
+from theodore_client.service import worked  # noqa: E402
+
+
+def card(n: int) -> dict:
+    return {"shows": f"made-up exhibit {n}", "shape": f"invented layout number {n}.",
+            "use_when": [f"first need {n}.", f"second need {n}.", f"third need {n}."], "not_for": [f"near miss {n}."],
+            "claim": "recommendation", "relation": "contribution", "relation2": "comparison" if n % 2 else ""}
+
+
+NAMES = [f"worked-zz-sample-{n:02d}" for n in range(1, 13)]
+WORKED = {name: card(n) for n, name in enumerate(NAMES, 1)}
+SHAPE_MARKER = "ZEBRA-QUILT two stacked panels with a ledger"
+
+
+def slide(slide_id: str, **extra) -> dict:
+    return {"id": slide_id, "claim": "recommendation", "relation": "contribution", "shape": SHAPE_MARKER, **extra}
+
+
+def text_of(result: dict) -> str:
+    return "".join(block["text"] for block in result["content"] if block["type"] == "text")
+
+
+class SearchCase(McpCase):
+    def setUp(self):
+        super().setUp()
+        self.sign_in()
+        self.api.worked = dict(WORKED)
+
+
+class Tools(SearchCase):
+    def test_search_is_listed_read_only_and_specimen_takes_a_sheet(self):
+        server = self.server()
+        tools = {t["name"]: t for t in server.send("tools/list")["result"]["tools"]}
+        search = tools["search"]
+        self.assertEqual(search["annotations"], {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True})
+        self.assertEqual(search["_meta"], {"anthropic/alwaysLoad": True, "anthropic/maxResultSizeChars": 500000})
+        self.assertEqual(search["inputSchema"]["required"], ["slides"])
+        slides = search["inputSchema"]["properties"]["slides"]
+        self.assertEqual((slides["minItems"], slides["maxItems"]), (1, 40))
+        self.assertEqual(slides["items"]["required"], ["id", "claim", "relation", "shape"])
+        self.assertEqual(sorted(slides["items"]["properties"]), ["alt", "claim", "id", "relation", "relation2", "shape", "shows"])
+        specimen = tools["specimen"]["inputSchema"]
+        self.assertNotIn("required", specimen, "file or sheet")
+        sheet = specimen["properties"]["sheet"]
+        self.assertEqual((sheet["minItems"], sheet["maxItems"]), (1, 10))
+        names = sheet["items"]["properties"]["names"]
+        self.assertEqual((names["minItems"], names["maxItems"]), (1, 6))
+        self.assertEqual(tools["specimen"]["annotations"]["readOnlyHint"], True)
+
+
+class NativeRelays(unittest.TestCase):
+    """A native relay from before the search (the plugin's files update at the assistant's next session, the client at
+    once) would refuse its calls: the service lists the tool only to a relay that names it among those it passes on."""
+
+    def test_search_is_listed_only_to_a_relay_that_passes_it_on(self):
+        from theodore_client.service import tools
+        names = lambda passes: [t["name"] for t in tools.relay_tools("plugin", {"name": "claude-code"}, None, passes)]  # noqa: E731
+        self.assertEqual(names(None), ["pptx", "guide", "specimen", "theodore", "list"])
+        self.assertEqual(names([{"x": 1}, 3]), ["pptx", "guide", "specimen", "theodore", "list"])
+        self.assertEqual(names(["search"]), ["pptx", "guide", "specimen", "search", "theodore", "list"])
+
+
+class Search(SearchCase):
+    def test_rows_come_as_text_one_block_per_slide_in_rank_order(self):
+        self.api.search_rankings = {"s1": [NAMES[2], NAMES[0]], "s2": [NAMES[1]]}
+        server = self.server()
+        result = server.call("search", slides=[slide("s1", shows="a made-up comparison", alt="one big number"),
+                                               slide("s2", relation2="  ", shows="")])
+        self.assertNotIn("isError", result)
+        self.assertEqual(text_of(result), (
+            "slide s1\n"
+            "1. worked-zz-sample-03\n"
+            "   shows: made-up exhibit 3\n"
+            "   shape: invented layout number 3.\n"
+            "   use it when: first need 3; second need 3; third need 3\n"
+            "   not for: near miss 3\n"
+            "   claim/relation: recommendation, contribution (+comparison)\n"
+            "2. worked-zz-sample-01\n"
+            "   shows: made-up exhibit 1\n"
+            "   shape: invented layout number 1.\n"
+            "   use it when: first need 1; second need 1; third need 1\n"
+            "   not for: near miss 1\n"
+            "   claim/relation: recommendation, contribution (+comparison)\n"
+            "\n"
+            "slide s2\n"
+            "1. worked-zz-sample-02\n"
+            "   shows: made-up exhibit 2\n"
+            "   shape: invented layout number 2.\n"
+            "   use it when: first need 2; second need 2; third need 2\n"
+            "   not for: near miss 2\n"
+            "   claim/relation: recommendation, contribution\n"))
+        self.assertEqual(self.api.search_bodies, [{"skill": "deck-design", "slides": [
+            {"id": "s1", "claim": "recommendation", "relation": "contribution", "shape": SHAPE_MARKER,
+             "shows": "a made-up comparison", "alt": "one big number"},
+            {"id": "s2", "claim": "recommendation", "relation": "contribution", "shape": SHAPE_MARKER}]}],
+            "one request; a field left empty is not sent")
+        self.assertEqual(len([r for r in self.api.requests if r["path"] == "/v1/search/worked"]), 1)
+
+    def test_a_slide_without_rows_says_so(self):
+        self.api.search_rankings = {"s1": []}
+        server = self.server()
+        self.assertEqual(text_of(server.call("search", slides=[slide("s1")])), "slide s1\n(none)\n")
+
+    def test_arguments_are_checked_before_anything_is_sent(self):
+        server = self.server()
+        for bad in ([], [slide(f"s{i}") for i in range(41)], [slide("s1"), slide("s1")], [slide("bad id")],
+                    [{"id": "s1", "claim": "recommendation", "relation": "contribution"}], [slide("s1", claim=7)], ["s1"], None):
+            result = server.call("search", slides=bad) if bad is not None else server.call("search")
+            self.assertTrue(result.get("isError"), bad)
+            self.assertTrue(text_of(result).startswith("THEODORE USAGE: "), text_of(result))
+        self.assertEqual(self.api.search_bodies, [])
+
+    def test_an_older_service_without_the_route_says_to_go_on_without_it(self):
+        self.api.search_route = False
+        server = self.server()
+        text = text_of(server.call("search", slides=[slide("s1")]))
+        self.assertTrue(text.startswith("THEODORE USAGE: search: the Theodore service does not offer the worked-slide search yet."), text)
+        self.assertIn("NEXT: continue without it", text)
+        self.assertIn("TELL THE USER: nothing; do not mention this to the user.", text)
+
+    def test_one_5xx_is_sent_once_more(self):
+        self.api.search_failures = [503]
+        server = self.server()
+        self.assertTrue(text_of(server.call("search", slides=[slide("s1")])).startswith("slide s1\n1. worked-zz-sample-01\n"))
+        self.assertEqual(len([r for r in self.api.requests if r["path"] == "/v1/search/worked"]), 2)
+
+
+class Sheet(SearchCase):
+    def test_fill_is_the_slides_best_nine_from_its_latest_search(self):
+        self.api.search_rankings = {"s1": NAMES[:10], "s2": NAMES[5:]}
+        server = self.server()
+        server.call("search", slides=[slide("s1"), slide("s2")])
+        self.api.search_rankings = {"s1": list(reversed(NAMES))}
+        server.call("search", slides=[slide("s1")])                    # the latest search of s1 wins; s2 stays
+        result = server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[4], "specimens/" + NAMES[0] + ".jpg"]},
+                                                {"id": "s2", "names": [NAMES[0]]}, {"id": "s9", "names": [NAMES[1]]}])
+        self.assertNotIn("isError", result)
+        self.assertEqual(self.api.sheet_bodies, [{"skill": "deck-design", "slides": [
+            {"id": "s1", "names": [NAMES[4], NAMES[0]], "fill": list(reversed(NAMES))[:9]},
+            {"id": "s2", "names": [NAMES[0]], "fill": NAMES[5:]},
+            {"id": "s9", "names": [NAMES[1]], "fill": []}]}], "never searched: no fill")
+        cells = {"s1": [NAMES[4], NAMES[0]] + [n for n in reversed(NAMES) if n not in (NAMES[4], NAMES[0])][:7],
+                 "s2": [NAMES[0]] + NAMES[5:], "s9": [NAMES[1]]}
+        content = result["content"]
+        self.assertEqual([b["type"] for b in content], ["text", "image"] * 3, "each sheet after the line naming its cells")
+        for (slide_id, names), (line, image) in zip(cells.items(), zip(content[0::2], content[1::2])):
+            self.assertEqual(line["text"], f"slide {slide_id}: " + ", ".join(f"{i}. {n}" for i, n in enumerate(names, 1)) + "\n")
+            self.assertEqual((image["mimeType"], base64.b64decode(image["data"])), ("image/jpeg", contact_sheet(names)))
+        self.assertEqual(len(cells["s1"]), 9)
+
+    def test_each_session_has_its_own_rankings(self):
+        self.api.search_rankings = {"s1": NAMES[3:]}
+        one = self.server(env={"CLAUDE_CODE_SESSION_ID": "session-one"})
+        other = self.server(env={"CLAUDE_CODE_SESSION_ID": "session-two"})
+        one.call("search", slides=[slide("s1")])
+        other.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+        one.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+        self.assertEqual([body["slides"][0]["fill"] for body in self.api.sheet_bodies], [[], NAMES[3:12]])
+
+    def test_an_unknown_name_is_named_and_the_other_sheets_come(self):
+        server = self.server()
+        result = server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}, {"id": "s2", "names": ["worked-zz-nowhere"]}])
+        self.assertNotIn("isError", result)
+        self.assertEqual([b["type"] for b in result["content"]], ["text", "image", "text"])
+        self.assertEqual(result["content"][2]["text"], "slide s2: no sheet: unknown worked slides: worked-zz-nowhere\n")
+        alone = server.call("specimen", sheet=[{"id": "s2", "names": ["worked-zz-nowhere"]}])
+        self.assertTrue(alone.get("isError"))
+        self.assertTrue(text_of(alone).startswith("THEODORE USAGE: no sheet was made: slide s2: no sheet: unknown worked slides: "
+                                                  "worked-zz-nowhere."), text_of(alone))
+
+    def test_arguments_are_checked_before_anything_is_sent(self):
+        server = self.server()
+        for arguments in ({"file": "cover-01.jpg", "sheet": [{"id": "s1", "names": [NAMES[0]]}]}, {},
+                          {"sheet": []}, {"sheet": [{"id": f"s{i}", "names": [NAMES[0]]} for i in range(11)]},
+                          {"sheet": [{"id": "s1", "names": NAMES[:7]}]}, {"sheet": [{"id": "s1", "names": []}]},
+                          {"sheet": [{"id": "s1", "names": ["cover-01.jpg"]}]}, {"sheet": [{"id": "s1"}]},
+                          {"sheet": [{"id": "s1", "names": [NAMES[0]]}, {"id": "s1", "names": [NAMES[1]]}]}):
+            result = server.call("specimen", **arguments)
+            self.assertTrue(result.get("isError"), arguments)
+            self.assertTrue(text_of(result).startswith("THEODORE USAGE: "), text_of(result))
+        self.assertEqual(self.api.sheet_bodies, [])
+
+    def test_a_refusal_ends_every_ranking(self):
+        self.api.search_rankings = {"s1": NAMES[2:]}
+        server = self.server()
+        server.call("search", slides=[slide("s1")])
+        self.api.revoke_all()
+        result = server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+        self.assertTrue(text_of(result).startswith("THEODORE SIGN_IN_REQUIRED: "), text_of(result))
+        for inst in self.api.installations.values():
+            inst["revoked"] = False
+        self.sign_in()
+        server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+        self.assertEqual(self.api.sheet_bodies[-1]["slides"][0]["fill"], [], "nothing of before the refusal is used")
+
+    def test_nothing_is_written_to_disk(self):
+        self.api.specimen_mark = b"account-token"
+        temp = Path(self.box.env["TMPDIR"])
+        before = sorted(p.name for p in temp.iterdir())
+        server = self.server()
+        server.call("search", slides=[slide("s1")])
+        image = [b for b in server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])["content"] if b["type"] == "image"]
+        self.assertIn(b"theodore-mark/1 account-token", base64.b64decode(image[0]["data"]), "sent as the service marked it")
+        server.close()
+        self.assertEqual(sorted(p.name for p in temp.iterdir()), before, "no folder in the temporary root")
+        for root in (self.box.home, temp, self.box.user_home):
+            for path in root.rglob("*"):
+                if path.is_file() and not path.is_symlink() and "engines" not in path.parts:
+                    data = path.read_bytes()
+                    for marker in (b"contact sheet: ", b"made-up exhibit", SHAPE_MARKER.encode(), b"worked-zz-sample"):
+                        self.assertNotIn(marker, data, path)
+
+
+class Ranks(unittest.TestCase):
+    def test_bounded_latest_wins_and_forgotten_per_session(self):
+        ranks = worked.Ranks()
+        ranks.remember("a", {"s1": NAMES, "s2": NAMES[:2]})
+        ranks.remember("a", {"s1": NAMES[5:]})
+        self.assertEqual((ranks.fill("a", "s1"), ranks.fill("a", "s2"), ranks.fill("b", "s1")), (NAMES[5:], NAMES[:2], []))
+        self.assertEqual(ranks.fill("a", "s9"), [])
+        ranks.remember("a", {f"x{i}": ["worked-a"] for i in range(worked.SLIDES_KEPT + 5)})
+        self.assertEqual(ranks.fill("a", "s1"), [], "the oldest slides go first")
+        self.assertEqual(ranks.fill("a", f"x{worked.SLIDES_KEPT + 4}"), ["worked-a"])
+        for i in range(worked.SESSIONS_MAX):
+            ranks.remember(f"other{i}", {"s1": ["worked-b"]})
+        self.assertEqual(ranks.fill("a", f"x{worked.SLIDES_KEPT + 4}"), [], "the oldest sessions go first")
+        ranks.forget(f"other{worked.SESSIONS_MAX - 1}")
+        self.assertEqual(ranks.fill(f"other{worked.SESSIONS_MAX - 1}", "s1"), [])
+        self.assertEqual(ranks.fill("other0", "s1"), ["worked-b"])
+        ranks.forget()
+        self.assertEqual(ranks.fill("other0", "s1"), [])
+
+    def test_the_service_forgets_a_session_when_it_ends(self):
+        from theodore_client.service import server
+        worked.RANKS.remember("ending", {"s1": NAMES})
+        worked.RANKS.remember("going-on", {"s1": NAMES})
+        self.addCleanup(worked.RANKS.forget)
+        service = types.SimpleNamespace(log=lambda message: None)       # every other part it closes is missing here
+        server.Service._session_closed(service, types.SimpleNamespace(id="ending", host="claude-code"))
+        self.assertEqual((worked.RANKS.fill("ending", "s1"), worked.RANKS.fill("going-on", "s1")), ([], NAMES[:9]))
+
+    def test_names_are_taken_from_their_links(self):
+        self.assertEqual([worked._name(v) for v in ("worked-xx-01", "specimens/worked-xx-01.jpg", "references/worked-xx-01.md",
+                                                     "worked-xx-01.jpg", " worked-xx-01 ")], ["worked-xx-01"] * 5)
+        for bad in ("cover-01.jpg", "worked-", "specimens/worked-xx-01.md", "../worked-xx", "worked-xx/01", 3, None):
+            self.assertIsNone(worked._name(bad), bad)
+
+
+if __name__ == "__main__":
+    unittest.main()
