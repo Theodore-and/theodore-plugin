@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.8
+
+- Theodore's runtime follows engine 1.0.0-rc.45, which needs Node.js 24.22 or later (the runtime ships 24.22.2). No
+  package changed. 0.5.8 also carries everything in 0.5.7.
+
 ## 0.5.7
 
 - Theodore finds the worked slides that fit a deck. For each slide, the assistant describes the layout it needs in one

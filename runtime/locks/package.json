@@ -20,7 +20,7 @@
     "skia-canvas": "^3.0.8"
   },
   "engines": {
-    "node": ">=24 <25"
+    "node": ">=24.22 <25"
   },
   "packageManager": "npm@11.6.2",
   "overrides": {

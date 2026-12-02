@@ -7,11 +7,11 @@ the engine's source repository and copied again, and the runtime id (see `../bui
 | File | sha256 |
 | --- | --- |
 | `requirements.txt` | `95b65682e2560cc7a489c2b58fbc723456576cdfbeb1dfedc717f3b695905285` |
-| `package.json` | `873417ccba2b5096170e053cdc64292a297bcc6c1653301dd0f440890791e1b8` |
-| `package-lock.json` | `3961acfd10795933d7b2f001e78532dcbd83f2c317a94386b4d25ae9fc461f4e` |
+| `package.json` | `b187177690c5bcd9d7ffd5ec81a7bf462d966d5a037ea3554e3e2fddd6bdc0b2` |
+| `package-lock.json` | `c02165d7c4d586fab76aba6d1b2ad5303354310a2951db7bddcf700bca4b8a79` |
 
-Source commit: `d7da0a9f23891bbba8305e7363d2ff723b356255` (2026-11-25, engine 2.0: pptx-automizer and npm pptxgenjs are no
-longer dependencies; jszip and pako, what the engine's own pptxgenjs needs, are pinned). The commit that lands on the
+Source commit: `37fb36924a3dae336e0d96085922e7a4c932dbcf` (2026-12-02, engine 1.0.0-rc.45: the engine needs Node 24.22 or
+later, `engines` in package.json and package-lock.json; no package changed since `d7da0a9f`). The commit that lands on the
 engine's main line may carry another id; the three files' bytes are what counts.
 
 `runtime-extra.txt` (packages the runtime adds: the PDF rasteriser and the system-certificate TLS helper) and
