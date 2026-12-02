@@ -15,6 +15,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import types
 import unittest
 from pathlib import Path
@@ -243,11 +244,39 @@ class Sheet(SearchCase):
         self.api.revoke_all()
         result = server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
         self.assertTrue(text_of(result).startswith("THEODORE SIGN_IN_REQUIRED: "), text_of(result))
+        self.withdrawal_settled()
         for inst in self.api.installations.values():
             inst["revoked"] = False
         self.sign_in()
-        server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+        again = server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+        self.assertNotIn("isError", again, text_of(again))
+        self.assertEqual([b["type"] for b in again["content"]], ["text", "image"])
         self.assertEqual(self.api.sheet_bodies[-1]["slides"][0]["fill"], [], "nothing of before the refusal is used")
+
+    def withdrawal_settled(self, within: float = 60.0) -> None:
+        """A revoked device's refusal ends this computer's access (withdraw.py): the first Theodore process that can
+        removes the engine and packs; while that is postponed (a packs job still running), the service's own timer, 5 s
+        after its start, stops the workers, removes them and stops the service (timers._withdraw). A sign-in made
+        before that has played out races the stop: a call sent while the old service winds down, and a new one cannot
+        start within the relay's wait, is answered RETRY (linux-x64 under the full suite's load, release 0.5.8). So the
+        test waits until the removal was made by another process (the service then never stops for it), or until the
+        service that began the withdrawal has ended."""
+        record = self.box.home / "state" / "withdrawn.json"
+        log = self.box.home / "logs" / "service.log"
+        deadline = time.monotonic() + within
+        while time.monotonic() < deadline:
+            text = log.read_text(encoding="utf-8") if log.exists() else ""
+            try:
+                state = json.loads(record.read_text(encoding="utf-8")).get("state") if record.exists() else None
+            except (OSError, ValueError):
+                state = "pending"            # being written: look again
+            if "access withdrawn:" in text:   # the service's timer took the withdrawal: it stops when done
+                if "service ended" in text:
+                    return
+            elif state != "pending":
+                return
+            time.sleep(0.05)
+        self.fail(f"the withdrawal did not settle within {within:g} s (state {state}); service log:\n{text[-2000:]}")
 
     def test_nothing_is_written_to_disk(self):
         self.api.specimen_mark = b"account-token"
