@@ -54,7 +54,7 @@ Everything goes to `api.theodoreand.ai` over HTTPS, with this installation's cre
 - update checks, and a short "in use" note at most once an hour (the versions and the assistant's name);
 - each request for instructions: the names of the instructions and of the section asked for;
 - each search of Theodore's worked slides: for each slide, the short description the assistant writes (the slide's
-  claim and relation, its shape in one sentence and, when given, what it shows and another shape); for a contact
+  shape in one sentence and, when given, its claim and relation, what it shows and another shape); for a contact
   sheet of worked slides, their names;
 - usage counts, while they are on for your account: what Theodore did, as counts and names from a fixed list.
   `theodore usage --show` prints the next batch exactly as it would be sent;

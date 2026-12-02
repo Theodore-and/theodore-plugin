@@ -172,8 +172,6 @@
               "additionalProperties": false,
               "required": [
                 "id",
-                "claim",
-                "relation",
                 "shape"
               ],
               "properties": {
@@ -183,24 +181,30 @@
                   "description": "unique in the call, e.g. \"s3\""
                 },
                 "claim": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 40
                 },
                 "relation": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 40
                 },
                 "relation2": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 40
                 },
                 "shape": {
                   "type": "string",
-                  "description": "one sentence"
+                  "description": "one sentence",
+                  "maxLength": 1000
                 },
                 "shows": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 600
                 },
                 "alt": {
                   "type": "string",
-                  "description": "another shape, one sentence"
+                  "description": "another shape, one sentence",
+                  "maxLength": 1000
                 }
               }
             },

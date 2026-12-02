@@ -1,6 +1,6 @@
 """Worked-slide search: the `search` tool and the `sheet` option of the `specimen` tool (contract of 2 December 2026).
 
-- search: each slide the lead describes (id, claim, relation, relation2, shape, shows, alt) goes to POST
+- search: each slide the lead describes (id and shape; claim, relation, relation2, shows, alt when given) goes to POST
   /v1/search/worked in one request; the answer is each slide's worked notes in rank order, printed as compact text,
   one block per slide, each row numbered with its name, shows, shape, use it when, not for and claim/relation.
 - sheet: for each slide id, the lead's own 1 to 6 names go to POST /v1/search/sheet with `fill`, the first nine
@@ -30,8 +30,9 @@ ID = re.compile(r"[A-Za-z0-9._-]{1,32}")
 # (specimens/<name>.jpg) or its note's (references/<name>.md).
 NAME = re.compile(r"worked-[A-Za-z0-9_-]{1,57}")
 NAME_FORMS = (("specimens/", ".jpg"), ("references/", ".md"), ("", ".jpg"), ("", ".md"))
-SLIDE_FIELDS = ("claim", "relation", "relation2", "shape", "shows", "alt")
-REQUIRED = ("claim", "relation", "shape")
+# A slide's fields and their longest text (the service's limits; it refuses any other field): only id and shape are required.
+SLIDE_FIELDS = {"claim": 40, "relation": 40, "relation2": 40, "shape": 1000, "shows": 600, "alt": 1000}
+REQUIRED = ("shape",)
 SHEET_BYTES_MAX = 4 << 20       # one contact sheet, as a JPEG
 SESSIONS_MAX = 64               # sessions remembered (least recently used first); a session's slides likewise
 SLIDES_KEPT = 256
@@ -94,7 +95,7 @@ def search_slides(asked) -> list[dict]:
     slides, seen = [], set()
     for item in asked:
         if not isinstance(item, dict):
-            raise _usage("each slide of search is an object: id, claim, relation, shape, and relation2, shows and alt when there are.")
+            raise _usage("each slide of search is an object: id and shape, and claim, relation, relation2, shows and alt when there are.")
         slide_id = item.get("id")
         if not isinstance(slide_id, str) or not ID.fullmatch(slide_id):
             raise _usage("a slide's id is 1 to 32 letters, digits, dots, dashes or underscores.")
@@ -102,15 +103,17 @@ def search_slides(asked) -> list[dict]:
             raise _usage(f"the slide id {slide_id} is given twice; each slide of a search has its own id.")
         seen.add(slide_id)
         slide = {"id": slide_id}
-        for field in SLIDE_FIELDS:
+        for field, most in SLIDE_FIELDS.items():
             value = item.get(field)
             if value is not None and not isinstance(value, str):
                 raise _usage(f"slide {slide_id}: {field} is text.")
             value = (value or "").strip()
+            if len(value) > most:
+                raise _usage(f"slide {slide_id}: {field} is at most {most} characters; it has {len(value)}.")
             if value:
                 slide[field] = value
             elif field in REQUIRED:
-                raise _usage(f"slide {slide_id}: {field} is required (id, claim, relation and shape).")
+                raise _usage(f"slide {slide_id}: {field} is required (id and shape).")
         slides.append(slide)
     return slides
 
@@ -140,17 +143,19 @@ def _row(number: int, row: dict) -> str:
     return "\n".join(lines)
 
 
+NO_ROWS = "There are no worked slides to search yet: the design guidance in use has none with a search card.\n"
+
+
 def search_text(slides: list[dict], answer: dict) -> tuple[str, dict[str, list[str]]]:
     """The answer as the lead reads it (one block per slide asked, in the order asked, its rows in rank order) and each
-    slide's ranked names."""
+    slide's ranked names. No rows at all: the guidance has no worked slide with a complete card, said in one line."""
     by_id = {entry.get("id"): entry for entry in answer.get("slides") or [] if isinstance(entry, dict)}
-    blocks, ranked = [], {}
-    for slide in slides:
-        rows = _rows(by_id.get(slide["id"]))
-        ranked[slide["id"]] = [row["name"] for row in rows]
-        body = "\n".join(_row(number, row) for number, row in enumerate(rows, 1)) or "(none)"
-        blocks.append(f"slide {slide['id']}\n{body}")
-    return "\n\n".join(blocks) + "\n", ranked
+    ranked = {slide["id"]: _rows(by_id.get(slide["id"])) for slide in slides}
+    if not any(ranked.values()):
+        return NO_ROWS, {slide_id: [] for slide_id in ranked}
+    blocks = [f"slide {slide_id}\n" + ("\n".join(_row(number, row) for number, row in enumerate(rows, 1)) or "no worked slides")
+              for slide_id, rows in ranked.items()]
+    return "\n\n".join(blocks) + "\n", {slide_id: [row["name"] for row in rows] for slide_id, rows in ranked.items()}
 
 
 def tool_search(service, call) -> int:
@@ -201,11 +206,12 @@ def sheet_slides(asked, session: str) -> list[dict]:
 
 
 def _refusal(entry) -> str:
-    """Why the service made no sheet for a slide (its message, as it gives it)."""
+    """Why the service made no sheet for a slide: its message ({id, error: {code, message, names}}), as it gives it."""
     error = entry.get("error") if isinstance(entry, dict) else None
     if isinstance(error, dict):
         error = error.get("message") or error.get("code")
-    return _text(error) or _text(entry.get("message") if isinstance(entry, dict) else None) or "the service sent no sheet for it"
+    text = _text(error) or _text(entry.get("message") if isinstance(entry, dict) else None) or "the service sent none for this slide"
+    return text if text.endswith((".", "!", "?")) else text + "."
 
 
 def _picture(entry) -> bytes | None:
@@ -231,15 +237,15 @@ def tool_sheet(service, call) -> int:
         raw = _picture(entry)
         cells = [name for name in (entry or {}).get("cells") or [] if isinstance(name, str)] if raw is not None else []
         if raw is None or not cells:
-            refused.append(f"slide {slide['id']}: no sheet: {_refusal(entry)}")
+            refused.append(f"{slide['id']}: no sheet. {_refusal(entry)}")
             continue
         out.append((slide["id"], cells, raw))
     if not out:
-        raise Status("USAGE", f"no sheet was made: {'; '.join(refused)}.",
+        raise Status("USAGE", f"no sheet was made. {' '.join(refused)}",
                      "call specimen again with names from the slide's search rows, or continue without the sheet.",
                      "A sheet of worked slides I asked for could not be made; I am correcting the names.")
     for slide_id, cells, raw in out:
-        call.out(f"slide {slide_id}: " + ", ".join(f"{number}. {name}" for number, name in enumerate(cells, 1)) + "\n")
+        call.out(f"{slide_id}: " + ", ".join(f"{number}. {name}" for number, name in enumerate(cells, 1)) + "\n")
         call.image("image/jpeg", f"sheet-{slide_id}.jpg", base64.b64encode(raw).decode("ascii"))
     if refused:
         call.out("\n".join(refused) + "\n")

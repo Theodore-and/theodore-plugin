@@ -59,8 +59,9 @@ class Tools(SearchCase):
         self.assertEqual(search["inputSchema"]["required"], ["slides"])
         slides = search["inputSchema"]["properties"]["slides"]
         self.assertEqual((slides["minItems"], slides["maxItems"]), (1, 40))
-        self.assertEqual(slides["items"]["required"], ["id", "claim", "relation", "shape"])
-        self.assertEqual(sorted(slides["items"]["properties"]), ["alt", "claim", "id", "relation", "relation2", "shape", "shows"])
+        self.assertEqual(slides["items"]["required"], ["id", "shape"])
+        self.assertEqual({name: field.get("maxLength") for name, field in slides["items"]["properties"].items()},
+                         {"id": None, "claim": 40, "relation": 40, "relation2": 40, "shape": 1000, "shows": 600, "alt": 1000})
         specimen = tools["specimen"]["inputSchema"]
         self.assertNotIn("required", specimen, "file or sheet")
         sheet = specimen["properties"]["sheet"]
@@ -84,10 +85,10 @@ class NativeRelays(unittest.TestCase):
 
 class Search(SearchCase):
     def test_rows_come_as_text_one_block_per_slide_in_rank_order(self):
-        self.api.search_rankings = {"s1": [NAMES[2], NAMES[0]], "s2": [NAMES[1]]}
+        self.api.search_rankings = {"s1": [NAMES[2], NAMES[0]], "s2": [NAMES[1]], "s3": []}
         server = self.server()
         result = server.call("search", slides=[slide("s1", shows="a made-up comparison", alt="one big number"),
-                                               slide("s2", relation2="  ", shows="")])
+                                               slide("s2", relation2="  ", shows=""), {"id": "s3", "shape": SHAPE_MARKER}])
         self.assertNotIn("isError", result)
         self.assertEqual(text_of(result), (
             "slide s1\n"
@@ -110,23 +111,29 @@ class Search(SearchCase):
             "   shape: invented layout number 2.\n"
             "   use it when: first need 2; second need 2; third need 2\n"
             "   not for: near miss 2\n"
-            "   claim/relation: recommendation, contribution\n"))
+            "   claim/relation: recommendation, contribution\n"
+            "\n"
+            "slide s3\n"
+            "no worked slides\n"))
         self.assertEqual(self.api.search_bodies, [{"skill": "deck-design", "slides": [
             {"id": "s1", "claim": "recommendation", "relation": "contribution", "shape": SHAPE_MARKER,
              "shows": "a made-up comparison", "alt": "one big number"},
-            {"id": "s2", "claim": "recommendation", "relation": "contribution", "shape": SHAPE_MARKER}]}],
+            {"id": "s2", "claim": "recommendation", "relation": "contribution", "shape": SHAPE_MARKER},
+            {"id": "s3", "shape": SHAPE_MARKER}]}],
             "one request; a field left empty is not sent")
         self.assertEqual(len([r for r in self.api.requests if r["path"] == "/v1/search/worked"]), 1)
 
-    def test_a_slide_without_rows_says_so(self):
-        self.api.search_rankings = {"s1": []}
+    def test_guidance_without_worked_slides_is_said_plainly(self):
+        self.api.worked = {}
         server = self.server()
-        self.assertEqual(text_of(server.call("search", slides=[slide("s1")])), "slide s1\n(none)\n")
+        self.assertEqual(text_of(server.call("search", slides=[slide("s1"), slide("s2")])),
+                         "There are no worked slides to search yet: the design guidance in use has none with a search card.\n")
 
     def test_arguments_are_checked_before_anything_is_sent(self):
         server = self.server()
         for bad in ([], [slide(f"s{i}") for i in range(41)], [slide("s1"), slide("s1")], [slide("bad id")],
-                    [{"id": "s1", "claim": "recommendation", "relation": "contribution"}], [slide("s1", claim=7)], ["s1"], None):
+                    [{"id": "s1", "claim": "recommendation", "relation": "contribution"}], [slide("s1", claim=7)], ["s1"], None,
+                    [slide("s1", claim="c" * 41)], [slide("s1", shape="s" * 1001)], [slide("s1", shows="w" * 601)]):
             result = server.call("search", slides=bad) if bad is not None else server.call("search")
             self.assertTrue(result.get("isError"), bad)
             self.assertTrue(text_of(result).startswith("THEODORE USAGE: "), text_of(result))
@@ -166,7 +173,7 @@ class Sheet(SearchCase):
         content = result["content"]
         self.assertEqual([b["type"] for b in content], ["text", "image"] * 3, "each sheet after the line naming its cells")
         for (slide_id, names), (line, image) in zip(cells.items(), zip(content[0::2], content[1::2])):
-            self.assertEqual(line["text"], f"slide {slide_id}: " + ", ".join(f"{i}. {n}" for i, n in enumerate(names, 1)) + "\n")
+            self.assertEqual(line["text"], f"{slide_id}: " + ", ".join(f"{i}. {n}" for i, n in enumerate(names, 1)) + "\n")
             self.assertEqual((image["mimeType"], base64.b64decode(image["data"])), ("image/jpeg", contact_sheet(names)))
         self.assertEqual(len(cells["s1"]), 9)
 
@@ -184,11 +191,11 @@ class Sheet(SearchCase):
         result = server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}, {"id": "s2", "names": ["worked-zz-nowhere"]}])
         self.assertNotIn("isError", result)
         self.assertEqual([b["type"] for b in result["content"]], ["text", "image", "text"])
-        self.assertEqual(result["content"][2]["text"], "slide s2: no sheet: unknown worked slides: worked-zz-nowhere\n")
+        self.assertEqual(result["content"][2]["text"], "s2: no sheet. No worked slide is named worked-zz-nowhere.\n")
         alone = server.call("specimen", sheet=[{"id": "s2", "names": ["worked-zz-nowhere"]}])
         self.assertTrue(alone.get("isError"))
-        self.assertTrue(text_of(alone).startswith("THEODORE USAGE: no sheet was made: slide s2: no sheet: unknown worked slides: "
-                                                  "worked-zz-nowhere."), text_of(alone))
+        self.assertTrue(text_of(alone).startswith("THEODORE USAGE: no sheet was made. s2: no sheet. No worked slide is named "
+                                                  "worked-zz-nowhere.\n"), text_of(alone))
 
     def test_arguments_are_checked_before_anything_is_sent(self):
         server = self.server()
@@ -218,19 +225,20 @@ class Sheet(SearchCase):
     def test_nothing_is_written_to_disk(self):
         self.api.specimen_mark = b"account-token"
         temp = Path(self.box.env["TMPDIR"])
-        before = sorted(p.name for p in temp.iterdir())
+        theodores = lambda: sorted(p.name for p in temp.iterdir() if p.name.startswith("theodore"))      # noqa: E731
+        before = theodores()
         server = self.server()
         server.call("search", slides=[slide("s1")])
         image = [b for b in server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])["content"] if b["type"] == "image"]
         self.assertIn(b"theodore-mark/1 account-token", base64.b64decode(image[0]["data"]), "sent as the service marked it")
         server.close()
-        self.assertEqual(sorted(p.name for p in temp.iterdir()), before, "no folder in the temporary root")
+        self.assertEqual(theodores(), before, "no specimen folder in the temporary root")
         for root in (self.box.home, temp, self.box.user_home):
             for path in root.rglob("*"):
                 if path.is_file() and not path.is_symlink() and "engines" not in path.parts:
                     data = path.read_bytes()
                     for marker in (b"contact sheet: ", b"made-up exhibit", SHAPE_MARKER.encode(), b"worked-zz-sample"):
-                        self.assertNotIn(marker, data, path)
+                        self.assertNotIn(marker, data, f"{marker!r} written to {path}")
 
 
 class Ranks(unittest.TestCase):

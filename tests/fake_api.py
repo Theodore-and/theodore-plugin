@@ -616,13 +616,20 @@ class FakeApi:
             return self._error(h, 422, "validation_failed", "slides")
         return None
 
+    SEARCH_FIELDS = {"id": 32, "claim": 40, "relation": 40, "relation2": 40, "shape": 1000, "shows": 600, "alt": 1000}
+
     def _search_worked(self, h, body: dict):
         refused = self._search_refused(h, body, 40)
-        if refused is not None or not all(isinstance(s.get("shape"), str) and s["shape"].strip() for s in body["slides"]):
-            return refused or self._error(h, 422, "validation_failed", "shape")
+        if refused is not None:
+            return refused
+        for s in body["slides"]:        # strict: only these fields, each text within its limit; shape required
+            if set(s) - set(self.SEARCH_FIELDS) or not isinstance(s.get("shape"), str) or not s["shape"].strip() or not all(
+                    isinstance(v, str) and 1 <= len(v.strip()) <= self.SEARCH_FIELDS[k] for k, v in s.items()):
+                return self._error(h, 422, "validation_failed", "slides")
         self.search_bodies.append(body)
         most = 30 if len(self.worked) < 1000 else 50
-        slides = [{"id": s["id"], "rows": [{"name": n, **self.worked[n]} for n in self.search_rankings.get(s["id"], sorted(self.worked))
+        row = lambda n: {"name": n, **self.worked[n], "relation2": self.worked[n].get("relation2") or None}   # noqa: E731
+        slides = [{"id": s["id"], "rows": [row(n) for n in self.search_rankings.get(s["id"], sorted(self.worked))
                                            if n in self.worked][:most]} for s in body["slides"]]
         return self._send(h, 200, {"version": self.guide_version, "slides": slides})
 
@@ -632,18 +639,20 @@ class FakeApi:
             return refused
         for s in body["slides"]:
             names, fill = s.get("names"), s.get("fill", [])
-            if not (isinstance(names, list) and 1 <= len(names) <= 6 and isinstance(fill, list) and len(fill) <= 9
-                    and all(isinstance(n, str) for n in names + fill)):
+            if set(s) - {"id", "names", "fill"} or not (isinstance(names, list) and 1 <= len(names) <= 6 and isinstance(fill, list)
+                                                         and len(fill) <= 9 and all(isinstance(n, str) for n in names + fill)):
                 return self._error(h, 422, "validation_failed", "names")
         self.sheet_bodies.append(body)
+        bare = lambda n: n.removeprefix("specimens/").removesuffix(".jpg").removesuffix(".md")   # noqa: E731
         slides = []
         for s in body["slides"]:
-            unknown = [n for n in s["names"] if n not in self.worked]
+            unknown = [n for n in s["names"] if bare(n) not in self.worked]
             if unknown:
-                slides.append({"id": s["id"], "error": {"code": "not_found", "message": "unknown worked slides: " + ", ".join(unknown)}})
+                slides.append({"id": s["id"], "error": {"code": "not_found", "names": unknown,
+                                                        "message": "No worked slide is named " + ", ".join(unknown) + "."}})
                 continue
-            cells = list(dict.fromkeys(s["names"]))
-            cells += [n for n in s.get("fill", []) if n not in cells][:9 - len(cells)]
+            cells = list(dict.fromkeys(bare(n) for n in s["names"]))
+            cells += [n for n in s.get("fill", []) if n in self.worked and n not in cells][:9 - len(cells)]     # unknown fill: skipped
             data = contact_sheet(cells)
             if self.specimen_mark is not None:
                 data = mark_like_the_service(data, self.specimen_mark)
