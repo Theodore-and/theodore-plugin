@@ -94,7 +94,14 @@ class FirstRun(LauncherCase):
     def test_whole_first_use_through_the_launcher(self):
         self.api.issue_activation_code("ABCD-1234")
         self.assertStatus(self.run_launcher("login", "--code", "ABCD-1234"), "OK", 0)
-        self.box.wait_jobs()
+        # As the stage-2 test above: on a loaded Windows machine the background stage may not have begun when the
+        # launcher returns, so wait_jobs saw no job and the guide met "still setting up (unpacking wheels, 49%)"
+        # (2026-12-02). Wait for the runtime's .ready file first, then for the job to end.
+        ready = self.box.home / "runtime" / RUNTIME_ID / ".ready"
+        deadline = time.monotonic() + 600
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(1)
+        self.box.wait_jobs(600)
         guide = self.run_launcher("guide", "pptx")
         self.assertEqual(guide.returncode, 0, guide.stdout + guide.stderr)
         self.assertTrue(guide.stdout.startswith("=== THEODORE pptx 1.0.0-rc.3 (beta), part 1/1 ==="))
