@@ -64,6 +64,9 @@ class ServiceCase(ClientCase):
     def setUp(self):
         super().setUp()
         self.sign_in()
+        # The folder as the log-in leaves it: the sign-in's detached refresh (0.5.10) is a client command of its own and
+        # records the folder's service (state/environment), which these tests' first command must find unrecorded.
+        (self.box.home / "state" / "environment").unlink(missing_ok=True)
         make_runtime(self.box.home)
         install_engine(self.box.home, ENGINE)
         # The service checks for updates when a session opens; the fake channel publishes another engine, which would

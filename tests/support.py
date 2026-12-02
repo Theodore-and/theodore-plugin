@@ -618,6 +618,7 @@ class ClientCase(unittest.TestCase):
         code = self.api.issue_activation_code("ABCD-1234")
         result = self.client("login", "--code", code)
         self.assertStatus(result, "OK", 0)
+        self.box.wait_jobs()        # the sign-in's detached refresh (sign-in-check, 0.5.10) is not a later command's request
 
     def ready(self):
         """Signed in, runtime and engine installed, packs fetched."""
