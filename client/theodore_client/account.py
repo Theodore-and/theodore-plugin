@@ -178,10 +178,13 @@ def _adopt(bundle: dict) -> None:
     except Exception as exc:        # noqa: BLE001  never in the way of the sign-in
         core.log(f"usage: switch at sign-in not recorded ({exc.__class__.__name__})")
     try:            # shared requests: their switch comes only with a licence refresh, and a new sign-in's token is not
-        # due one for hours: ask once now, so a person who switched sharing on is heard from their first message
-        refresh(timeout=8.0, nudge_updates=False)
+        # due one for hours: one refresh now, detached (the licence-check job), so a person who switched sharing on is
+        # heard from their first message and the sign-in (the installer's path) never waits for it
+        job = core.Job(SIGN_IN_CHECK_JOB)
+        if not job.alive():
+            job.spawn([SIGN_IN_CHECK_JOB])
     except Exception as exc:        # noqa: BLE001  never in the way of the sign-in
-        core.log(f"conversations: switch at sign-in not learned ({exc.__class__.__name__})")
+        core.log(f"conversations: switch at sign-in not asked ({exc.__class__.__name__})")
 
 
 def register_disk_secrets() -> None:
@@ -265,6 +268,7 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True) -> dict:
 # the stored licence as every refresh does, so the next engine command stops; a network failure changes nothing.
 BACKGROUND_CHECK_SECONDS = 3600
 BACKGROUND_CHECK_JOB = "licence-check"
+SIGN_IN_CHECK_JOB = "sign-in-check"
 
 
 def check_in_background() -> None:
@@ -286,9 +290,10 @@ def check_in_background() -> None:
         faults.job_failed("licence-check", exc)
 
 
-def licence_check_job() -> int:
-    """The detached refresh an engine command starts. Its outcome goes to the log only."""
-    job = core.Job(BACKGROUND_CHECK_JOB)
+def licence_check_job(name: str = BACKGROUND_CHECK_JOB) -> int:
+    """The detached refresh an engine command starts (licence-check), or a sign-in (sign-in-check: its own record, so
+    the hourly check keeps its own pace). Its outcome goes to the log only."""
+    job = core.Job(name)
     job.begin("licence check")
     try:
         refresh(timeout=20.0, nudge_updates=False)

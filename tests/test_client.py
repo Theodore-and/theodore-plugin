@@ -46,11 +46,13 @@ class SignIn(ClientCase):
         self.api.share_conversations = True
         code = self.api.issue_activation_code("SHAR-1234")
         self.assertStatus(self.client("login", "--code", code), "OK", 0)
+        self.box.wait_jobs()            # the sign-in's refresh runs detached (the sign-in-check job): it never holds the sign-in up
         self.assertTrue((self.box.home / "state" / "share-conversations").exists())
         self.client("logout")
         self.api.share_conversations = None
         code = self.api.issue_activation_code("SHAR-5678")
         self.assertStatus(self.client("login", "--code", code), "OK", 0)
+        self.box.wait_jobs()
         self.assertFalse((self.box.home / "state" / "share-conversations").exists())
 
     def test_used_or_unknown_code_is_one_answer(self):
@@ -560,7 +562,7 @@ class Entitlement(ClientCase):
 
     def test_offline_grace_then_offline_status_then_recovery(self):
         self.ready()
-        self.api.refreshes = 0      # the sign-in's own refresh (0.5.10: it learns the sharing switch) is not counted here
+        self.api.refreshes = 0      # the sign-in's own refresh (0.5.10, detached: it learns the sharing switch) is not counted here
         workspace = self.box.tmp / "ws"
         workspace.mkdir()
         self.api.down = True
@@ -1114,7 +1116,7 @@ class Engine(ClientCase):
 
     def test_engine_licence_refusals_become_statuses(self):
         self.ready()
-        self.api.refreshes = 0      # the sign-in's own refresh (0.5.10: it learns the sharing switch) is not counted here
+        self.api.refreshes = 0      # the sign-in's own refresh (0.5.10, detached: it learns the sharing switch) is not counted here
         marker = self.box.home / "engines" / self.ENGINE_VERSION / "REFUSE"
         marker.write_text("entitlement_clock_rollback")
         first, nxt, tell = self.assertStatus(self.client("pptx", "apply", "x"), "NO_ENTITLEMENT", 70)

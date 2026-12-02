@@ -141,6 +141,7 @@ def _parser():
     un = sub.add_parser("uninstall", add_help=False)
     un.add_argument("--keep-hosts", action="store_true")
     sub.add_parser("licence-check", add_help=False)        # the detached refresh an engine command starts: not for assistants
+    sub.add_parser("sign-in-check", add_help=False)        # the detached refresh a sign-in starts: not for assistants
     us = sub.add_parser("usage", add_help=False)
     us.add_argument("--show", action="store_true")
     us.add_argument("--send", action="store_true", help=argparse.SUPPRESS)       # the detached send a command starts
@@ -254,6 +255,8 @@ def _dispatch(argv: list[str]) -> int:
         return usage.show(args.show)
     if cmd == "licence-check":
         return account.licence_check_job()
+    if cmd == "sign-in-check":
+        return account.licence_check_job(account.SIGN_IN_CHECK_JOB)
     if cmd == "studio":
         from . import welcome
         return welcome.studio(args.action)
@@ -399,10 +402,10 @@ def _main(argv: list[str]) -> int:
 
 # Commands that never send the usage counts at their start: the one that shows them, and those that end the sign-in or
 # the installation (logout and uninstall remove the ledger).
-_NO_USAGE_FLUSH = ("usage", "logout", "uninstall", "install-plugin", "licence-check", "help", "-h", "--help")
+_NO_USAGE_FLUSH = ("usage", "logout", "uninstall", "install-plugin", "licence-check", "sign-in-check", "help", "-h", "--help")
 # Commands that never start the due update check: those that check, set up or remove the installation themselves, the
 # sign-in's own steps, the installer's, and the jobs (`--job`, `--*-job`, `--send`).
-_NO_UPDATE_CHECK = ("update", "setup", "uninstall", "install-plugin", "licence-check", "usage", "logout", "login", "activate",
+_NO_UPDATE_CHECK = ("update", "setup", "uninstall", "install-plugin", "licence-check", "sign-in-check", "usage", "logout", "login", "activate",
                     "welcome", "hosts", "help", "-h", "--help")
 
 
