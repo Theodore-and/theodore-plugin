@@ -668,11 +668,11 @@ class PluginServerInTheApp(McpCase):
         without = self.start("Claude Desktop", False, plugin=True)
         self.assertEqual(names(without), ["theodore"], "no entry: the plugin's server is the chat's one tool")
         code = self.start("claude-code", True)
-        self.assertEqual(sorted(names(code)), ["guide", "list", "pptx", "specimen", "theodore"], "Claude Code keeps the plugin's tools")
+        self.assertEqual(sorted(names(code)), ["guide", "list", "pptx", "search", "specimen", "theodore"], "Claude Code keeps the plugin's tools")
         agent = self.start("local-agent-mode-plugin:theodore:theodore", True, plugin=True)      # as the app names the plugin's server
         self.assertEqual(names(agent), ["theodore"], "the app's agent mode is the app too")
         codex = self.start("codex-mcp-client", True)
-        self.assertEqual(sorted(names(codex)), ["guide", "list", "pptx", "specimen", "theodore"], "Codex keeps the plugin's tools")
+        self.assertEqual(sorted(names(codex)), ["guide", "list", "pptx", "search", "specimen", "theodore"], "Codex keeps the plugin's tools")
         for server in (beside_entry, without, code, agent, codex):
             server.close()
         log = (self.box.home / "logs" / "client.log").read_text(encoding="utf-8")

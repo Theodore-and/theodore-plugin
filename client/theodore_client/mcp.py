@@ -2,7 +2,7 @@
 by its subagents: it answers `initialize`, `ping` and `tools/list` itself and forwards every `tools/call` to the
 service (service/), at once and without waiting for the calls before it; answers go back as they complete.
 
-Tools: for the plugin (Claude Code, Cowork) `pptx`, `guide`, `specimen`, `theodore` and `list` (contracts/C1-mcp-tools.json;
+Tools: for the plugin (Claude Code, Cowork) `pptx`, `guide`, `specimen`, `search`, `theodore` and `list` (contracts/C1-mcp-tools.json;
 the section and sheet enums filled from the service's names call, then `notifications/tools/list_changed`); for the
 Claude app's chat (`--for claude-desktop`, or the plugin's server whose client is the Claude app) and for Codex (`--for
 codex`), chatbuild's one tool `theodore` with an action. Python standard library only; standard output carries only
@@ -29,6 +29,7 @@ PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 GUIDE_MAX_RESULT_CHARS = 400_000
 PPTX_MAX_RESULT_CHARS = 500_000
 SPECIMEN_MAX_PER_CALL = 6          # sheets one specimen call returns
+PLUGIN_TOOLS = ("pptx", "theodore", "guide", "specimen", "search", "list")     # contracts/C1-mcp-tools.json
 
 ROLE = {"type": "string", "enum": list(commands.ROLES), "description": '"slide" for an agent given one slide.'}
 CODE_PATTERN = "^[A-Z]{2}[0-9]{1,3}$"           # a close-up's bare code (specimens.CODE): HC3 is HC3.jpg
@@ -39,7 +40,10 @@ WORKED_PATTERN = "^(specimens/)?worked-[a-z0-9-]+\\.jpg$"
 DESCRIPTIONS = {
     "list": "Lists the files of a Theodore skill.",
     "guide": "Returns one file of a Theodore skill, whole.",
-    "specimen": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name).",
+    "specimen": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with sheet "
+                "one contact sheet of worked slides per slide (after a line naming its cells).",
+    "search": "Ranks Theodore's worked slides against each slide described, up to 20 slides a call, and returns, per slide, the "
+              "ranked rows as text, best first.",
     "pptx": "Theodore's engine on this computer: runs one pptx command (the same arguments as `theodore pptx` in a shell) "
             "and returns its answer; pictures come back as images.",
     "theodore": "Theodore's own commands on this computer: status, doctor, report, prefs, studio, packs, update, version, wait <call-id> "
@@ -66,7 +70,7 @@ FOR: str | None = None              # set by serve(): None for the plugin's serv
 # tools as before (Claude Code, Codex, tests, anything unknown).
 SILENT = False                      # Theodore's entry in an app whose account has Theodore's plugin: no tools
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
-DESKTOP_ACTIONS = ("begin", "guide", "specimen", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
+DESKTOP_ACTIONS = ("begin", "guide", "specimen", "search", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
                    "preference_list", "preference_add", "preference_remove", "check")
 DESKTOP_DESCRIPTION = (
     "Theodore, the presentation designer this user installed. Use it when a presentation, deck or slide is asked for "
@@ -89,9 +93,10 @@ SERVICE_TOOL_BINDINGS_SLIDE = _SERVICE_TOOL_BINDINGS.format(role=SLIDE_ROLE_WORD
 DESKTOP_BINDINGS = (f'Links in this guidance are read with the Theodore tool {DESKTOP_TOOL}: a link written references/<name>.md '
                     f'or <name>.md is read by calling {DESKTOP_TOOL} with action "guide" and section "<name>"{{role}}, and a link '
                     f'written specimens/<file>.jpg is opened by calling {DESKTOP_TOOL} with action "specimen" and file "<file>" '
-                    f'(or a list of up to {SPECIMEN_MAX_PER_CALL} files). A report this guidance asks for is sent with action "report" (kind, '
-                    f'title, details, and verb, code or origin when there are), and a lasting preference is saved with action '
-                    f'"preference_add" (text).')
+                    f'(or a list of up to {SPECIMEN_MAX_PER_CALL} files). Theodore\'s worked-slide search is this tool with action '
+                    f'"search" (slides), and a contact sheet of worked slides is action "specimen" with sheet. A report this guidance asks for '
+                    f'is sent with action "report" (kind, title, details, and verb, code or origin when there are), and a lasting '
+                    f'preference is saved with action "preference_add" (text).')
 DESKTOP_BINDINGS_SLIDE = DESKTOP_BINDINGS.format(role=SLIDE_ROLE_WORDS)
 # The same sentence in the service's launcher form (localLinkBindings, launcher form), as the build manual carries it.
 SERVICE_LAUNCHER_BINDINGS = re.compile(r'Links in this guidance are read through the same launcher: a link written '
@@ -128,19 +133,25 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
     sheet = _sheet_schema(sheets) if sheets else {"type": "string"}
     file = {"anyOf": [sheet, {"type": "array", "items": sheet, "minItems": 1, "maxItems": SPECIMEN_MAX_PER_CALL}]}
     text = {"type": "string"}
+    by_name = {t["name"]: t for t in _c1_tools()}           # the plugin's search and sheet, field for field
+    slides = by_name["search"]["inputSchema"]["properties"]["slides"]
+    contact = by_name["specimen"]["inputSchema"]["properties"]["sheet"]
     return [{
         "name": DESKTOP_TOOL, "title": DESKTOP_TITLE, "description": DESKTOP_DESCRIPTION,
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": list(DESKTOP_ACTIONS),
                        "description": 'begin: the design method for a deck; guide: one section the guidance or the build instructions '
                                       'link (section); '
-                                      'specimen: specimen sheets as images (file); report: a problem or feedback for Theodore '
+                                      'specimen: specimen sheets as images (file), or a contact sheet of worked slides per slide '
+                                      '(sheet); search: Theodore\'s worked slides ranked for each slide described (slides, up to 20 '
+                                      'a call); report: a problem or feedback for Theodore '
                                       '(kind, title, details); preference_list, preference_add (text), preference_remove (id): '
                                       "the user's lasting preferences; check: whether Theodore is set up on this computer. "
                                       'manual: the build instructions; run: one Theodore engine command (args, stdin, folder), '
                                       'its output and render images; read, write, edit, list: the deck\'s files (path); '
                                       'reveal: show a file in Finder or Explorer, only when the user asks.'},
-            "section": section, "file": file, "role": ROLE,
+            "section": section, "file": file, "role": ROLE, "sheet": {**contact, "description": "specimen: " + contact["description"]},
+            "slides": {**slides, "description": "search: the slides described, each its own id and its shape in one sentence"},
             "args": {"type": "array", "items": {"type": "string"},
                      "description": 'run: the engine command without "pptx", one item per argument, e.g. ["apply", "<workspace>"].'},
             "stdin": {"type": "string", "description": "run: text the command reads on standard input (the design note for --storyline -)."},
@@ -185,7 +196,8 @@ def desktop_text(text: str, begin: bool = False) -> str:
     out = LAUNCHER_GUIDE.sub(lambda m: f'call {DESKTOP_TOOL} with action "guide" and section "{m.group(2) or m.group(1)}"'
                                        + (' and role "slide"' if m.group(3) else ""), out)
     # The remote connector's own names stay where a text sends the assistant to that connector (CONNECTOR_REQUIRED).
-    out = re.sub(r"(?<!connector's )`?theodore_(begin|guide|specimen|report|preference_add|preference_list|preference_remove)`?",
+    out = re.sub(r"the Theodore tool `?search`?(?! tool)|the Theodore `search` tool", f'`{DESKTOP_TOOL}` with action "search"', out)
+    out = re.sub(r"(?<!connector's )`?theodore_(begin|guide|specimen|search|report|preference_add|preference_list|preference_remove)`?",
                  lambda m: f'`{DESKTOP_TOOL}` with action "{m.group(1)}"', out)
     out = re.sub(rf'`{re.escape(DESKTOP_TOOL)}` with action "(\w+)" tool', rf'`{DESKTOP_TOOL}` tool with action "\1"', out)
     if begin and DESKTOP_BINDINGS not in out and DESKTOP_BINDINGS_SLIDE not in out:
@@ -618,7 +630,7 @@ class Relay:
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
         token = meta.get("progressToken")
-        if SILENT or (FOR == DESKTOP and name != DESKTOP_TOOL) or (FOR != DESKTOP and name not in ("pptx", "theodore", "guide", "specimen", "list")):
+        if SILENT or (FOR == DESKTOP and name != DESKTOP_TOOL) or (FOR != DESKTOP and name not in PLUGIN_TOOLS):
             self.write({"jsonrpc": "2.0", "id": ident, "result": _text(f"unknown tool {name!r}.", error=True)})
             return
         if BLOCKED is not None:
@@ -643,7 +655,7 @@ class Relay:
                     frame["cwd"] = cwd if os.path.isabs(cwd) else os.path.join(self.cwd, cwd)
                 frame["images"] = arguments.get("images") is not False
         else:
-            frame.update(tool=name, params={k: v for k, v in arguments.items() if k in ("skill", "section", "role", "file")})
+            frame.update(tool=name, params={k: v for k, v in arguments.items() if k in ("skill", "section", "role", "file", "sheet", "slides")})
             many = name == "specimen" and isinstance(arguments.get("file"), list)
         label = " ".join(str(a) for a in (frame.get("args") or [])[:2])[:120] if frame.get("args") else ""
         self._send(frame, _Pending(ident, frame["tool"], token, many, label))

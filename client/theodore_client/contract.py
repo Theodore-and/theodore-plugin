@@ -61,11 +61,14 @@ ROUTES = {
     "licence_nonce": ("POST", "/v1/licence/nonce", True),             # a single-use nonce for the refresh's proof
     "studio_get": ("GET", "/v1/studio", True),                        # the account's Studio setting (lane ONBOARD)
     "studio_set": ("PUT", "/v1/studio", True),
+    "search_worked": ("POST", "/v1/search/worked", True),             # worked-slide search: each slide's ranked worked notes
+    "search_sheet": ("POST", "/v1/search/sheet", True),               # a 3 x 3 contact sheet of worked slides per slide
 }
 
 # Routes the backend is adding and its published contract (openapi.json, snapshotted in tests/fixtures) does not list
 # yet. The contract test lets these through, and fails as soon as the snapshot has one of them: then remove it here.
-PENDING_ROUTES: tuple[str, ...] = ("guide_batch",)       # lane D, backend lane/guide-bundle
+PENDING_ROUTES: tuple[str, ...] = ("guide_batch",       # lane D, backend lane/guide-bundle
+                                   "search_worked", "search_sheet")   # worked-slide search, backend feat/worked-search
 
 # --- API error codes (backend design section 5) and the status each becomes -----------------------------------------
 # code: (HTTP status, launcher status name)

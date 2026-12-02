@@ -30,6 +30,8 @@ const CHAT_TOOLS: &str = include_str!("../assets/chat-tools.json");
 /// The protocol versions the client's own server accepts (mcp.py PROTOCOL_VERSIONS); the first is the default.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_PICTURES: usize = 12;
+/// The plugin's tools this relay passes on beyond contract C1's first five (pptx, guide, specimen, theodore, list).
+const PASSES: [&str; 1] = ["search"];
 const PICTURE_MAX_BYTES: u64 = 12 * 1024 * 1024;
 /// How long `tools/list` waits for the service's list when the static one may be wrong (the plugin's server in the
 /// Claude app's chat, where the service decides between the chat's one tool and none).
@@ -450,6 +452,7 @@ impl Relay {
                 Ok((name.into(), Some(args), params, images, cwd))
             }
             "guide" | "specimen" | "list" => Ok((name.into(), None, Some(arguments), images, cwd)),
+            _ if PASSES.contains(&name) => Ok((name.into(), None, Some(arguments), images, cwd)),
             _ => Err(format!("unknown tool '{name}'.")),
         }
     }
@@ -675,7 +678,9 @@ impl Relay {
                 .with("skill", "*".into())
                 .with("form", "tools".into())
                 .with("for", Json::str(self.opts.for_host.as_deref().unwrap_or("plugin")))
-                .with("client", Json::obj().with("name", Json::str(&*st.client_name)).with("version", Json::str(&*st.client_version)));
+                .with("client", Json::obj().with("name", Json::str(&*st.client_name)).with("version", Json::str(&*st.client_version)))
+                // the tools this relay passes on beyond contract C1's first five: the service lists them only to a relay that does
+                .with("passes", Json::Arr(PASSES.iter().map(|t| Json::str(*t)).collect()));
             st.calls.insert(n, Call {
                 rpc: Json::Null,
                 line: String::new(),
@@ -1018,7 +1023,7 @@ mod tests {
     #[test]
     fn static_lists() {
         let plugin: Vec<String> = static_tools(false).iter().filter_map(|t| t.get("name").and_then(Json::as_str).map(String::from)).collect();
-        assert_eq!(plugin, ["pptx", "guide", "specimen", "theodore", "list"]);
+        assert_eq!(plugin, ["pptx", "guide", "specimen", "search", "theodore", "list"]);
         let pptx = &static_tools(false)[0];
         assert_eq!(pptx.get("_meta").and_then(|m| m.get("anthropic/alwaysLoad")), Some(&Json::Bool(true)));
         let chat = static_tools(true);

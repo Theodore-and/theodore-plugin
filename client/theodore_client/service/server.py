@@ -370,7 +370,9 @@ class Service:
             self.router.abandon_session(session.id)
         with contextlib.suppress(Exception):
             self.texts.session_closed(session.id)
-        from . import chat
+        from . import chat, worked
+        with contextlib.suppress(Exception):
+            worked.session_closed(session.id)
         with contextlib.suppress(Exception):
             chat.session_closed(session)
 

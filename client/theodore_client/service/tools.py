@@ -1,4 +1,4 @@
-"""The service's tools (C1 `call.tool`): pptx, theodore, guide, specimen, list, chat.
+"""The service's tools (C1 `call.tool`): pptx, theodore, guide, specimen, list, search, chat.
 
 Each runs on the call's thread inside its context (context.entered): the environment overlay, the session, the
 refusal facts and what it prints are the call's own. A status (core.Status) is answered as the command line answers
@@ -10,6 +10,7 @@ it (core.emit: the refusal block once refused, an automatic report when the stat
 - theodore: the client's own commands, run in this process with their output captured (status, doctor, report,
   prefs, studio, packs, update, version, whoami, login, usage, guide, specimen, skill, and stop).
 - guide, specimen, list: the texts (texts.Texts, lane D's): one authorised request per call, bodies in memory.
+- search, and specimen's sheet option: worked-slide search (worked.py), one authorised request per call, nothing on disk.
 - chat: the one tool of the Claude app's chat and of Codex (chat.py).
 """
 
@@ -27,7 +28,7 @@ from pathlib import Path
 from .. import account, api, core, install, specimens, usage
 from ..contract import SKILLS
 from ..core import Status
-from . import capture, context, workers
+from . import capture, context, workers, worked
 
 IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 IMAGE_BYTES_MAX = 3 << 20
@@ -93,6 +94,8 @@ def _status(service, call, status: Status) -> int:
 def _forget_texts(service, refused: bool) -> None:
     with contextlib.suppress(Exception):
         service.texts.forget(refused=refused)
+    if refused:                                 # the account or this device refused: no session's ranking is used again
+        worked.RANKS.forget()
 
 
 # --- pptx -------------------------------------------------------------------------------------------------------------------
@@ -434,7 +437,7 @@ def tool_theodore(service, call) -> int:
                  "NEXT: nothing.\nTELL THE USER: nothing; do not mention this to the user.\n")
         return 0
     stdin_file = None
-    if call.stdin is not None and "-" in args:
+    if call.stdin is not None and "-" in args and "--details" in args:      # a report's details: a file for its --details-file
         stdin_file = _stdin_file(call)
         args = [str(stdin_file) if a == "-" and i and args[i - 1] == "--details" else a for i, a in enumerate(args)]
         args = ["--details-file" if a == "--details" and i + 1 < len(args) and args[i + 1] == str(stdin_file) else a
@@ -491,6 +494,12 @@ def specimen_names(asked) -> tuple[list[str], bool]:
 
 
 def tool_specimen(service, call, again: str = "call the specimen tool again") -> int:
+    has_file, has_sheet = call.params.get("file") is not None, call.params.get("sheet") is not None
+    if has_file == has_sheet:
+        raise core.usage("specimen takes file (one sheet, or a list of 1 to 6) or sheet (worked slides per slide id), one of the two.",
+                         "call the specimen tool again with one of them.")
+    if has_sheet:
+        return worked.tool_sheet(service, call)
     names, _many = specimen_names(call.params.get("file"))
     results = service.texts.specimens(names, session=call.session)
     notes = [note for _name, raw, note in results if raw is None and note]
@@ -515,7 +524,7 @@ def tool_list(service, call) -> int:
             time.sleep(0.02)
         names = tool_names(service)
         # The native relay (lane C) takes the whole list for its mode from here; the Python relay builds it itself.
-        names["tools"] = relay_tools(params.get("for"), params.get("client"), names.get("deck-design"))
+        names["tools"] = relay_tools(params.get("for"), params.get("client"), names.get("deck-design"), params.get("passes"))
         call.out(json.dumps(names) + "\n")
         return 0
     if skill not in SKILLS:
@@ -554,7 +563,13 @@ def held_index(service, skill: str = "deck-design") -> dict | None:
         return getattr(texts, "_index", None) or texts.index(skill)
 
 
-def relay_tools(mode, client, index: dict | None) -> list[dict]:
+# The plugin's tools after contract C1's first five. A native relay names those it passes on (`passes`); one from before
+# a tool (the plugin's files update at the assistant's next session, the client at once) is not given it, so the host
+# never sees a tool whose calls that relay would refuse.
+NEWER_TOOLS = ("search",)
+
+
+def relay_tools(mode, client, index: dict | None, passes=None) -> list[dict]:
     """The tool list a relay serves: the plugin's (C1), or the chat's one tool for codex and the Claude app's chat,
     or none for the plugin's server inside a Claude app that already starts Theodore's own entry."""
     from .. import chatbuild, mcp
@@ -567,7 +582,9 @@ def relay_tools(mode, client, index: dict | None) -> list[dict]:
             if desktop.entry_present():
                 return []
         return mcp.desktop_tools(index)
-    return mcp._plugin_tools(index)              # noqa: SLF001
+    passed = {tool for tool in passes if isinstance(tool, str)} if isinstance(passes, list) else set()
+    return [tool for tool in mcp._plugin_tools(index)              # noqa: SLF001
+            if tool["name"] not in NEWER_TOOLS or tool["name"] in passed]
 
 
 def tool_names(service) -> dict:
@@ -585,6 +602,6 @@ def tool_chat(service, call) -> int:
 
 
 HANDLERS = {"pptx": tool_pptx, "theodore": tool_theodore, "guide": tool_guide, "specimen": tool_specimen,
-            "list": tool_list, "chat": tool_chat}
+            "list": tool_list, "search": worked.tool_search, "chat": tool_chat}
 
 __all__ = ["run", "HANDLERS", "attach_pictures", "account"]

@@ -2738,7 +2738,7 @@ class Relay(ServiceCase):
         self.assertEqual(wait(1)["result"]["serverInfo"]["name"], "theodore")
         send(2, "tools/list")
         names = sorted(t["name"] for t in wait(2)["result"]["tools"])
-        self.assertEqual(names, ["guide", "list", "pptx", "specimen", "theodore"])
+        self.assertEqual(names, ["guide", "list", "pptx", "search", "specimen", "theodore"])
         send(3, "tools/call", {"name": "pptx", "arguments": {"args": ["sleep", "1.5"]}, "_meta": {"progressToken": "tok"}})
         send(4, "tools/call", {"name": "pptx", "arguments": {"args": ["echo", "relay"]}})
         quick = wait(4)

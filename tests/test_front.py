@@ -499,7 +499,7 @@ class RelayTests(FrontCase):
         self.assertEqual(answer["result"]["capabilities"], {"tools": {"listChanged": True}})
         tools = relay.request("tools/list")["result"]["tools"]
         self.assertLess(time.monotonic() - started, 2.5, "no wait for the service")
-        self.assertEqual([t["name"] for t in tools], ["pptx", "guide", "specimen", "theodore", "list"])
+        self.assertEqual([t["name"] for t in tools], ["pptx", "guide", "specimen", "search", "theodore", "list"])
         self.assertTrue(tools[0]["_meta"]["anthropic/alwaysLoad"])
         self.assertEqual(relay.request("ping")["result"], {})
         self.assertEqual(relay.request("resources/list")["error"]["code"], -32601)
@@ -560,6 +560,11 @@ class RelayTests(FrontCase):
         self.assertEqual([c["type"] for c in without["content"]], ["text"])
         guide = json.loads(text_of(relay.call("guide", skill="pptx", section="x")))
         self.assertEqual(guide, {"tool": "guide", "params": {"skill": "pptx", "section": "x"}})
+        slides = [{"id": "s1", "claim": "c", "relation": "r", "shape": "one sentence"}]
+        search = json.loads(text_of(relay.call("search", slides=slides)))
+        self.assertEqual(search, {"tool": "search", "params": {"slides": slides}}, "worked-slide search goes as its own tool")
+        sheet = json.loads(text_of(relay.call("specimen", sheet=[{"id": "s1", "names": ["worked-a"]}])))
+        self.assertEqual(sheet, {"tool": "specimen", "params": {"sheet": [{"id": "s1", "names": ["worked-a"]}]}})
         echo = json.loads(text_of(relay.call("theodore", args=["status"], cwd="sub")))
         self.assertEqual(Path(echo["cwd"]), self.work / "sub")
         self.assertEqual(echo["env"]["CLAUDE_PLUGIN_ROOT"], str(self.tmp))
@@ -589,11 +594,13 @@ class RelayTests(FrontCase):
         self.assertFalse([m for m in relay.seen if m.get("id") == mid])
 
     def test_the_services_list_replaces_the_static_one(self):
-        self.start_service(FAKE_TOOLS="pptx,guide,specimen,theodore,list,extra")
+        self.start_service(FAKE_TOOLS="pptx,guide,specimen,search,theodore,list,extra")
         relay = self.relay(env={"FAKE_SERVICE_DELAY": "0"})
         relay.initialize()
-        self.assertEqual(len(relay.request("tools/list")["result"]["tools"]), 5)
+        self.assertEqual(len(relay.request("tools/list")["result"]["tools"]), 6)
         relay.wait_for(lambda m: m.get("method") == "notifications/tools/list_changed")
+        asked = [c["params"] for c in self.events("call") if c["tool"] == "list"]
+        self.assertEqual(asked[0]["passes"], ["search"], "the relay names the newer tools it passes on")
         names = [t["name"] for t in relay.request("tools/list")["result"]["tools"]]
         self.assertEqual(names[-1], "extra")
         call = [c for c in self.events("call") if c["tool"] == "list"][0]

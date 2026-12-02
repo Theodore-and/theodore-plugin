@@ -34,7 +34,7 @@ EXIT_STILL_RUNNING = 124
 WAIT_DEFAULT_S = 300.0            # `theodore wait <call-id>` without --timeout (or the caller's deadline) waits this long
 WAIT_MAX_S = 570.0                # the most it waits: under the Bash tool's 10 minutes
 EXIT_CANCELLED = 130
-TOOLS = ("pptx", "theodore", "guide", "specimen", "list", "chat")
+TOOLS = ("pptx", "theodore", "guide", "specimen", "list", "search", "chat")
 COUNTERS = ("spawned", "deck_hashes", "deckjs_full_parses", "packages_written", "files_written", "user_files_written",
             "http_requests", "tls_handshakes")
 
@@ -519,7 +519,7 @@ def check_call(frame: dict) -> str | None:
     if frame.get("tool") in ("pptx", "theodore"):
         if not isinstance(frame.get("args"), list) or not all(isinstance(a, str) for a in frame["args"]):
             return "args is a list of strings"
-    elif frame.get("tool") in ("guide", "specimen", "list", "chat") and not isinstance(frame.get("params"), dict):
+    elif frame.get("tool") in ("guide", "specimen", "list", "search", "chat") and not isinstance(frame.get("params"), dict):
         return "params is an object"
     stdin = frame.get("stdin")
     if stdin is not None and (not isinstance(stdin, dict) or stdin.get("encoding") not in ("utf-8", "base64")

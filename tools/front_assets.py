@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write the front's static tool lists (front/assets/) from their sources, or check that they are in step.
 
-  front/assets/mcp-tools.json    the plugin's tools: contract C1's C1-mcp-tools.json (the architect's), as copied
+  front/assets/mcp-tools.json    the plugin's tools: contract C1's C1-mcp-tools.json (the architect's), copied byte for byte
   front/assets/chat-tools.json   the chat's one tool (`mcp --for codex|claude-desktop`): the client's own
                                  mcp.desktop_tools(), so the relay shows exactly what the client's server shows
 
@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "front" / "assets"
+C1_TOOLS = ROOT / "client" / "theodore_client" / "service" / "contracts" / "C1-mcp-tools.json"
 
 
 def chat_tools() -> str:
@@ -34,7 +35,7 @@ def chat_tools() -> str:
 
 def main(argv: list[str]) -> int:
     check = "--check" in argv
-    want = {"chat-tools.json": chat_tools()}
+    want = {"chat-tools.json": chat_tools(), "mcp-tools.json": C1_TOOLS.read_text(encoding="utf-8")}
     stale = []
     for name, text in want.items():
         path = ASSETS / name
@@ -45,8 +46,6 @@ def main(argv: list[str]) -> int:
             else:
                 path.write_text(text, encoding="utf-8")
                 print(f"wrote {path.relative_to(ROOT)}")
-    if not (ASSETS / "mcp-tools.json").exists():
-        stale.append("mcp-tools.json (copy contracts/C1-mcp-tools.json)")
     if stale:
         print("front assets out of step: " + ", ".join(stale) + "; run python3 tools/front_assets.py", file=sys.stderr)
         return 1

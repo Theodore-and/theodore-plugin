@@ -26,7 +26,7 @@ except ImportError:             # an interpreter without it: the package
 
 from . import __version__
 
-FRONT_COMMANDS = ("pptx", "guide", "specimen", "skill", "wait")   # service/shell.py's
+FRONT_COMMANDS = ("pptx", "guide", "specimen", "search", "skill", "wait")   # service/shell.py's
 LAUNCHER_TAIL = "& if not errorlevel 0 (echo THEODORE BLOCKED_BY_POLICY"   # cli.py's: a command line cmd cut short
 PASSED = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CLAUDE_PLUGIN_ROOT", "CODEX_THREAD_ID")  # context.ALLOWED
 FIXED = ("THEODORE_HOME", "THEODORE_API_BASE", "THEODORE_CREDENTIAL_STORE", "THEODORE_WORK_DIR", "THEODORE_RESIDENT")

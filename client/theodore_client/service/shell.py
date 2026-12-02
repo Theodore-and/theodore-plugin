@@ -17,7 +17,7 @@ from .. import core
 # Nothing else at import: with THEODORE_SERVICE=0 or THEODORE_RESIDENT=0 an engine command takes the lean one-shot path
 # (verbs.py), which loads no network, hashing or archive module (0.4.34); run() imports what reaching the service needs.
 
-FRONT_COMMANDS = ("pptx", "guide", "specimen", "skill", "wait")
+FRONT_COMMANDS = ("pptx", "guide", "specimen", "search", "skill", "wait")
 # The Bash tool's limit minus 30 s (Claude Code: BASH_MAX_TIMEOUT_MS, 10 minutes), as the native front reckons it.
 DEADLINE_MS = int(os.environ.get("THEODORE_DEADLINE_MS") or 0) or \
     max(30_000, int(os.environ.get("BASH_MAX_TIMEOUT_MS") or 600_000) - 30_000)

@@ -13,6 +13,7 @@
        "begin",
        "guide",
        "specimen",
+       "search",
        "manual",
        "run",
        "read",
@@ -26,7 +27,7 @@
        "preference_remove",
        "check"
       ],
-      "description": "begin: the design method for a deck; guide: one section the guidance or the build instructions link (section); specimen: specimen sheets as images (file); report: a problem or feedback for Theodore (kind, title, details); preference_list, preference_add (text), preference_remove (id): the user's lasting preferences; check: whether Theodore is set up on this computer. manual: the build instructions; run: one Theodore engine command (args, stdin, folder), its output and render images; read, write, edit, list: the deck's files (path); reveal: show a file in Finder or Explorer, only when the user asks."
+      "description": "begin: the design method for a deck; guide: one section the guidance or the build instructions link (section); specimen: specimen sheets as images (file), or a contact sheet of worked slides per slide (sheet); search: Theodore's worked slides ranked for each slide described (slides, up to 20 a call); report: a problem or feedback for Theodore (kind, title, details); preference_list, preference_add (text), preference_remove (id): the user's lasting preferences; check: whether Theodore is set up on this computer. manual: the build instructions; run: one Theodore engine command (args, stdin, folder), its output and render images; read, write, edit, list: the deck's files (path); reveal: show a file in Finder or Explorer, only when the user asks."
      },
      "section": {
       "type": "string"
@@ -53,6 +54,83 @@
        "slide"
       ],
       "description": "\"slide\" for an agent given one slide."
+     },
+     "sheet": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "id",
+        "names"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9._-]{1,32}$",
+         "description": "the slide's id in its search"
+        },
+        "names": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         },
+         "minItems": 1,
+         "maxItems": 6,
+         "description": "worked slides' names from the search rows, first on the sheet"
+        }
+       }
+      },
+      "minItems": 1,
+      "maxItems": 10,
+      "description": "specimen: instead of file: a 3 x 3 sheet per slide, its names first, then that slide's best from its latest search"
+     },
+     "slides": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "id",
+        "shape"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9._-]{1,32}$",
+         "description": "unique in the call, e.g. \"s3\""
+        },
+        "claim": {
+         "type": "string",
+         "maxLength": 40
+        },
+        "relation": {
+         "type": "string",
+         "maxLength": 40
+        },
+        "relation2": {
+         "type": "string",
+         "maxLength": 40
+        },
+        "shape": {
+         "type": "string",
+         "description": "one sentence",
+         "maxLength": 1000
+        },
+        "shows": {
+         "type": "string",
+         "maxLength": 600
+        },
+        "alt": {
+         "type": "string",
+         "description": "another shape, one sentence",
+         "maxLength": 1000
+        }
+       }
+      },
+      "minItems": 1,
+      "maxItems": 20,
+      "description": "search: the slides described, each its own id and its shape in one sentence"
      },
      "args": {
       "type": "array",

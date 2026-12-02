@@ -40,6 +40,7 @@ class Texts(unittest.TestCase):
                      'Bash(sh "${CLAUDE_SKILL_DIR}/scripts/theodore" *)', 'Bash("${CLAUDE_SKILL_DIR}/scripts/theodore.cmd" *)',
                      'PowerShell(& "${CLAUDE_SKILL_DIR}/scripts/theodore.cmd" *)',
                      "mcp__plugin_theodore_theodore__guide", "mcp__plugin_theodore_theodore__specimen", "mcp__plugin_theodore_theodore__list",
+                     "mcp__plugin_theodore_theodore__search",
                      "Edit(//**/.theodore/workspaces/**)", "Write(//**/.theodore/workspaces/**)", "Read(//**/.theodore/workspaces/**)",
                      "Read(//**/theodore-specimens-*/**)", "Read(//**/.theodore/work/scratch/sheets/**)",
                      "mcp__plugin_theodore_theodore__pptx", "mcp__plugin_theodore_theodore__theodore"):
@@ -48,6 +49,7 @@ class Texts(unittest.TestCase):
             tool, _, inner = rule.partition("(")
             self.assertIn(tool, ("Bash", "PowerShell", "Edit", "Write", "Read") if inner else
                           ("mcp__plugin_theodore_theodore__guide", "mcp__plugin_theodore_theodore__specimen",
+                           "mcp__plugin_theodore_theodore__search",
                            "mcp__plugin_theodore_theodore__list", "mcp__plugin_theodore_theodore__pptx",
                            "mcp__plugin_theodore_theodore__theodore"), rule)
             if tool in ("Bash", "PowerShell"):

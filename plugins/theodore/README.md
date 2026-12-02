@@ -28,8 +28,8 @@ your session. High effort uses more of your AI plan than the default.
   prints one paragraph saying to load them again. It reads nothing of the conversation and sends nothing about it.
 - **A local tool server** (`.mcp.json` for Claude Code, `mcp.json` for Codex): the launcher's `mcp` command, started
   by the assistant, speaking over standard input and output only. It gives the assistant the same instructions and
-  specimen images as the launcher does, where a tool result is shown whole and a command's output is not. It opens no
-  network port.
+  specimen images as the launcher does, where a tool result is shown whole and a command's output is not, and the
+  search of Theodore's worked slides. It opens no network port.
 - No service and no scheduled task. Two things outlive the command that started them, and each ends by itself:
   downloads started during set-up, and the engine's own helper process, which stays ready for up to 30 idle minutes.
 - On a Mac, and only when your assistant or you ask for it (`pptx doctor --powerpoint`): your own PowerPoint, to open
@@ -53,6 +53,9 @@ Everything goes to `api.theodoreand.ai` over HTTPS, with this installation's cre
 - sign-in (once per computer) and the licence refresh (at most once every 12 hours, when you use Theodore);
 - update checks, and a short "in use" note at most once an hour (the versions and the assistant's name);
 - each request for instructions: the names of the instructions and of the section asked for;
+- each search of Theodore's worked slides: for each slide, the assistant's one-line description of its shape (and, when
+  given, what it shows and one other shape), written without the deck's names, figures or topic, with the slide's
+  claim and relation words; for a contact sheet, the names of the worked slides on it. Nothing of it is kept;
 - usage counts, while they are on for your account: what Theodore did, as counts and names from a fixed list.
   `theodore usage --show` prints the next batch exactly as it would be sent;
 - bug reports: the command, the error code, the versions and the operating system, with a title and a description
@@ -64,7 +67,8 @@ Everything goes to `api.theodoreand.ai` over HTTPS, with this installation's cre
 With each request: the installation id, the computer's name (shown to you in the portal), the operating system and
 processor type, the versions, the update channel and the assistant's name.
 
-Never sent: deck content, slide text, images, file names, folder paths, renders, or anything else from your work.
+Never sent: the deck's text, images, files, file names, folder paths, renders or briefs, or anything else from your
+work beyond the short slide descriptions of a worked-slide search (above).
 
 ## What it changes on your computer
 
