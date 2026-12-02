@@ -28,8 +28,8 @@ your session. High effort uses more of your AI plan than the default.
   prints one paragraph saying to load them again. It reads nothing of the conversation and sends nothing about it.
 - **A local tool server** (`.mcp.json` for Claude Code, `mcp.json` for Codex): the launcher's `mcp` command, started
   by the assistant, speaking over standard input and output only. It gives the assistant the same instructions and
-  specimen images as the launcher does, where a tool result is shown whole and a command's output is not. It opens no
-  network port.
+  specimen images as the launcher does, where a tool result is shown whole and a command's output is not, and the
+  search of Theodore's worked slides. It opens no network port.
 - No service and no scheduled task. Two things outlive the command that started them, and each ends by itself:
   downloads started during set-up, and the engine's own helper process, which stays ready for up to 30 idle minutes.
 - On a Mac, and only when your assistant or you ask for it (`pptx doctor --powerpoint`): your own PowerPoint, to open
@@ -53,6 +53,9 @@ Everything goes to `api.theodoreand.ai` over HTTPS, with this installation's cre
 - sign-in (once per computer) and the licence refresh (at most once every 12 hours, when you use Theodore);
 - update checks, and a short "in use" note at most once an hour (the versions and the assistant's name);
 - each request for instructions: the names of the instructions and of the section asked for;
+- each search of Theodore's worked slides: for each slide, the short description the assistant writes (the slide's
+  claim and relation, its shape in one sentence and, when given, what it shows and another shape); for a contact
+  sheet of worked slides, their names;
 - usage counts, while they are on for your account: what Theodore did, as counts and names from a fixed list.
   `theodore usage --show` prints the next batch exactly as it would be sent;
 - bug reports: the command, the error code, the versions and the operating system, with a title and a description

@@ -84,7 +84,7 @@ Outside that folder:
   which starts `~/.theodore/bin/theodore mcp --for claude-desktop` so the app's chat can read Theodore's design
   guidance through one tool, `theodore` (it loads once the app is quit and opened again). Nothing else in that file changes.
 - **No permission rule in your assistants' settings** (from 0.4.34): in Claude Code, Theodore's two skills carry the
-  permissions their work needs (their `allowed-tools`: Theodore's own commands, the plugin's three tools, a deck's
+  permissions their work needs (their `allowed-tools`: Theodore's own commands, the plugin's tools, a deck's
   working files in the `.theodore/workspaces` folder Theodore's engine makes inside the folders you work in, and reads
   of Theodore's own folders), which Claude Code applies while a Theodore skill is active, for the session and the
   agents it starts; in its default permission mode it asks once to load each skill. Versions 0.4.1 to 0.4.33 wrote
@@ -175,8 +175,9 @@ says so once per release. If an update cannot be fetched or applied, the current
 
 ## What Theodore sends and does not send
 
-See [SECURITY.md](SECURITY.md). In one line: sign-in, licence refresh, update checks, design-guidance fetches
-and the reports and preferences you or your assistant file; never deck content, file names or folder paths.
+See [SECURITY.md](SECURITY.md). In one line: sign-in, licence refresh, update checks, design-guidance fetches,
+worked-slide searches and the reports and preferences you or your assistant file; never deck content, file names or
+folder paths.
 
 ## Remove it
 

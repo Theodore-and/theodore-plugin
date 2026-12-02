@@ -35,6 +35,7 @@ installer's are in `install/`.
 | The engine's manual | A text of the pptx manual read by its name (`theodore guide pptx <name>`, for example the build API): the service is asked for it and serves the ones it holds for your account; a name it does not serve is read from the installed engine's own file, which is also what happens with no connection. Either way it is printed in parts that fit one answer of the assistant, and the client stores nothing of it | each time one is read |
 | Resumed session | When Claude Code resumes a conversation that loaded Theodore's instructions: one request for the signed release manifest, to compare the version the conversation loaded with the current one (nothing about the conversation is sent; two seconds at most) | once per resume of such a conversation |
 | Specimen sheets | A deck-design specimen image the assistant asks to look at: fetched on demand into a private folder in Theodore's own cache (the system's temporary folder only when the assistant works in a folder that contains the cache; never inside the folder the assistant works in, with one exception: an assistant started in your own user folder itself, where a terminal opens, uses Theodore's cache when that folder contains the temporary folder as well, as it does on Windows), removed by the first Theodore command run after it is an hour old (nothing runs in the background) and by the uninstall, never shipped | when asked |
+| Worked-slide search | When the assistant searches Theodore's worked slides through the plugin's `search` tool: for each slide, the short description it writes (an id of its own, the slide's claim and relation, its shape in one sentence and, when given, what it shows and another shape it could take), to rank the worked slides; for a contact sheet of them (the `specimen` tool's `sheet`), the slide ids and the worked slides' names. The client keeps each slide's ranking in its memory for that assistant session only, and writes neither the rankings nor the contact sheets to disk | each search, each contact sheet |
 | Downloads | Runtime, engine and asset packs | when installing or updating |
 | A short "in use" note | Engine, client and plugin versions and the assistant's name | at most once per hour |
 | `theodore report` | A bug report or feedback, see below | when filed |
@@ -74,7 +75,7 @@ wrote, changes nothing else in the file, and the uninstall takes back exactly th
 again only if the installer runs again. On Windows, when it fetched Git Bash for Claude Code (above), it names it in Claude Code's user settings
 (`env.CLAUDE_CODE_GIT_BASH_PATH`; a value you set is never replaced). Setting Theodore up writes no permission rule into an assistant's settings (from 0.4.34): in
 Claude Code, Theodore's two skills carry the permissions their work needs (their `allowed-tools`: Theodore's own
-commands, the plugin's three tools, creating and editing files inside a `.theodore/workspaces` folder, wherever it is,
+commands, the plugin's tools, creating and editing files inside a `.theodore/workspaces` folder, wherever it is,
 which is where Theodore's engine keeps each deck's working files, and reading Theodore's own folders), which Claude
 Code applies only while a Theodore skill is active, after asking once to load it in its default permission mode. That
 deck script is code: Theodore's engine runs it when the assistant applies the deck, as it ran before; the rule takes
@@ -262,7 +263,7 @@ go after the client has exited: a cleanup removes them, retrying for up to two m
 files, and writes its result to a file in the temporary folder that the status names; running the installer with
 `--uninstall` later confirms it, and answers `RETRY` while any of those folders or the render cache remains. It deletes only the subfolders Theodore created. To revoke a computer without access to it, use the
 Settings in the portal (Computers and assistants, Remove). The next command on that computer that reaches the Theodore service, whichever it is (loading
-the instructions, a licence refresh, an update check, a report, automatic or not, a preference, a specimen, the setup
+the instructions, a licence refresh, an update check, a report, automatic or not, a preference, a specimen, a worked-slide search, the setup
 job, the hourly "in use" note), is refused: the client deletes the stored sign-in and the stored licence at once, and
 that command ends with `SIGN_IN_REQUIRED` and the sign-in link, whatever else it did or failed to do afterwards (it
 prints no instructions once it knows; when even a new sign-in cannot be started, it says so and what to run once the

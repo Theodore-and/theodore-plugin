@@ -117,7 +117,7 @@ class Stubs(unittest.TestCase):
         self.assertIn("claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Theodore", deck)
         self.assertIn('call the Theodore `guide` tool with skill "deck-design"', flat(deck))
         allowed = frontmatter(deck)["allowed-tools"]
-        for tool in ("mcp__plugin_theodore_theodore__guide", "mcp__plugin_theodore_theodore__specimen"):
+        for tool in ("mcp__plugin_theodore_theodore__guide", "mcp__plugin_theodore_theodore__specimen", "mcp__plugin_theodore_theodore__search"):
             self.assertIn(tool, allowed, "the names Claude Code gives the plugin's tools")
 
     def test_the_client_compiles_without_a_warning(self):
