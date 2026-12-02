@@ -538,19 +538,20 @@ class Commands(ClientCase):
         self.assertEqual(env["usage_ledger"], str(self.ledger()))
         self.assertEqual(self.api.refreshes, refreshes, "asked once, not at every command")
 
-    def test_a_log_in_answer_that_says_the_switch_needs_no_refresh(self):
-        """P039: a server that says usage_enabled in the log-in answer saves the first command its refresh; against an
-        older server (no field) the first command still asks (the test above)."""
+    def test_after_a_log_in_the_first_command_makes_no_refresh_of_its_own(self):
+        """P039 as of 0.5.10: the log-in makes one licence refresh of its own (the sharing switch comes only with a
+        refresh, never in the log-in answer), so it always knows the usage switch too and the first command asks for
+        nothing. The log-in answer's usage_enabled still sets the switch before that refresh; the refresh says the same."""
         for answer in (True, False):
             with self.subTest(answer=answer):
                 self.api.bundle_usage = answer
-                self.api.usage_enabled = not answer         # a refresh would say the opposite: none must be made
+                self.api.usage_enabled = answer
                 self.ready()
                 refreshes = self.api.refreshes
                 self.assertEqual(self.client("guide", "pptx").returncode, 0)
                 env = json.loads(self.client("pptx", "env").stdout.strip().splitlines()[-1])
                 self.assertEqual(env["usage_ledger"], str(self.ledger()) if answer else None)
-                self.assertEqual(self.api.refreshes, refreshes, "the log-in answer was enough")
+                self.assertEqual(self.api.refreshes, refreshes, "the log-in's own refresh was enough")
                 self.client("logout")
 
     def _refresh(self):

@@ -157,9 +157,10 @@ class Binding(ClientCase):
         for _ in range(2):
             result = self.refresh()
             self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.api.proofs, ["ok", "ok"])
+        # three: the log-in's own refresh (0.5.10: it learns the sharing switch), then the two above
+        self.assertEqual(self.api.proofs, ["ok", "ok", "ok"])
         expected = device.b64u(__import__("hmac").new(("theodore-mid-v1" + stored["installation_id"]).encode(), MACHINE.encode(), hashlib.sha256).digest())
-        self.assertEqual(self.api.mids, [expected, expected])
+        self.assertEqual(self.api.mids, [expected, expected, expected])
         claims = _claims(self.box.home)
         self.assertEqual(claims["mid"], expected)
         self.assertEqual(claims["cnf"], {"jkt": device.thumbprint(device.jwk(device.decode_key(stored["device_key"])))})

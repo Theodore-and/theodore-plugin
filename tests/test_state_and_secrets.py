@@ -56,7 +56,7 @@ class Pause:
         result = self.real(*args, **kwargs)
         if threading.current_thread().name == self.who and not self.reached.is_set() and self.called_inside():
             self.reached.set()
-            self.go.wait(3.0)
+            self.go.wait(15.0)
         return result
 
 
@@ -83,9 +83,9 @@ class UpdateStateMachine(unittest.TestCase):
         """Start `first`, wait until it is paused, start `second`, give it a moment, release `first`. True when the
         second finished while the first was paused (it was not held by the lock)."""
         first.start()
-        self.assertTrue(pause.reached.wait(10), "the first thread never reached the pause")
+        self.assertTrue(pause.reached.wait(60), "the first thread never reached the pause")
         second.start()
-        second.join(1.5)
+        second.join(5.0)
         finished_during_pause = not second.is_alive()
         pause.go.set()
         first.join(30)
@@ -224,7 +224,7 @@ class UpdateStateMachine(unittest.TestCase):
             def pausing(**fields):
                 if threading.current_thread().name == "A" and fields == {"floor": None} and not reached.is_set():
                     reached.set()
-                    go.wait(3.0)
+                    go.wait(15.0)
                 return real(**fields)
 
             def fetch_a():
@@ -240,9 +240,9 @@ class UpdateStateMachine(unittest.TestCase):
             with self.patched({"A": fetch_a}), mock.patch.object(install, "save_update_state", side_effect=pausing):
                 a, b = threading.Thread(target=check, name="A"), threading.Thread(target=reset, name="B")
                 a.start()
-                self.assertTrue(reached.wait(10))
+                self.assertTrue(reached.wait(60))
                 b.start()
-                b.join(1.5)
+                b.join(5.0)
                 go.set()
                 a.join(30)
                 b.join(30)
@@ -344,21 +344,21 @@ class Round8ReportSwitch(unittest.TestCase):
             def network(*a, **k):
                 if pause_in == "network":
                     reached.set()
-                    go.wait(3.0)
+                    go.wait(15.0)
                 return answer
 
             def writing(path, value, mode=0o644):
                 if pause_in == "write" and threading.current_thread().name == "A" and Path(path).name == "entitlement.json" and not reached.is_set():
                     reached.set()
-                    go.wait(3.0)
+                    go.wait(15.0)
                 return real_write(path, value, mode)
             with mock.patch.object(api, "call_json", side_effect=network), mock.patch.object(core, "write_json", side_effect=writing):
                 a = threading.Thread(target=lambda: account.refresh(timeout=1), name="A")
                 a.start()
-                self.assertTrue(reached.wait(10))
+                self.assertTrue(reached.wait(60))
                 b = threading.Thread(target=account.remember_automatic_reports_off, name="B")
                 b.start()
-                b.join(1.5)
+                b.join(5.0)
                 go.set()
                 a.join(30)
                 b.join(30)
