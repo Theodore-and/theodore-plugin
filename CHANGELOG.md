@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.7
+
+- Theodore finds the worked slides that fit a deck. For each slide, the assistant describes the layout it needs in one
+  line; Theodore returns the closest worked slides, then shows the ones the assistant picks on one contact sheet. It
+  works the same in Claude Code, in the Claude app (chats and the Code tab), in Codex and from the command line.
+- A search sends only those one-line layout descriptions, written without the deck's names, figures or subject, and
+  each slide's kind of argument. Nothing of it is kept, and nothing of it is written to disk.
+
 ## 0.5.6
 
 - A command whose output an assistant stops reading part-way (for example `theodore guide pptx | head`) now ends
