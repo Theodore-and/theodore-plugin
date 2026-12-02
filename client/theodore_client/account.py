@@ -177,6 +177,11 @@ def _adopt(bundle: dict) -> None:
         usage.learned_at_sign_in(bundle.get("usage_enabled"))
     except Exception as exc:        # noqa: BLE001  never in the way of the sign-in
         core.log(f"usage: switch at sign-in not recorded ({exc.__class__.__name__})")
+    try:            # shared requests: their switch comes only with a licence refresh, and a new sign-in's token is not
+        # due one for hours: ask once now, so a person who switched sharing on is heard from their first message
+        refresh(timeout=8.0, nudge_updates=False)
+    except Exception as exc:        # noqa: BLE001  never in the way of the sign-in
+        core.log(f"conversations: switch at sign-in not learned ({exc.__class__.__name__})")
 
 
 def register_disk_secrets() -> None:

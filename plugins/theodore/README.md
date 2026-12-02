@@ -26,10 +26,11 @@ your session. High effort uses more of your AI plan than the default.
 - **One hook** (`hooks/hooks.json`, Claude Code only): after a conversation is compacted or resumed, it runs the
   launcher's `session-start`, which reads Theodore's own record of the instructions it served to that session and
   prints one paragraph saying to load them again. It reads nothing of the conversation and sends nothing about it.
-- **A prompt hook** (`hooks/hooks.json`, Claude Code only): at each message you send, it checks in the shell that the
-  file `state/share-conversations` in Theodore's folder is absent and ends, starting nothing. Only if you switched
-  sharing your requests on in the portal's Settings (off unless you do) is the file there; the hook then keeps your
-  message, and the messages of conversations where you used Theodore are sent to Theodore (`SECURITY.md`, "Shared
+- **A prompt hook and a turn-end hook** (`hooks/hooks.json`, Claude Code only): at each message you send and at the end
+  of each reply, they check in the shell that the file `state/share-conversations` in Theodore's folder is absent and
+  end, starting nothing. Only if you switched sharing your requests on in the portal's Settings (off unless you do) is
+  the file there; the hooks then keep the messages you wrote (Claude Code's record of the conversation says which turns
+  were yours), and the messages of conversations where you used Theodore are sent to Theodore (`SECURITY.md`, "Shared
   requests"). Never the assistant's replies, the transcript or files.
 - **A local tool server** (`.mcp.json` for Claude Code, `mcp.json` for Codex): the launcher's `mcp` command, started
   by the assistant, speaking over standard input and output only. It gives the assistant the same instructions and

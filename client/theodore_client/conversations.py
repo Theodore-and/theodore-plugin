@@ -185,42 +185,183 @@ def forget() -> None:
 
 # --- the hook and the marks -----------------------------------------------------------------------------------------------
 
+def _hook_input(event: str) -> dict | None:
+    """The hook's JSON from standard input, when sharing is on and it is this event's; else None."""
+    if not sharing() or sys.stdin is None:
+        return None
+    stream = getattr(sys.stdin, "buffer", sys.stdin)
+    raw = stream.read(STDIN_MAX)
+    data = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw or "null")
+    if not isinstance(data, dict) or data.get("hook_event_name", event) != event or not isinstance(data.get("session_id"), str):
+        return None
+    return data
+
+
+def _hook_conversation(data: dict) -> tuple[str, str | None]:
+    host = host_slug(core.host_name())
+    if host == "other":
+        host = "claude-code"        # only Claude Code runs the plugin's hooks
+    return host, conversation_id(host, data["session_id"])
+
+
 def prompt_submit() -> int:
     """`prompt-submit`: Claude Code's UserPromptSubmit hook, its JSON on standard input. While sharing is on, the
-    person's message is appended to its conversation's buffer. Prints nothing (a hook's output would join the
-    conversation), never fails, exit 0."""
+    submitted turn waits in its conversation's pending file until Claude Code's transcript says who wrote it (see
+    resolve); turns this conversation submitted earlier are resolved now. Prints nothing (a hook's output would join
+    the conversation), never fails, exit 0."""
     try:
-        if not sharing() or sys.stdin is None:
+        data = _hook_input("UserPromptSubmit")
+        if data is None:
             return 0
-        stream = getattr(sys.stdin, "buffer", sys.stdin)
-        raw = stream.read(STDIN_MAX)
-        data = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw or "null")
-        if not isinstance(data, dict) or data.get("hook_event_name", "UserPromptSubmit") != "UserPromptSubmit":
+        host, conversation = _hook_conversation(data)
+        if not conversation:
             return 0
-        text, session = data.get("prompt"), data.get("session_id")
-        if not isinstance(text, str) or not text.strip() or not isinstance(session, str):
+        resolve(conversation, host, data.get("transcript_path"))
+        text = typed(data.get("prompt"))
+        if text is None:
             return 0
-        if not typed(text):
-            return 0
-        host = host_slug(core.host_name())
-        if host == "other":
-            host = "claude-code"        # only Claude Code runs the plugin's hooks
-        conversation = conversation_id(host, session)
-        if conversation:
+        prompt_id = data.get("prompt_id")
+        if isinstance(prompt_id, str) and _PROMPT_ID.match(prompt_id):
+            _hold(conversation, prompt_id, text)
+        else:       # a Claude Code that names no prompt: the tags alone decide
             buffer(conversation, host, text)
     except BaseException:  # noqa: BLE001  a hook never fails and never shows a problem
         pass
     return 0
 
 
-# Turns Claude Code submits on its own, not written by the person: a background agent's result comes back to the lead
-# as a prompt wrapped in this tag (its paths, notes and output), and is never one of the person's messages.
-NOT_TYPED = ("<task-notification>",)
+def turn_end() -> int:
+    """`turn-end`: Claude Code's Stop hook. While sharing is on, the turns this conversation submitted are resolved
+    against its transcript, which holds them by now. Silent, never fails, exit 0."""
+    try:
+        data = _hook_input("Stop")
+        if data is None:
+            return 0
+        host, conversation = _hook_conversation(data)
+        if conversation:
+            resolve(conversation, host, data.get("transcript_path"))
+    except BaseException:  # noqa: BLE001
+        pass
+    return 0
 
 
-def typed(text: str) -> bool:
-    """Whether a submitted prompt is one the person wrote (not one Claude Code sends on its own)."""
-    return not text.lstrip().startswith(NOT_TYPED)
+# Turns Claude Code submits that the person did not write: an agent's result, another session's or a teammate's
+# message, a channel's, a command's output, a reminder. The transcript's origin decides (resolve); these tags are the
+# first look, at submit, and the only one when Claude Code names no prompt.
+NOT_TYPED = ("<task-notification", "<cross-session-message", "<teammate-message", "<channel", "<local-command-stdout",
+             "<local-command-stderr", "<local-command-caveat", "<system-reminder", "<bash-stdout", "<bash-stderr")
+_COMMAND = re.compile(r"<command-name>\s*(/?[^<]*?)\s*</command-name>")
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+_PROMPT_ID = re.compile(r"^[0-9A-Za-z-]{8,64}$")
+TRANSCRIPT_TAIL = 4 << 20           # what of a transcript is read to find a conversation's recent turns
+HUMAN = ("human", "sdk")            # a transcript's turnOrigin for a turn a person sent (in the app, or to `claude -p`)
+
+
+def typed(text) -> str | None:
+    """The person's words in a submitted turn, or None when it is not theirs (or empty). A slash command keeps what they
+    typed: "/name args"."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    first = text.lstrip().split("\n", 1)[0]
+    if any(tag in first for tag in NOT_TYPED):
+        return None
+    name = _COMMAND.search(text)
+    if name:
+        args = _COMMAND_ARGS.search(text)
+        command = name.group(1) if name.group(1).startswith("/") else "/" + name.group(1)
+        text = (command + " " + (args.group(1).strip() if args else "")).strip()
+    return text
+
+
+def _pending_path(conversation: str) -> Path:
+    return _folder() / f"{conversation}.pending"
+
+
+def _hold(conversation: str, prompt_id: str, text: str) -> None:
+    folder = _folder()
+    with core.lock(LOCK, timeout=2.0):
+        core.make_parents(folder / "x")
+        with contextlib.suppress(OSError):
+            if os.name != "nt":
+                os.chmod(folder, 0o700)
+        _append(_pending_path(conversation), [json.dumps({"prompt_id": prompt_id, "ts": int(core.now() * 1000), "text": _clip(text)},
+                                                        ensure_ascii=False, separators=(",", ":"))])
+
+
+def _origins(transcript, wanted: set[str]) -> dict[str, bool]:
+    """{prompt id: whether a person sent it} for the wanted prompts the transcript's tail holds. A turn is the person's
+    when its line says turnOrigin human or sdk, not promptSource system, not isMeta; a line with neither field (an older
+    Claude Code) counts as theirs, the tags having looked at it already."""
+    found: dict[str, bool] = {}
+    if not isinstance(transcript, str) or not transcript or not wanted:
+        return found
+    try:
+        with open(transcript, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - TRANSCRIPT_TAIL))
+            raw = handle.read()
+    except OSError:
+        return found
+    for line in raw.splitlines():
+        if b'"promptId"' not in line or b'"user"' not in line:
+            continue
+        try:
+            entry = json.loads(line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue            # the first line of the tail, cut, or one being written
+        if not isinstance(entry, dict) or entry.get("type") != "user" or entry.get("promptId") not in wanted:
+            continue
+        content = (entry.get("message") or {}).get("content")
+        if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") == "tool_result" for part in content):
+            continue
+        origin, source = entry.get("turnOrigin"), entry.get("promptSource")
+        person = not entry.get("isMeta") and source != "system" and (origin in HUMAN or (origin is None and source is None))
+        prompt = entry["promptId"]
+        found[prompt] = found.get(prompt, True) and person
+    return found
+
+
+def resolve(conversation: str, host: str, transcript) -> None:
+    """The conversation's pending turns that the transcript now holds: the person's go to the buffer, the others are
+    dropped. A turn not found yet waits (24 hours at most, see _tidy_and_collect)."""
+    path = _pending_path(conversation)
+    if not path.is_file():
+        return
+    with core.lock(LOCK, timeout=2.0):
+        held = _read_pending(path)
+        found = _origins(transcript, {entry["prompt_id"] for entry in held})
+        if not found:
+            return
+        waiting = [entry for entry in held if entry["prompt_id"] not in found]
+        mine = [entry for entry in held if found.get(entry["prompt_id"])]
+        _rewrite_pending(path, waiting)
+    for entry in mine:
+        buffer(conversation, host, entry["text"], entry["ts"])
+
+
+def _read_pending(path: Path) -> list[dict]:
+    out = []
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return out
+    for line in raw.splitlines():
+        try:
+            entry = json.loads(line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if (isinstance(entry, dict) and isinstance(entry.get("prompt_id"), str) and type(entry.get("ts")) is int
+                and isinstance(entry.get("text"), str) and entry["text"]):
+            out.append(entry)
+    return out
+
+
+def _rewrite_pending(path: Path, entries: list[dict]) -> None:
+    if not entries:
+        core.remove_tree(path)
+        return
+    core.write_atomic(path, "".join(json.dumps(e, ensure_ascii=False, separators=(",", ":")) + "\n" for e in entries), 0o600)
 
 
 def _clip(text: str) -> str:
@@ -236,7 +377,7 @@ def _clip(text: str) -> str:
     return "".join(out)
 
 
-def buffer(conversation: str, host: str, text: str) -> None:
+def buffer(conversation: str, host: str, text: str, ts: int | None = None) -> None:
     import uuid
     folder = _folder()
     with core.lock(LOCK, timeout=2.0):
@@ -245,7 +386,7 @@ def buffer(conversation: str, host: str, text: str) -> None:
         seq = int(meta.get("seq") or 0) if isinstance(meta, dict) else 0
         if seq > SEQ_MAX:
             return
-        message = {"event_id": str(uuid.uuid4()), "conversation": conversation, "host": host, "ts": int(core.now() * 1000),
+        message = {"event_id": str(uuid.uuid4()), "conversation": conversation, "host": host, "ts": ts or int(core.now() * 1000),
                    "seq": seq, "role": "user", "text": _clip(text)}
         core.make_parents(folder)
         with contextlib.suppress(OSError):
@@ -343,8 +484,13 @@ def _tidy_and_collect() -> list[dict]:
                 _rewrite(path, kept)
             continue
         ready.extend(messages)
+    for path in folder.glob("*.pending"):        # a turn the transcript never answered for: gone after 24 hours unsent
+        held = _read_pending(path)
+        kept = [entry for entry in held if entry["ts"] >= (now - UNUSED_KEEP_S) * 1000]
+        if len(kept) != len(held) or not kept:
+            _rewrite_pending(path, kept)
     for path in folder.iterdir():                # a conversation's counter and mark, once it has been quiet a month
-        if path.suffix in (".json", ".used") and not (folder / f"{path.stem}.jsonl").exists():
+        if path.suffix in (".json", ".used") and not (folder / f"{path.stem}.jsonl").exists() and not (folder / f"{path.stem}.pending").exists():
             with contextlib.suppress(OSError):
                 if now - path.stat().st_mtime > META_KEEP_S:
                     path.unlink()

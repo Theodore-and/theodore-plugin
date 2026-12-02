@@ -2,9 +2,13 @@
 
 ## 0.5.10
 
-- Shared requests keep only the messages you write: when an agent Claude Code started in the background finishes, Claude
-  Code hands its result back to the conversation as a message of its own, and 0.5.9 kept those too. They are no longer
-  kept or sent.
+- Shared requests keep only the messages you write. Claude Code also sends turns of its own into a conversation (an
+  agent's result, a message from another session or a teammate, a scheduled prompt, a command's output), and 0.5.9
+  kept those too. Now each message waits until Claude Code's own record of the conversation says who sent it (a new
+  hook at the end of each reply looks up the waiting messages there, and nothing else), and only yours are kept; a
+  slash command is kept as you typed it.
+- A new sign-in learns at once whether you share your requests (it used to wait for the first licence refresh, hours
+  later).
 
 ## 0.5.9
 

@@ -139,7 +139,7 @@ Nothing is installed system-wide. Nothing runs on its own: a Theodore command yo
 download or an update in the background, which ends when it is done. One helper of the engine outlives the command
 that started it, so that the next command finds it ready, and stops by itself: the engine's own helper process (it
 speeds up `render` and project sync), for up to 30 idle minutes. It also stops when Theodore is uninstalled or its
-cache is cleared. The plugin has two hooks (`hooks/hooks.json`). The first: Claude Code runs it when it compacts a conversation or resumes one, and only then. It runs the launcher's
+cache is cleared. The plugin has three hooks (`hooks/hooks.json`). The first: Claude Code runs it when it compacts a conversation or resumes one, and only then. It runs the launcher's
 `session-start`, which reads Theodore's own small record of the instructions it served to that session
 (`state/sessions.json`: the session id Claude Code gives, the skill, its version and when; never the conversation, which
 Theodore does not open) and prints one paragraph telling the assistant to load Theodore's instructions again: after a
@@ -149,10 +149,11 @@ that loaded the instructions: one request for the current versions (the update c
 two seconds at most, which sends nothing about the conversation. Before Theodore is set up it does nothing at all, and
 it always ends with exit code 0. In a session that loaded the design instructions, `pptx start` and `pptx apply` also
 say once, in one line on standard error, when a newer version of them is current; `pptx start` in a session that did not
-load them says once how to load them. The second runs at each message you send: it checks, in the shell alone, that
-`state/share-conversations` is absent from Theodore's folder and ends, starting nothing. The file is there only while
-you share your requests (off unless you switch it on in the portal's Settings); the hook then keeps the message for
-Theodore (SECURITY.md, "Shared requests").
+load them says once how to load them. The second runs at each message you send, the third at the end of each reply:
+each checks, in the shell alone, that `state/share-conversations` is absent from Theodore's folder and ends, starting
+nothing. The file is there only while you share your requests (off unless you switch it on in the portal's Settings);
+the hooks then keep the messages you wrote for Theodore, asking Claude Code's record of the conversation, for the
+waiting messages only, which turns were yours (SECURITY.md, "Shared requests").
 
 ## After set-up
 

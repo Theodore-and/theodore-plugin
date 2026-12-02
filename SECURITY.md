@@ -7,11 +7,12 @@ installer's are in `install/`.
 
 ## What runs, and when
 
-- Theodore runs only when your assistant (or you) calls the launcher, and in Claude Code through the plugin's two hooks
+- Theodore runs only when your assistant (or you) calls the launcher, and in Claude Code through the plugin's three hooks
   (`hooks/hooks.json`): one runs the launcher's `session-start` when Claude Code compacts or resumes a conversation
-  (see "The session note" below); the other runs at each message you send, and starts the launcher's `prompt-submit`
-  only when you chose to share your requests (see "Shared requests" below). Otherwise it only checks, in the shell,
-  that the file `state/share-conversations` is absent, and ends. There is no background service and no scheduled task. Background downloads started
+  (see "The session note" below); the other two run at each message you send and at the end of each of Claude's
+  replies, and start the launcher's `prompt-submit` and `turn-end` only when you chose to share your requests (see
+  "Shared requests" below). Otherwise they only check, in the shell, that the file `state/share-conversations` is
+  absent, and end. There is no background service and no scheduled task. Background downloads started
   during setup end by themselves. One helper of the engine outlives the command that started it and stops by itself:
   its own helper process (it speeds up `render` and project sync), after up to 30 idle minutes. It also stops when
   Theodore is uninstalled or its cache is cleared. On a Mac,
@@ -167,9 +168,14 @@ of Theodore on this computer (`theodore logout`) and the uninstall also delete i
 
 Off unless you switch it on in the portal's Settings; only you can switch it, and switching it off deletes what was
 shared. The licence refresh tells the client the setting; while it is on, the client keeps the file
-`state/share-conversations`, and the plugin's prompt hook in Claude Code then appends each message you write to
-`state/conversations/<conversation>.jsonl` (readable only by you): the message's text (at most 20,000 characters), when
-you sent it, its place in the conversation, the conversation id above and the assistant's name. When a Theodore command
+`state/share-conversations`, and the plugin's prompt hook in Claude Code then keeps each message sent in the
+conversation in `state/conversations/<conversation>.pending` (readable only by you) with the id Claude Code gives it.
+At the end of Claude's reply (and at your next message) the client looks up those ids, and nothing else, in Claude
+Code's own record of the conversation, to learn whether you wrote each message or Claude Code sent it on its own (an
+agent's result, a message from another session, a scheduled prompt, a command's output); those are deleted, and a
+message the record never shows is deleted unsent after 24 hours. Yours move to `state/conversations/<conversation>.jsonl`:
+the message's text (at most 20,000 characters), when you sent it, its place in the conversation, the conversation id
+above and the assistant's name. When a Theodore command
 or guidance fetch runs in that conversation, the client marks it as one that used Theodore. Theodore's service sends
 the messages of marked conversations to `api.theodoreand.ai/v1/conversations` with the installation credential, at most
 100 messages and 256 KB at a time, with the usage counts' waits after a send that met no answer, and deletes them once
@@ -185,8 +191,9 @@ else from the conversation. The service keeps them 12 months and only owners and
 session: the session id Claude Code puts in the environment of the commands it runs (and gives the hook), the skill
 (`deck-design` or `pptx`), the version served, when, and which one-line reminders were already given. It holds no text
 from the conversation or the work, is readable only by you, keeps at most 200 sessions and nothing older than 30 days,
-and is never sent anywhere. Theodore never opens the conversation or any other file of Claude Code's sessions: the hook
-decides only from this note. Logging out does not delete it; the uninstall does, with the rest of `state/`.
+and is never sent anywhere. The session-start hook never opens the conversation or any other file of Claude Code's
+sessions: it decides only from this note. (Only while you share your requests does the client read Claude Code's record
+of a conversation, and then only the lines of the messages waiting, as "Shared requests" says.) Logging out does not delete it; the uninstall does, with the rest of `state/`.
 
 ## Bug reports (beta)
 

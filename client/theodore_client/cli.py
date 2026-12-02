@@ -343,6 +343,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["prompt-submit"]:   # the plugin's prompt hook, run only while requests are shared: silent, exit 0
         from . import conversations
         return conversations.prompt_submit()
+    if argv[:1] == ["turn-end"]:        # the plugin's Stop hook, run only while requests are shared: silent, exit 0
+        from . import conversations
+        return conversations.turn_end()
     if argv[:1] == ["skill"]:       # injected into a skill by the host: whatever happens, exit 0 with something to act on
         code = _main(argv)
         return 0 if code != 130 else code

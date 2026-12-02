@@ -367,7 +367,7 @@ class HostLimits(unittest.TestCase):
     def test_the_one_hook_runs_session_start_after_a_compaction_or_a_resume_only(self):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json"])
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-        self.assertEqual(sorted(hooks), ["SessionStart", "UserPromptSubmit"])
+        self.assertEqual(sorted(hooks), ["SessionStart", "Stop", "UserPromptSubmit"])
         # The prompt hook (metrics v2, shared requests): every prompt of every session runs it, so off it is the shell's
         # own test of one file and nothing else (tests/test_conversations.py runs it); on, the launcher's prompt-submit,
         # whose output never reaches the conversation. PowerShell (no Git Bash) fails `sh` and still ends with exit 0.
@@ -379,6 +379,12 @@ class HostLimits(unittest.TestCase):
         self.assertIn("state/share-conversations", line)
         self.assertIn('exec sh "$0" prompt-submit >/dev/null 2>&1', line)
         self.assertNotIn("python", line.lower())
+        # The turn-end hook (0.5.10): the same shell test, then the launcher's turn-end, which looks up in Claude Code's
+        # transcript who sent the turns waiting.
+        stop = hooks["Stop"]
+        self.assertEqual(len(stop), 1)
+        self.assertNotIn("matcher", stop[0])
+        self.assertEqual(stop[0]["hooks"][0]["command"], line.replace("prompt-submit", "turn-end"))
         self.assertEqual(len(hooks["SessionStart"]), 1)
         entry = hooks["SessionStart"][0]
         self.assertEqual(sorted(entry["matcher"].split("|")), ["compact", "resume"])
