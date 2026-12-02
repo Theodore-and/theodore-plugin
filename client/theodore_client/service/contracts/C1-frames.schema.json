@@ -175,6 +175,7 @@
             "guide",
             "specimen",
             "list",
+            "search",
             "chat"
           ]
         },
@@ -256,6 +257,7 @@
                   "guide",
                   "specimen",
                   "list",
+                  "search",
                   "chat"
                 ]
               }

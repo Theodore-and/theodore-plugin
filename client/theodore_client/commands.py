@@ -1991,7 +1991,7 @@ def _claude_settings_path() -> Path:
     return (Path(base) if base else Path.home() / ".claude") / "settings.json"
 
 
-CLAUDE_MCP_RULE = "mcp__plugin_theodore_theodore"      # every tool of the plugin's own server (guide, specimen, list)
+CLAUDE_MCP_RULE = "mcp__plugin_theodore_theodore"      # every tool of the plugin's own server (guide, specimen, search, list, ...)
 # Edit rules also cover Write (permissions docs). Anchored at the filesystem root (`//**`), not relative: a relative
 # pattern is read against Claude Code's current folder, which moves when the assistant `cd`s into the workspace, and the
 # rule then stopped matching (lane PROMPTS, measured).
