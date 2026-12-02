@@ -44,8 +44,10 @@
     "not_found": 404,
     "payload_too_large": 413,
     "rate_limited": 429,
+    "search_unavailable": 503,
     "service_disabled": 503,
     "session_not_fresh": 403,
+    "sharing_off": 403,
     "unauthenticated": 401,
     "update_required": 426,
     "usage_off": 403,
@@ -137,7 +139,7 @@
     "channel": "theodore-channel-manifest@1",
     "runtime": "theodore-runtime-manifest@1"
   },
-  "openapi_sha256": "3b6a368ef8056a0dd951f3f07d2bf5714ada0c36c68ca584b525f82bac89a5c0",
+  "openapi_sha256": "d989cd224b8cfbb56ceaa379d2de005d57b96570e802e8550d7b8cbef3ebe169",
   "origins": {
     "production": {
       "api": "https://api.theodoreand.ai",
@@ -153,6 +155,21 @@
     }
   },
   "routes": {
+    "v1.conversations.create": {
+      "auth": "installation",
+      "method": "POST",
+      "path": "/v1/conversations",
+      "responses": [
+        "200",
+        "401",
+        "403",
+        "413",
+        "422",
+        "429",
+        "500",
+        "503"
+      ]
+    },
     "v1.device.activate": {
       "auth": "public",
       "method": "POST",
@@ -187,6 +204,22 @@
         "200",
         "400",
         "409",
+        "429",
+        "500",
+        "503"
+      ]
+    },
+    "v1.guide.batch": {
+      "auth": "installation",
+      "method": "POST",
+      "path": "/v1/guide/batch",
+      "responses": [
+        "200",
+        "401",
+        "403",
+        "413",
+        "422",
+        "426",
         "429",
         "500",
         "503"
@@ -487,6 +520,40 @@
         "200",
         "404",
         "422",
+        "429",
+        "500",
+        "503"
+      ]
+    },
+    "v1.search.sheet": {
+      "auth": "installation",
+      "method": "POST",
+      "path": "/v1/search/sheet",
+      "responses": [
+        "200",
+        "401",
+        "403",
+        "404",
+        "413",
+        "422",
+        "426",
+        "429",
+        "500",
+        "503"
+      ]
+    },
+    "v1.search.worked": {
+      "auth": "installation",
+      "method": "POST",
+      "path": "/v1/search/worked",
+      "responses": [
+        "200",
+        "401",
+        "403",
+        "404",
+        "413",
+        "422",
+        "426",
         "429",
         "500",
         "503"

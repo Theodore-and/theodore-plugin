@@ -68,9 +68,7 @@ ROUTES = {
 
 # Routes the backend is adding and its published contract (openapi.json, snapshotted in tests/fixtures) does not list
 # yet. The contract test lets these through, and fails as soon as the snapshot has one of them: then remove it here.
-PENDING_ROUTES: tuple[str, ...] = ("guide_batch",       # lane D, backend lane/guide-bundle
-                                   "search_worked", "search_sheet",   # worked-slide search, backend feat/worked-search
-                                   "conversations")                   # metrics v2, backend lane/metrics-backend
+PENDING_ROUTES: tuple[str, ...] = ()       # every route the client calls is in the published contract (c6296bf2)
 
 # --- API error codes (backend design section 5) and the status each becomes -----------------------------------------
 # code: (HTTP status, launcher status name)
