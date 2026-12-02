@@ -287,6 +287,14 @@ class SharingOn(Home):
             self.assertEqual(stat.S_IMODE(self.folder().stat().st_mode), 0o700)
         self.assertNotIn(SESSION.encode(), self.disk())
 
+    def test_an_agents_result_handed_back_by_claude_code_is_not_the_persons_message(self):
+        self.say("Make the board deck for Acme")
+        self.say("<task-notification>\n<task-id>a1</task-id>\n<result>slide 2 built: C:\\deck\\parts\\s02</result>\n</task-notification>")
+        self.say("  <task-notification><status>completed</status></task-notification>")
+        self.say("Shorter titles please")
+        self.assertEqual([(m["seq"], m["text"]) for m in self.buffered(self.expected())],
+                         [(0, "Make the board deck for Acme"), (1, "Shorter titles please")])
+
     def test_a_long_message_is_cut_to_the_contracts_limit_in_utf16_units(self):
         self.say("\U0001F600" * 15_000)          # 30,000 UTF-16 units
         text = self.buffered(self.expected())[0]["text"]

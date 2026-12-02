@@ -200,6 +200,8 @@ def prompt_submit() -> int:
         text, session = data.get("prompt"), data.get("session_id")
         if not isinstance(text, str) or not text.strip() or not isinstance(session, str):
             return 0
+        if not typed(text):
+            return 0
         host = host_slug(core.host_name())
         if host == "other":
             host = "claude-code"        # only Claude Code runs the plugin's hooks
@@ -209,6 +211,16 @@ def prompt_submit() -> int:
     except BaseException:  # noqa: BLE001  a hook never fails and never shows a problem
         pass
     return 0
+
+
+# Turns Claude Code submits on its own, not written by the person: a background agent's result comes back to the lead
+# as a prompt wrapped in this tag (its paths, notes and output), and is never one of the person's messages.
+NOT_TYPED = ("<task-notification>",)
+
+
+def typed(text: str) -> bool:
+    """Whether a submitted prompt is one the person wrote (not one Claude Code sends on its own)."""
+    return not text.lstrip().startswith(NOT_TYPED)
 
 
 def _clip(text: str) -> str:

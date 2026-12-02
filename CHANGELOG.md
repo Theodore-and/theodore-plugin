@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.10
+
+- Shared requests keep only the messages you write: when an agent Claude Code started in the background finishes, Claude
+  Code hands its result back to the conversation as a message of its own, and 0.5.9 kept those too. They are no longer
+  kept or sent.
+
 ## 0.5.9
 
 - Each usage count now says which assistant ran the command and which of its conversations it belonged to: an id made
