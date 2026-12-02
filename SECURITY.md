@@ -35,7 +35,7 @@ installer's are in `install/`.
 | The engine's manual | A text of the pptx manual read by its name (`theodore guide pptx <name>`, for example the build API): the service is asked for it and serves the ones it holds for your account; a name it does not serve is read from the installed engine's own file, which is also what happens with no connection. Either way it is printed in parts that fit one answer of the assistant, and the client stores nothing of it | each time one is read |
 | Resumed session | When Claude Code resumes a conversation that loaded Theodore's instructions: one request for the signed release manifest, to compare the version the conversation loaded with the current one (nothing about the conversation is sent; two seconds at most) | once per resume of such a conversation |
 | Specimen sheets | A deck-design specimen image the assistant asks to look at: fetched on demand into a private folder in Theodore's own cache (the system's temporary folder only when the assistant works in a folder that contains the cache; never inside the folder the assistant works in, with one exception: an assistant started in your own user folder itself, where a terminal opens, uses Theodore's cache when that folder contains the temporary folder as well, as it does on Windows), removed by the first Theodore command run after it is an hour old (nothing runs in the background) and by the uninstall, never shipped | when asked |
-| Worked-slide search | When the assistant searches Theodore's worked slides through the plugin's `search` tool: for each slide, the short description it writes (an id of its own, the slide's shape in one sentence and, when given, its claim and relation, what it shows and another shape it could take), to rank the worked slides; for a contact sheet of them (the `specimen` tool's `sheet`), the slide ids and the worked slides' names. The client keeps each slide's ranking in its memory for that assistant session only, and writes neither the rankings nor the contact sheets to disk | each search, each contact sheet |
+| Worked-slide search | When the assistant searches Theodore's worked slides (the plugin's `search` tool, the chat tool's action "search", or `theodore search`): for each slide, an id of its own and the assistant's one-line description of the slide's shape (and, when given, what it shows and one other shape), written without the deck's names, figures or topic, with the slide's claim and relation words; for a contact sheet of worked slides, the slide ids and the worked slides' names. Never the deck's text, files or briefs, and the service keeps none of it; it counts a search as one guidance fetch per slide and each cell of a contact sheet as one sheet delivered. The client keeps each slide's ranking in memory for that assistant session only; a contact sheet comes as an image in the answer, and on the command line (`theodore specimen --sheet`) as a file private to you that goes after 15 minutes or with the session | each search, each contact sheet |
 | Downloads | Runtime, engine and asset packs | when installing or updating |
 | A short "in use" note | Engine, client and plugin versions and the assistant's name | at most once per hour |
 | `theodore report` | A bug report or feedback, see below | when filed |
@@ -107,7 +107,9 @@ part of your environment is sent.
 
 ## What is never sent
 
-Deck content, slide text, images, file names, folder paths, renders, or anything else from your workspaces.
+The deck's text, images, files, file names, folder paths, renders and briefs, or anything else from your workspaces. A
+worked-slide search sends only what the table above says: the assistant's one-line description of each slide's shape,
+written without the deck's names, figures or topic, and the slide's claim and relation words; nothing of it is kept.
 
 ## Usage counts
 

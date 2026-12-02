@@ -176,8 +176,8 @@ says so once per release. If an update cannot be fetched or applied, the current
 ## What Theodore sends and does not send
 
 See [SECURITY.md](SECURITY.md). In one line: sign-in, licence refresh, update checks, design-guidance fetches,
-worked-slide searches and the reports and preferences you or your assistant file; never deck content, file names or
-folder paths.
+worked-slide searches (a one-line description of each slide's shape, without the deck's names, figures or topic) and
+the reports and preferences you or your assistant file; never the deck's text, files, file names, folder paths or briefs.
 
 ## Remove it
 
