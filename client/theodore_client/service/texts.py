@@ -56,6 +56,8 @@ SHEET_FILES_KEEP_S = specimens.SHEET_FILES_KEEP_S   # the shell route's transien
 WARM_IDLE_S = 60.0                  # keep_warm(): a connection idle this long gets one cheap request
 REQUEST_SECONDS = 20.0              # one request's time; a call answers OFFLINE past it (no second attempt; only a 5xx batch is sent twice)
 MANUAL_SECTION = "manual"           # the pptx manual, served for engines from rc.29
+SEARCH_SECONDS = 60.0               # a worked-slide search or contact sheet: one request's time (the sheets are drawn on the service)
+SEARCH_ANSWER_MAX = 48 << 20        # 10 contact sheets in base64 with their names, or 40 slides' rows
 
 
 def _default_credential() -> str:
@@ -109,14 +111,14 @@ def _etag_of(hex_: str) -> str:
     return f'"b1-{hex_}"' if len(hex_) == 32 else f'"{hex_}"'
 
 
-def _timeout() -> float:
-    """One request's time: REQUEST_SECONDS (raised behind a proxy by api._timeout). Test seam:
+def _timeout(seconds: float = REQUEST_SECONDS) -> float:
+    """One request's time: REQUEST_SECONDS, or what the route needs (raised behind a proxy by api._timeout). Test seam:
     THEODORE_TEST_TEXTS_TIMEOUT, honoured only when the API base is loopback."""
     raw = os.environ.get("THEODORE_TEST_TEXTS_TIMEOUT")
     if raw and core.is_loopback_api():
         with contextlib.suppress(ValueError):
             return float(raw)
-    return REQUEST_SECONDS
+    return seconds
 
 
 class Item:
@@ -234,7 +236,8 @@ class Texts:
         return api.status_from(error, what)
 
     def _send(self, method: str, url: str, what: str, *, body=None, headers: dict | None = None, limit: int | None = None,
-              passing: tuple[str, ...] = (), statuses: tuple[int, ...] = (), again: bool | None = None, redirects: bool = True):
+              passing: tuple[str, ...] = (), statuses: tuple[int, ...] = (), again: bool | None = None, redirects: bool = True,
+              seconds: float = REQUEST_SECONDS):
         """One authenticated request on the pool. A network failure is today's OFFLINE status; a refusal its status
         (after which nothing held is served); an error whose code is in `passing`, or whose HTTP status is in
         `statuses`, is raised as ApiError for the caller."""
@@ -242,7 +245,7 @@ class Texts:
         self._last_request = time.monotonic()
         try:
             return self.pool.request(method, url, bearer=self._credential(), body=body, headers=headers, limit=limit,
-                                     again=again, redirects=redirects, timeout=_timeout())
+                                     again=again, redirects=redirects, timeout=_timeout(seconds))
         except api.NetworkError as error:
             raise api.offline(error, what) from None
         except api.ApiError as error:
@@ -641,6 +644,41 @@ class Texts:
             listed = (index or {}).get("specimens") or None
         return [(name, got[name].body if got[name].status == 200 else None,
                  None if got[name].status == 200 else specimens.missing_note(name, listed)) for name in names]
+
+    # --- worked-slide search ----------------------------------------------------------------------------------------------
+
+    def search(self, route: str, slides: list[dict], what: str) -> dict:
+        """POST /v1/search/worked or /v1/search/sheet (`route`: search_worked, search_sheet) for deck-design: one
+        authorised request, sent once more after a 5xx blip as the batch is (it only reads); its JSON answer. Neither the
+        request nor the answer is kept here or written anywhere."""
+        self._require("deck-design")
+        body = {"skill": "deck-design", "slides": slides}
+        for attempt in (1, 2):
+            try:
+                _status, _headers, raw = self._send("POST", api.url_for(route), what, body=body, limit=SEARCH_ANSWER_MAX,
+                                                    headers={"Accept": "application/json"}, seconds=SEARCH_SECONDS,
+                                                    statuses=(404, 405) + (SERVER_BLIPS if attempt == 1 else ()), again=True)
+                break
+            except api.TooLarge as exc:
+                raise core.internal(f"{what}: the answer was longer than {exc.limit} bytes; it was refused.") from None
+            except api.ApiError as error:
+                if error.http_status in (404, 405):         # a service without the route
+                    raise Status("USAGE", f"{what}: the Theodore service does not offer the worked-slide search yet.",
+                                 "continue without it; the worked notes the deck-design text links are read as before.",
+                                 None) from None
+                if attempt == 2 or error.http_status not in SERVER_BLIPS:
+                    raise
+                core.log(f"texts: {route} answered {error.http_status}; once more in {BLIP_PAUSE_SECONDS:g} s")
+                time.sleep(BLIP_PAUSE_SECONDS)
+        try:
+            answer = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            answer = None
+        if not isinstance(answer, dict) or not isinstance(answer.get("slides"), list):
+            raise Status("RETRY", f"{what}: the Theodore service's answer did not arrive whole; nothing of it was used.",
+                         "call the same tool again once. If it fails again, continue without it.",
+                         "Theodore's service sent an answer that did not arrive whole. I am trying once more.")
+        return answer
 
     # --- the shell route's sheet files ------------------------------------------------------------------------------------
 
