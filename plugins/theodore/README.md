@@ -5,7 +5,7 @@ method: `theodore:pptx` for PowerPoint files and `theodore:deck-design` for deck
 needs a Theodore account: https://theodoreand.ai
 
 This plugin is a loader. It holds no engine and no design method: two small loaders (`skills/`), a launcher beside
-each (`scripts/theodore`, and `theodore.cmd` for Windows), one agent definition (`agents/studio.md`), one hook and
+each (`scripts/theodore`, and `theodore.cmd` for Windows), one agent definition (`agents/studio.md`), two hooks and
 the definition of a local tool server. This page lists everything it runs, fetches, sends and changes. The same, in
 full and meant to be checked against the code, is in `SECURITY.md` and `README.md` of the plugin's repository.
 
@@ -26,6 +26,11 @@ your session. High effort uses more of your AI plan than the default.
 - **One hook** (`hooks/hooks.json`, Claude Code only): after a conversation is compacted or resumed, it runs the
   launcher's `session-start`, which reads Theodore's own record of the instructions it served to that session and
   prints one paragraph saying to load them again. It reads nothing of the conversation and sends nothing about it.
+- **A prompt hook** (`hooks/hooks.json`, Claude Code only): at each message you send, it checks in the shell that the
+  file `state/share-conversations` in Theodore's folder is absent and ends, starting nothing. Only if you switched
+  sharing your requests on in the portal's Settings (off unless you do) is the file there; the hook then keeps your
+  message, and the messages of conversations where you used Theodore are sent to Theodore (`SECURITY.md`, "Shared
+  requests"). Never the assistant's replies, the transcript or files.
 - **A local tool server** (`.mcp.json` for Claude Code, `mcp.json` for Codex): the launcher's `mcp` command, started
   by the assistant, speaking over standard input and output only. It gives the assistant the same instructions and
   specimen images as the launcher does, where a tool result is shown whole and a command's output is not, and the
@@ -68,7 +73,8 @@ With each request: the installation id, the computer's name (shown to you in the
 processor type, the versions, the update channel and the assistant's name.
 
 Never sent: the deck's text, images, files, file names, folder paths, renders or briefs, or anything else from your
-work beyond the short slide descriptions of a worked-slide search (above).
+work beyond the short slide descriptions of a worked-slide search (above); your own messages to the assistant only if
+you switched sharing them on (above).
 
 ## What it changes on your computer
 

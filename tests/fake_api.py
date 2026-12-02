@@ -237,6 +237,10 @@ class FakeApi:
         self.usage_delay = 0.0            # seconds each usage answer waits
         self.usage_bodies: list[bytes] = []   # every POST /v1/usage body exactly as it arrived
         self.usage_events: dict[str, dict] = {}   # event_id -> event, as the server keeps one per id
+        self.share_conversations = None   # what the licence refresh answers as share_conversations; None: absent
+        self.conversations_answer = None  # (HTTP status, error code) for POST /v1/conversations; None: 200
+        self.conversations_bodies: list[bytes] = []   # every POST /v1/conversations body exactly as it arrived
+        self.shared_messages: dict[str, dict] = {}    # event_id -> message, one per id
         self.activations: list[dict] = []             # /v1/device/activate bodies, without the code
         self.activation_rate_limited: int | None = None   # seconds: /v1/device/activate answers 429 rate_limited (W-16)
         # W-17: the account's computer limit. /v1/device/activate (a right code) and an approved /v1/device/token answer
@@ -476,6 +480,8 @@ class FakeApi:
             self.requests.append({"method": method, "path": path, "auth": bool(h.headers.get("Authorization")), "query": query})
             if path == "/v1/usage":
                 self.usage_bodies.append(raw)
+            if path == "/v1/conversations":
+                self.conversations_bodies.append(raw)
         if self.down or path in self.drop_paths:
             h.close_connection = True
             try:
@@ -799,6 +805,8 @@ class FakeApi:
             extra = {"auto_report_enabled": self.auto_reports} if self.refresh_carries_report_switch else {}
             if self.usage_enabled is not None:
                 extra["usage_enabled"] = self.usage_enabled
+            if self.share_conversations is not None:
+                extra["share_conversations"] = self.share_conversations
             return self._send(h, 200, {**extra, "entitlement_token": self.mint_entitlement(installation_id, **claims), "server_time": iso(self.now()),
                                        "release": {"channel": self.channel_name, "latest_version": latest, "min_version": self.min_version,
                                                    "update_required": withdrawn, "kill": self.kill, "kill_message": self.kill_message or None}})
@@ -978,6 +986,18 @@ class FakeApi:
             for event in events:
                 self.usage_events.setdefault(event.get("event_id"), event)
             return self._send(h, 200, {"accepted": len(events) - duplicates, "duplicates": duplicates})
+        if route == ["conversations"] and method == "POST":
+            if self.conversations_answer:
+                return self._error(h, self.conversations_answer[0], self.conversations_answer[1])
+            messages = body.get("messages") if isinstance(body, dict) else None
+            keys = {"event_id", "conversation", "host", "ts", "seq", "role", "text"}
+            if set(body) != {"batch_id", "messages"} or not isinstance(messages, list) or not 1 <= len(messages) <= 100 \
+                    or len(self.conversations_bodies[-1]) > 256 * 1024 or any(not isinstance(m, dict) or set(m) != keys or m.get("role") != "user" for m in messages):
+                return self._error(h, 422, "validation_failed", "batch")
+            duplicates = sum(1 for m in messages if m.get("event_id") in self.shared_messages)
+            for message in messages:
+                self.shared_messages.setdefault(message.get("event_id"), message)
+            return self._send(h, 200, {"accepted": len(messages) - duplicates, "duplicates": duplicates})
         if route == ["heartbeat"] and method == "POST":
             problem = _check(body, {"engine_version": _semver, "plugin_version": _semver, "client_version": _semver, "host": _slug})
             if problem:

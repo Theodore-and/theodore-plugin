@@ -205,6 +205,26 @@ class Pool(ServiceCase):
         self.assertEqual(done["exit"], 0)
         self.assertTrue(any(f["t"] == "progress" for f in got.frames["long"]), "a call over 1 s sends progress")
 
+    def test_a_worker_call_carries_the_host_and_conversation_of_the_calling_session(self):
+        """Metrics v2: the engine reads THEODORE_HOST and THEODORE_CONVERSATION per call (its resident workers drop
+        both from their start environment). One warm worker, three sessions: each call carries its own; a call that names
+        no session carries none (unset for the call), and the session id itself is only what the host gave."""
+        import hashlib
+        self.service()
+        client, got = self.connect()
+        calls = [("c1", {"CLAUDE_CODE_SESSION_ID": "sess-a", "THEODORE_HOST": "claude-code"}),
+                 ("c2", {"CODEX_THREAD_ID": "thread-b", "THEODORE_HOST": "codex"}),
+                 ("c3", {"THEODORE_HOST": "claude-code"})]
+        seen = [json.loads(Collector.stdout(self.call(client, got, cid, ["echo", cid], env=env))) for cid, env in calls]
+        self.assertEqual(len({answer["pid"] for answer in seen}), 1, "the same warm worker")
+        salt = (self.box.home / "state" / "install-salt").read_bytes()
+
+        def expected(host, session):
+            return hashlib.sha256(salt + f":{host}:{session}".encode()).hexdigest()[:32]
+        self.assertEqual([(a["env"].get("THEODORE_HOST"), a["env"].get("THEODORE_CONVERSATION")) for a in seen],
+                         [("claude-code", expected("claude-code", "sess-a")), ("codex", expected("codex", "thread-b")),
+                          ("claude-code", None)])
+
     def test_short_calls_answered_while_a_long_call_runs_and_fifteen_at_once(self):
         self.service()
         client, got = self.connect()

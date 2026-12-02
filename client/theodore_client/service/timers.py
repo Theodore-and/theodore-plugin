@@ -1,6 +1,7 @@
 """The service's clock: everything today's commands did on their way that no command needs to wait for (DESIGN §3.1).
 
 - the usage counts (usage.flush, which sends only what is due) and the reports kept for later (outbox.flush);
+- the shared requests of conversations that used Theodore, only while the person shares them (conversations.flush);
 - the update check when it is due by the clock on disk (install.update_due: six hours since the last check by any
   process, a moved channel, a downloaded engine to apply), looked at every minute from the service's start and woken
   by every call (install.check_updates_when_due), run when no call is in flight; and the hourly heartbeat;
@@ -19,6 +20,7 @@ import time
 from .. import core
 
 USAGE_EVERY_S = 300.0
+CONVERSATIONS_EVERY_S = 300.0      # shared requests (opt-in): one batch at most per tick, under the server's 30 an hour
 OUTBOX_EVERY_S = 300.0
 WITHDRAW_EVERY_S = 60.0
 SWEEP_EVERY_S = 3600.0
@@ -44,6 +46,7 @@ class Timers:
             [WITHDRAW_EVERY_S, self._withdraw, now + 5.0],
             [USAGE_EVERY_S, self._usage, now + 30.0],
             [OUTBOX_EVERY_S, self._outbox, now + 60.0],
+            [CONVERSATIONS_EVERY_S, self._conversations, now + 45.0],
             [HEARTBEAT_EVERY_S, self._heartbeat, now + 120.0],
             [UPDATE_EVERY_S, self._updates_when_due, now + 15.0],
             [NUDGE_EVERY_S, self._nudged, now + NUDGE_EVERY_S],
@@ -113,6 +116,10 @@ class Timers:
     def _usage(self) -> None:
         from .. import usage
         usage.flush()
+
+    def _conversations(self) -> None:
+        from .. import conversations
+        conversations.flush()
 
     def _outbox(self) -> None:
         from .. import outbox

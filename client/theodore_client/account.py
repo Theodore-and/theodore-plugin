@@ -241,6 +241,11 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True) -> dict:
         usage.remember(answer.get("usage_enabled"), asked_at)
     except Exception as exc:        # noqa: BLE001  never in the way of the licence
         core.log(f"usage: switch not recorded ({exc.__class__.__name__})")
+    try:            # shared requests: on only when this answer says share_conversations: true; off deletes the buffer
+        from . import conversations
+        conversations.remember(answer.get("share_conversations"))
+    except Exception as exc:        # noqa: BLE001  never in the way of the licence
+        core.log(f"conversations: switch not recorded ({exc.__class__.__name__})")
     if nudge_updates and (release.get("update_required") or release.get("kill") or (release.get("latest_version") and release["latest_version"] != engine)):
         # the channel moved: let the next guide check the manifest now instead of waiting out the six hours
         from . import install          # imported here: install imports this module
@@ -706,6 +711,9 @@ def logout() -> Status:
     from . import usage
     with contextlib.suppress(Exception):
         usage.forget()          # a later sign-in may be another account: nothing recorded for this one stays
+    from . import conversations
+    with contextlib.suppress(Exception):
+        conversations.forget()  # shared requests waiting belong to this account: they are not sent for the next one
     from . import outbox
     with contextlib.suppress(Exception):
         outbox.forget()         # reports kept for later belong to this account: they are not sent for the next one

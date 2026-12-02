@@ -566,6 +566,8 @@ def engine_env(directory: Path) -> dict:
     # page, the engine's lines then differ in encoding from the client's around them, and a letter outside it fails.
     env["PYTHONIOENCODING"] = "utf-8"
     usage.engine_env(env)       # the usage ledger's path, only while the last licence refresh said usage_enabled: true
+    from . import conversations
+    conversations.engine_env(env)   # THEODORE_HOST and THEODORE_CONVERSATION: this command's, never inherited ones
     return env
 
 

@@ -1173,6 +1173,39 @@ class SessionStartHook(LauncherCase):
         self.assertEqual(done.returncode, 0)
         self.assertIn("guide pptx` and read what it names", done.stdout)
 
+    def test_the_prompt_hook_through_the_launcher_and_the_client(self):
+        """Metrics v2: the prompt hook's line, Theodore set up. Off: nothing in Theodore's folder changes. On (the flag a
+        licence refresh with share_conversations: true leaves): the client keeps the message, prints nothing, and the
+        host's session id is written nowhere."""
+        import shutil
+        import subprocess
+        shell = shutil.which("bash") if IS_WINDOWS else "/bin/sh"
+        if not shell:
+            self.skipTest("no Git Bash")
+        self.assertEqual(self.run_launcher("version").returncode, 0)
+        self.box.wait_jobs(600)
+        hook = json.loads((self.box.plugin / "hooks" / "hooks.json").read_text())["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        hook = hook.replace("${CLAUDE_PLUGIN_ROOT}", str(self.box.plugin).replace("\\", "/"))
+        sid = "9a7d3c1e-0000-4000-8000-hook-session"
+        payload = {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "Build the Q3 deck"}
+        env = {**self.box.env, "CLAUDECODE": "1"}
+
+        def run():
+            return subprocess.run([shell, "-c", hook], input=json.dumps(payload), env=env, capture_output=True, text=True,
+                                  timeout=120, cwd=str(self.box.tmp))
+        state = self.box.home / "state"
+        done = run()
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertFalse((state / "conversations").exists())
+        (state / "share-conversations").write_text("")
+        done = run()
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        kept = list((state / "conversations").glob("*.jsonl"))
+        self.assertEqual(len(kept), 1)
+        message = json.loads(kept[0].read_text(encoding="utf-8"))
+        self.assertEqual((message["text"], message["host"], message["seq"]), ("Build the Q3 deck", "claude-code", 0))
+        self.assertNotIn(sid.encode(), b"".join(p.read_bytes() for p in state.rglob("*") if p.is_file()))
+
     @unittest.skipUnless(IS_WINDOWS, "Windows shells")
     def test_the_hook_line_in_git_bash_and_powershell(self):
         import shutil

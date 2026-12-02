@@ -7,9 +7,11 @@ installer's are in `install/`.
 
 ## What runs, and when
 
-- Theodore runs only when your assistant (or you) calls the launcher, and in Claude Code through the plugin's one hook
-  (`hooks/hooks.json`), which runs the launcher's `session-start` when Claude Code compacts or resumes a conversation
-  (see "The session note" below). There is no background service and no scheduled task. Background downloads started
+- Theodore runs only when your assistant (or you) calls the launcher, and in Claude Code through the plugin's two hooks
+  (`hooks/hooks.json`): one runs the launcher's `session-start` when Claude Code compacts or resumes a conversation
+  (see "The session note" below); the other runs at each message you send, and starts the launcher's `prompt-submit`
+  only when you chose to share your requests (see "Shared requests" below). Otherwise it only checks, in the shell,
+  that the file `state/share-conversations` is absent, and ends. There is no background service and no scheduled task. Background downloads started
   during setup end by themselves. One helper of the engine outlives the command that started it and stops by itself:
   its own helper process (it speeds up `render` and project sync), after up to 30 idle minutes. It also stops when
   Theodore is uninstalled or its cache is cleared. On a Mac,
@@ -40,6 +42,7 @@ installer's are in `install/`.
 | A short "in use" note | Engine, client and plugin versions and the assistant's name | at most once per hour |
 | `theodore report` | A bug report or feedback, see below | when filed |
 | Usage counts | What Theodore did, as counts and names from a fixed list, see below; only while your account's usage counts are on | at the end of a deck (`pptx finish`), otherwise at most when the oldest waiting count is 15 minutes old and you use Theodore |
+| Shared requests | Only if you switched sharing on in Settings (it is off unless you do): the messages you write to Claude Code in conversations where you used Theodore, see "Shared requests" below | every few minutes while Theodore's service runs and such messages wait |
 | `theodore prefs` | Saving, listing or removing a preference you asked to keep | when used |
 | Leaving the account | `theodore logout` and `theodore uninstall` tell the service that this computer is leaving your account (one request with the computer's own sign-in, nothing else in it), so it stops counting as one of the account's computers; without a connection the computer stays listed until you remove it in Settings | at logout and at uninstall |
 | Studio | Reads your account's Studio setting at the end of set-up (to ask about it once), and `theodore studio on` or `off` changes it, as the portal's Settings switch does | at set-up, and when used |
@@ -123,13 +126,23 @@ Next to it, `state/usage.json` holds whether the counts are on, how many lines w
 
 A line holds only these fields, each a name from a fixed list, a number, a yes or no, a short code or a random id:
 
-- an engine command: `type` ("command"), `event_id` (random), `ts` (when it ended), `verb` (start, apply, finish, ...),
+- an engine command: `type` ("command"), `event_id` (random), `ts` (when it ended), `verb` (start, apply, finish, check, ...),
   `deck_id` (128 random bits made when a deck is started; never taken from a name or a path), `workspace` (task or
   project), `kind` (blank, template, existing, translation or comments), `reopen`, `outcome` (ok, failed, refused or
   interrupted), `code` (an error name such as `entitlement_expired`, never a message), `retryable`, `duration_ms`,
-  `slides_total`, `slides_added`, `slides_changed`;
+  `slides_total`, `slides_added`, `slides_changed`, `part` (whether it ran inside a Studio part), `issues` (up to 24
+  names of the engine's own checks that stopped the command, each with how many places it fired), `host` and
+  `conversation` (below);
 - a launcher command that ended with a status other than OK: `type` ("client_status"), `event_id`, `ts`, `command`
-  (the launcher's command name), `status` (for example `OFFLINE`) and `cause` (a code such as `NETWORK`, or none).
+  (the launcher's command name), `status` (for example `OFFLINE`), `cause` (a code such as `NETWORK`, or none), `host`
+  and `conversation`.
+
+`host` is the assistant that ran the command (for example `claude-code`). `conversation` groups one assistant
+conversation's commands: the first 32 hex characters of a SHA-256 of a random value made once on this computer
+(`state/install-salt`, readable only by you, never sent), the assistant's name and the session id the assistant gives
+the commands it runs (Claude Code's `CLAUDE_CODE_SESSION_ID`, Codex's `CODEX_THREAD_ID`). The session id itself is never
+sent or written down; without one, the field is left out. The client gives both to the engine as `THEODORE_HOST` and
+`THEODORE_CONVERSATION`.
 
 No text from your work is ever in it: no prompt, slide text, deck, file, folder, template or client name, path, hash
 or size of your files. The client checks every line against that list before sending and drops any line that does not
@@ -149,6 +162,22 @@ outcome of your command. Sent lines are deleted once the service confirms them.
 are on and how many lines are waiting. To switch usage counts off, write to support@theodoreand.ai: the service then
 refuses the next batch, the client deletes the file and writes nothing more until the switch is on again. Logging out
 of Theodore on this computer (`theodore logout`) and the uninstall also delete it.
+
+## Shared requests
+
+Off unless you switch it on in the portal's Settings; only you can switch it, and switching it off deletes what was
+shared. The licence refresh tells the client the setting; while it is on, the client keeps the file
+`state/share-conversations`, and the plugin's prompt hook in Claude Code then appends each message you write to
+`state/conversations/<conversation>.jsonl` (readable only by you): the message's text (at most 20,000 characters), when
+you sent it, its place in the conversation, the conversation id above and the assistant's name. When a Theodore command
+or guidance fetch runs in that conversation, the client marks it as one that used Theodore. Theodore's service sends
+the messages of marked conversations to `api.theodoreand.ai/v1/conversations` with the installation credential, at most
+100 messages and 256 KB at a time, with the usage counts' waits after a send that met no answer, and deletes them once
+the service has them. It sends a marked conversation's messages from its start, including those written before
+Theodore was first used. Messages of a conversation that never used Theodore are deleted unsent after 24 hours. The
+setting off (at a licence refresh, or the service answering `sharing_off`), a logout and the uninstall delete every
+waiting message. Only your own messages are kept: never the assistant's replies, the transcript, files or anything
+else from the conversation. The service keeps them 12 months and only owners and admins of Theodore can read them.
 
 ## The session note
 

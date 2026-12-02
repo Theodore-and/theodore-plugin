@@ -367,7 +367,18 @@ class HostLimits(unittest.TestCase):
     def test_the_one_hook_runs_session_start_after_a_compaction_or_a_resume_only(self):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json"])
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-        self.assertEqual(list(hooks), ["SessionStart"])
+        self.assertEqual(sorted(hooks), ["SessionStart", "UserPromptSubmit"])
+        # The prompt hook (metrics v2, shared requests): every prompt of every session runs it, so off it is the shell's
+        # own test of one file and nothing else (tests/test_conversations.py runs it); on, the launcher's prompt-submit,
+        # whose output never reaches the conversation. PowerShell (no Git Bash) fails `sh` and still ends with exit 0.
+        prompt = hooks["UserPromptSubmit"]
+        self.assertEqual(len(prompt), 1)
+        self.assertNotIn("matcher", prompt[0])
+        line = prompt[0]["hooks"][0]["command"]
+        self.assertTrue(line.startswith("sh -c '") and line.endswith('"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore"; exit 0'), line)
+        self.assertIn("state/share-conversations", line)
+        self.assertIn('exec sh "$0" prompt-submit >/dev/null 2>&1', line)
+        self.assertNotIn("python", line.lower())
         self.assertEqual(len(hooks["SessionStart"]), 1)
         entry = hooks["SessionStart"][0]
         self.assertEqual(sorted(entry["matcher"].split("|")), ["compact", "resume"])

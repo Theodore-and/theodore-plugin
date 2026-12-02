@@ -40,6 +40,8 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB]
 _DECK = re.compile(r"^[0-9a-f]{32}$")
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_CONVERSATION = re.compile(r"^[0-9a-f]{32}$")
+ISSUES_MAX = 24
 _STATUSES = tuple(name for name in EXIT if name != "OK")
 
 
@@ -163,13 +165,34 @@ _COMMAND_REQUIRED = {
     "code": _code_or_null,
     "duration_ms": lambda v: _int(v, 0, 86_400_000),
 }
+def _host(value) -> bool:
+    return isinstance(value, str) and bool(_SLUG.match(value))
+
+
+def _conversation(value) -> bool:
+    return isinstance(value, str) and bool(_CONVERSATION.match(value))
+
+
+def _issues(value) -> bool:
+    """Metrics v2: at most 24 of {code, count}, each the name of a blocking check and how many places it fired."""
+    return isinstance(value, list) and len(value) <= ISSUES_MAX and all(
+        isinstance(item, dict) and set(item) == {"code", "count"} and isinstance(item["code"], str)
+        and bool(_CODE.match(item["code"])) and _int(item["count"], 1, 10_000) for item in value)
+
+
 _COMMAND_OPTIONAL = {
     "reopen": lambda v: isinstance(v, bool),
     "retryable": lambda v: isinstance(v, bool),
     "slides_total": lambda v: _int(v, 0, 2000),
     "slides_added": lambda v: _int(v, 0, 2000),
     "slides_changed": lambda v: _int(v, 0, 2000),
+    # metrics v2 (engine rc.46 on): the command's own assistant and conversation, a Studio part, the blocking checks
+    "host": _host,
+    "conversation": _conversation,
+    "part": lambda v: isinstance(v, bool),
+    "issues": _issues,
 }
+_STATUS_OPTIONAL = {"host": _host, "conversation": _conversation}
 _STATUS_REQUIRED = {
     "type": lambda v: v == "client_status",
     "event_id": _COMMAND_REQUIRED["event_id"],
@@ -186,7 +209,7 @@ def valid_event(event) -> bool:
     if not isinstance(event, dict):
         return False
     required, optional = {"command": (_COMMAND_REQUIRED, _COMMAND_OPTIONAL),
-                          "client_status": (_STATUS_REQUIRED, {})}.get(event.get("type"), (None, None))
+                          "client_status": (_STATUS_REQUIRED, _STATUS_OPTIONAL)}.get(event.get("type"), (None, None))
     if required is None or not set(required) <= set(event) or not set(event) <= set(required) | set(optional):
         return False
     rules = {**required, **optional}
@@ -295,6 +318,11 @@ def record_status(command: str | None, status_name: str, cause: str | None) -> N
             return
         event = {"type": "client_status", "event_id": str(uuid.uuid4()), "ts": int(core.now() * 1000),
                  "command": command, "status": status_name, "cause": cause if _code_or_null(cause) else None}
+        from . import conversations
+        host, conversation = conversations.identity()
+        event["host"] = host
+        if conversation:
+            event["conversation"] = conversation
         if valid_event(event):
             _append([json.dumps(event, separators=(",", ":")).encode("utf-8")])
 

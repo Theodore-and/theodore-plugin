@@ -340,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["session-start"]:   # the plugin's hook: reads Theodore's session note only; silent, exit 0, no network unless resumed
         from . import sessions               # not an update entry point: the hook's promise is no network but a resume's
         return sessions.session_start()
+    if argv[:1] == ["prompt-submit"]:   # the plugin's prompt hook, run only while requests are shared: silent, exit 0
+        from . import conversations
+        return conversations.prompt_submit()
     if argv[:1] == ["skill"]:       # injected into a skill by the host: whatever happens, exit 0 with something to act on
         code = _main(argv)
         return 0 if code != 130 else code
@@ -366,6 +369,9 @@ def _main(argv: list[str]) -> int:
         code = shell.run(argv)
         if code is not None:
             return code
+    if argv[:1] and argv[0] in ("pptx", "guide", "specimen", "search", "skill"):
+        from . import conversations
+        conversations.note_used()           # Theodore ran in this conversation (only while its requests are shared)
     try:
         account.register_disk_secrets()     # before any server diagnostic can be printed
     except Exception:       # noqa: BLE001  a scrubber that knows less is no reason not to run

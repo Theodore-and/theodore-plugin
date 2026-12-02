@@ -56,6 +56,7 @@ ROUTES = {
     "runtime_manifest": ("GET", "/v1/runtime/manifest", False),
     "keys": ("GET", "/v1/keys", False),
     "usage": ("POST", "/v1/usage", True),
+    "conversations": ("POST", "/v1/conversations", True),     # metrics v2: shared requests, opt-in
     "installation_bind": ("POST", "/v1/installation/bind", True),     # device binding (P039): the public key, once
     "installation_release": ("POST", "/v1/installation/release", True),   # this computer leaves the account (logout, uninstall)
     "licence_nonce": ("POST", "/v1/licence/nonce", True),             # a single-use nonce for the refresh's proof
@@ -68,7 +69,8 @@ ROUTES = {
 # Routes the backend is adding and its published contract (openapi.json, snapshotted in tests/fixtures) does not list
 # yet. The contract test lets these through, and fails as soon as the snapshot has one of them: then remove it here.
 PENDING_ROUTES: tuple[str, ...] = ("guide_batch",       # lane D, backend lane/guide-bundle
-                                   "search_worked", "search_sheet")   # worked-slide search, backend feat/worked-search
+                                   "search_worked", "search_sheet",   # worked-slide search, backend feat/worked-search
+                                   "conversations")                   # metrics v2, backend lane/metrics-backend
 
 # --- API error codes (backend design section 5) and the status each becomes -----------------------------------------
 # code: (HTTP status, launcher status name)
@@ -168,7 +170,7 @@ ENGINE_REFUSALS = {
 # The client gives the engine a ledger path in this variable only when the last licence refresh said usage_enabled: true.
 USAGE_LEDGER_ENV = "THEODORE_USAGE_LEDGER"
 USAGE_VERBS = ("start", "apply", "finish", "split", "rebase", "slide", "render", "comments", "assets", "doctor", "list",
-               "cache", "project", "task")
+               "cache", "project", "task", "check")
 USAGE_KINDS = ("blank", "template", "existing", "translation", "comments")
 USAGE_WORKSPACES = ("task", "project")
 USAGE_OUTCOMES = ("ok", "failed", "refused", "interrupted")

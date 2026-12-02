@@ -1,5 +1,17 @@
 # Changes
 
+## 0.5.9
+
+- Each usage count now says which assistant ran the command and which of its conversations it belonged to: an id made
+  on this computer from a random value kept here and the assistant's session id, which is never sent itself. Counts
+  from engine 1.0.0-rc.46 on (the `check` command, Studio parts and the names of the checks that stopped a build) are
+  sent as they are written.
+- If you choose to share your requests (off unless you switch it on in the portal's Settings), the messages you write
+  to Claude Code in a conversation where you used Theodore are sent to Theodore, from that conversation's start. Never
+  the assistant's replies, the transcript or files. Messages of a conversation that did not use Theodore are deleted
+  from this computer after 24 hours without being sent; switching sharing off deletes everything waiting. With sharing
+  off, the plugin's new prompt hook only checks that one file is absent: it starts nothing.
+
 ## 0.5.8
 
 - Theodore's runtime follows engine 1.0.0-rc.45, which needs Node.js 24.22 or later (the runtime ships 24.22.2). No

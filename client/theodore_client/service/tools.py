@@ -67,6 +67,9 @@ def run(service, call) -> tuple[int, list]:
                               proxy=context.proxy_layer(getattr(call, "proxy", None)))
     core.begin_call()                   # this thread learns refusals afresh (core.scope_refusals_per_thread)
     with context.entered(ctx):
+        if call.tool != "theodore" or list(call.args)[:1] in (["guide"], ["specimen"], ["skill"], ["search"]):
+            from .. import conversations
+            conversations.note_used()       # Theodore ran in this conversation (only while its requests are shared)
         handler = HANDLERS[call.tool]
         try:
             result = handler(service, call)
@@ -133,6 +136,8 @@ def _engine_env(call) -> dict:
     env = {k: ("" if v is None else v) for k, v in context.overlay(call.env).items()}
     ledger = usage.engine_env({}).get("THEODORE_USAGE_LEDGER")
     env["THEODORE_USAGE_LEDGER"] = ledger or ""
+    from .. import conversations
+    env.update(conversations.worker_overlay())     # this call's host and conversation, never the worker's first caller's
     return env
 
 

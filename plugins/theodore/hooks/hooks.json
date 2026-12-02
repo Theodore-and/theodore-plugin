@@ -1,5 +1,5 @@
 {
-  "description": "After Claude Code compacts or resumes a conversation that loaded Theodore's instructions, one paragraph saying to load them again. It reads only Theodore's own record of what it served.",
+  "description": "After Claude Code compacts or resumes a conversation that loaded Theodore's instructions, one paragraph saying to load them again. It reads only Theodore's own record of what it served. When the person chose to share their requests with Theodore (off unless they switch it on in Settings), each message they write is kept for Theodore; otherwise that hook only sees that a file is absent and ends.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,17 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore\" session-start; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'for d in \"${THEODORE_HOME:-}\" \"${USERPROFILE:-}/.theodore\" \"${HOME:-}/.theodore\" \"${LOCALAPPDATA:-}/Theodore\"; do [ -f \"$d/state/share-conversations\" ] && exec sh \"$0\" prompt-submit >/dev/null 2>&1; done; exit 0' \"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore\"; exit 0",
             "timeout": 10
           }
         ]
