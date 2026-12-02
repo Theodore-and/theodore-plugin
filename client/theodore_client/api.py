@@ -600,7 +600,7 @@ def request(method: str, url: str, *, bearer: str | None = None, body=None, head
         raise _network_error(exc) from None
 
 
-def _api_error(http_status: int, raw: bytes, headers, signed: bool, url: str, bearer: str | None = None) -> ApiError:
+def _api_error(http_status: int, raw: bytes, headers, signed: bool, url: str, bearer: str | None) -> ApiError:
     """The error an answer of `http_status` (not 304 or 407) with body `raw` stands for; `signed`: the request carried
     this installation's bearer (and may learn a refusal), so a refusal of it changes this computer at once, while
     `bearer` is still the credential stored here."""
@@ -964,7 +964,7 @@ class KeptAlive:
         self._give(route, connection, response)
         if 200 <= status < 300:
             return status, response.headers, raw
-        raise _api_error(status, raw, response.headers, "Authorization" in hdrs and learn_refusals, url)
+        raise _api_error(status, raw, response.headers, "Authorization" in hdrs and learn_refusals, url, bearer)
 
 
 KEPT = KeptAlive()              # this process's pool: the tool server's calls and the service's
