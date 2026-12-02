@@ -95,6 +95,14 @@ class Identity(Home):
         self.assertIsNone(conversations.conversation_id("claude-code", ""))
         self.assertNotIn(SESSION.encode(), self.disk())
 
+    def test_the_builtin_hash_equals_hashlibs_sha256_and_loads_no_openssl(self):
+        data = b"salt:claude-code:" + SESSION.encode()
+        self.assertEqual(conversations._sha256(data), hashlib.sha256(data).hexdigest())
+        code = ("import sys; sys.path.insert(0, %r); from theodore_client import conversations; "
+                "conversations._sha256(b'x'); print('_hashlib' in sys.modules, 'hashlib' in sys.modules)" % str(ROOT / "client"))
+        done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.split(), ["False", "False"], done.stderr)
+
     def test_codex_names_its_thread(self):
         with mock.patch.dict(os.environ, host_env(CODEX_THREAD_ID="thread-77"), clear=True):
             self.assertEqual(conversations.identity(), ("codex", self.expected("codex", "thread-77")))

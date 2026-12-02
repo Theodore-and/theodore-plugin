@@ -21,7 +21,6 @@ the person's own messages: never the assistant's replies, the transcript or file
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -55,6 +54,20 @@ _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _ID = re.compile(r"^[0-9a-f]{32}$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 _salts: dict[str, bytes] = {}
+
+
+def _sha256(data: bytes) -> str:
+    """SHA-256 from CPython's own builtin module (_sha2 from 3.12, the runtime's; _sha256 before): the same digest as
+    hashlib's, without loading OpenSSL on an engine command's path (test_verb_path_client's budget). hashlib only for
+    an interpreter that has neither."""
+    try:
+        from _sha2 import sha256
+    except ImportError:
+        try:
+            from _sha256 import sha256
+        except ImportError:
+            from hashlib import sha256
+    return sha256(data).hexdigest()
 _salt_lock = threading.Lock()
 
 
@@ -106,7 +119,7 @@ def conversation_id(host: str, session: str | None) -> str | None:
     salt = _salt()
     if salt is None:
         return None
-    return hashlib.sha256(salt + b":" + host.encode("ascii") + b":" + session.encode("utf-8")).hexdigest()[:32]
+    return _sha256(salt + b":" + host.encode("ascii") + b":" + session.encode("utf-8"))[:32]
 
 
 def identity() -> tuple[str, str | None]:
