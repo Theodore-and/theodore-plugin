@@ -597,6 +597,17 @@ def keep_removed_home() -> None:
     _KEEP_REMOVED = True
 
 
+# Every detached job (Job.spawn) runs with this variable set and keeps a removed home removed as the service does
+# (0.5.10): a job that was on its way when an uninstall removed the folder (a licence refresh waiting for its answer,
+# a download, an update check) writes nothing there and ends without a word (cli._run, home_removed).
+JOB_ENV = "THEODORE_DETACHED_JOB"
+
+
+def home_removed() -> bool:
+    """This process keeps a removed home removed, and the home is gone."""
+    return _KEEP_REMOVED and not os.path.isdir(home().root)
+
+
 def make_parents(folder: Path) -> None:
     """folder.mkdir(parents=True, exist_ok=True), except below a removed home in a process that keeps it removed."""
     if _KEEP_REMOVED:
@@ -1504,7 +1515,8 @@ class Job:
         client_dir = Path(__file__).resolve().parent.parent
         command = [sys.executable, "-I", str(client_dir), *argv]
         log = open(home().logs / "client.log", "ab")
-        kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "env": dict(os.environ), "cwd": str(home().root)}
+        kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "env": {**os.environ, JOB_ENV: self.name},
+                        "cwd": str(home().root)}
         if IS_WINDOWS:
             # Detached, new group, no window; and out of the job object the assistant's command may run in (one that is
             # closed at a time limit takes its processes with it), when that job allows it.

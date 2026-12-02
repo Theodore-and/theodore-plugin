@@ -312,6 +312,8 @@ def _utf8_streams() -> None:
 def main(argv: list[str] | None = None) -> int:
     _utf8_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if os.environ.get(core.JOB_ENV):
+        core.keep_removed_home()        # a detached job: an uninstall that removed the folder meanwhile is final
     if argv[:1] in (["--version"], ["-V"]):
         argv = ["version"]
     cut = cut_command_line(argv)
@@ -433,6 +435,8 @@ def _run(argv: list[str]) -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as exc:  # never show a traceback to the assistant: it would try to "fix" it
+        if core.home_removed():         # a detached job whose folder was uninstalled under it: nothing to say or file
+            return 0
         core.log(f"internal error in {argv[:1]}: {exc.__class__.__name__}: {exc}")
         from . import faults
         status = core.internal(f"{exc.__class__.__name__}: {exc}")

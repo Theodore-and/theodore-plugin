@@ -578,3 +578,45 @@ class SignInCheck(Home):
         self.assertEqual(account.licence_check_job(account.SIGN_IN_CHECK_JOB), 0)
         remover.join()
         self.assertFalse(self.home.exists(), "nothing the refresh would have written (licence, job record, log, flag)")
+
+    def keep_removed(self, on: bool) -> None:
+        self.addCleanup(setattr, core, "_KEEP_REMOVED", core._KEEP_REMOVED)
+        core._KEEP_REMOVED = on
+
+    def removed_after_the_guard(self) -> None:
+        """The folder goes after the job's guard looked (patched to see it there): only the switch can keep it away."""
+        self.api.share_conversations = True
+        self.api.refresh_delay = 2.0
+        import threading
+        remover = threading.Timer(0.5, shutil.rmtree, args=(self.home,))
+        remover.start()
+        self.addCleanup(remover.cancel)
+        out = io.StringIO()
+        with mock.patch.object(account, "_state_gone", return_value=False), mock.patch.object(sys, "stdout", out):
+            self.assertEqual(cli.main(["sign-in-check"]), 0)        # the job's own entry, as Job.spawn runs it
+        remover.join()
+        self.assertEqual(out.getvalue(), "", "a job whose folder went says nothing")
+
+    def test_a_job_keeps_a_folder_removed_between_its_look_and_its_write(self):
+        self.keep_removed(True)         # as every detached job runs (core.JOB_ENV)
+        self.removed_after_the_guard()
+        self.assertFalse(self.home.exists(), "no write made a folder again: the licence, the flag, the job record, the log")
+
+    def test_without_the_switch_the_same_write_brings_the_folder_back(self):
+        self.keep_removed(False)        # an ordinary command: folders are made as before
+        self.removed_after_the_guard()
+        self.assertTrue(self.home.exists(), "without the switch the write makes its folder (what the switch prevents)")
+
+    def test_an_ordinary_command_still_makes_its_folders(self):
+        self.keep_removed(False)
+        shutil.rmtree(self.home)
+        core.make_parents(self.home / "state" / "lock")
+        self.assertTrue((self.home / "state" / "lock").is_dir())
+
+    def test_a_detached_job_runs_with_the_switch_on(self):
+        env = {**os.environ, core.JOB_ENV: "sign-in-check"}
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from theodore_client import cli, core; "
+                "cli.main(['version']); print(core._KEEP_REMOVED)")
+        out = subprocess.run([sys.executable, "-I", "-c", code, str(Path(conversations.__file__).resolve().parents[1])],
+                             env=env, capture_output=True, text=True, timeout=60).stdout
+        self.assertEqual(out.strip().splitlines()[-1], "True")

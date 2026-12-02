@@ -238,7 +238,7 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
         if error.code in DELETE_CREDENTIAL_ON:
             credentials.delete()
         raise
-    if unless_gone and not core.home().state.is_dir():
+    if unless_gone and _state_gone():
         return answer       # a detached refresh whose folder was uninstalled while it waited: it writes nothing
     token = answer.get("entitlement_token")
     if not token:
@@ -292,14 +292,17 @@ def check_in_background() -> None:
         faults.job_failed("licence-check", exc)
 
 
+def _state_gone() -> bool:
+    """Uninstalled before a detached refresh began or while it waited (the uninstall stops a job by its record; this is
+    the second guard, and core.keep_removed_home the third, for a removal between this look and a write): the job
+    writes nothing more, neither its record, nor the log, nor the licence, so the folder stays removed."""
+    return not core.home().state.is_dir()
+
+
 def licence_check_job(name: str = BACKGROUND_CHECK_JOB) -> int:
     """The detached refresh an engine command starts (licence-check), or a sign-in (sign-in-check: its own record, so
     the hourly check keeps its own pace). Its outcome goes to the log only."""
-    def gone() -> bool:
-        # Uninstalled before the job began or while its refresh waited (the uninstall stops a job by its record; this
-        # is the second guard): the job writes nothing more, neither its record, nor the log, nor the licence, so the
-        # folder stays removed.
-        return not core.home().state.is_dir()
+    gone = _state_gone
     if gone():
         return 0
     job = core.Job(name)
