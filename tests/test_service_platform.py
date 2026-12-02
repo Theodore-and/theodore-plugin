@@ -246,7 +246,7 @@ class Platform(PlatformCase):
                 return answers[ident]
         ask(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "2"}})
         tools = sorted(t["name"] for t in ask(2, "tools/list")["result"]["tools"])
-        self.assertEqual(tools, ["guide", "list", "pptx", "specimen", "theodore"])
+        self.assertEqual(tools, ["guide", "list", "pptx", "search", "specimen", "theodore"])
         result = ask(3, "tools/call", {"name": "pptx", "arguments": {"args": ["echo", "relay"]}})["result"]
         self.assertEqual(json.loads(result["content"][0]["text"].splitlines()[0])["argv"], ["echo", "relay"])
         record = endpoint.read_service_json(self.home)

@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "note": "tools/list of the plugin's relay (Claude Code, Cowork). The relay serves this list at once; the section and file enums are filled from the published index the service fetched online (call tool 'list', params {skill: '*', form: 'tools'}; C1 request A-4) when it answers, followed by notifications/tools/list_changed. For --for claude-desktop and --for codex the relay serves chatbuild's one 'theodore' tool instead.",
+  "note": "tools/list of the plugin's relay (Claude Code, Cowork). The relay serves this list at once; the section and file enums are filled from the published index the service fetched online (call tool 'list', params {skill: '*', form: 'tools', passes: the tools after the first five that the relay passes on}; C1 request A-4) when it answers, followed by notifications/tools/list_changed. For --for claude-desktop and --for codex the relay serves chatbuild's one 'theodore' tool instead.",
   "tools": [
     {
       "name": "pptx",
@@ -84,17 +84,19 @@
       "_meta": {
         "anthropic/alwaysLoad": true,
         "anthropic/maxResultSizeChars": 400000
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
       }
     },
     {
       "name": "specimen",
-      "description": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name).",
+      "description": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with sheet one contact sheet of worked slides per slide (after a line naming its cells).",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "file"
-        ],
         "properties": {
           "file": {
             "anyOf": [
@@ -111,11 +113,110 @@
               }
             ],
             "description": "one sheet, or a list fetched in one request (C6)"
+          },
+          "sheet": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "names"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]{1,32}$",
+                  "description": "the slide's id in its search"
+                },
+                "names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "maxItems": 6,
+                  "description": "worked slides' names from the search rows, first on the sheet"
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "description": "instead of file: a 3 x 3 sheet per slide, its names first, then that slide's best from its latest search"
           }
         }
       },
       "_meta": {
         "anthropic/alwaysLoad": true
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "search",
+      "description": "Ranks Theodore's worked slides against each slide described and returns, per slide, the ranked rows as text, best first.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "slides"
+        ],
+        "properties": {
+          "slides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "claim",
+                "relation",
+                "shape"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]{1,32}$",
+                  "description": "unique in the call, e.g. \"s3\""
+                },
+                "claim": {
+                  "type": "string"
+                },
+                "relation": {
+                  "type": "string"
+                },
+                "relation2": {
+                  "type": "string"
+                },
+                "shape": {
+                  "type": "string",
+                  "description": "one sentence"
+                },
+                "shows": {
+                  "type": "string"
+                },
+                "alt": {
+                  "type": "string",
+                  "description": "another shape, one sentence"
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 40
+          }
+        }
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true,
+        "anthropic/maxResultSizeChars": 500000
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
       }
     },
     {
@@ -160,6 +261,11 @@
             ]
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
       }
     }
   ]

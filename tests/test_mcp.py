@@ -103,7 +103,7 @@ class Handshake(McpCase):
         server.send("notifications/initialized", notify=True)
         self.assertEqual(server.send("ping")["result"], {})
         tools = {t["name"]: t for t in server.send("tools/list")["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["guide", "list", "pptx", "specimen", "theodore"])       # contracts/C1-mcp-tools.json
+        self.assertEqual(sorted(tools), ["guide", "list", "pptx", "search", "specimen", "theodore"])       # contracts/C1-mcp-tools.json
         self.assertEqual(init["result"]["capabilities"]["tools"], {"listChanged": True})
         self.assertNotIn("enum", tools["guide"]["inputSchema"]["properties"]["section"], "signed out: no index, any name")
         self.assertEqual(tools["guide"]["_meta"], {"anthropic/alwaysLoad": True, "anthropic/maxResultSizeChars": 400000})
@@ -140,7 +140,8 @@ class Listing(McpCase):
                          {"type": "string", "enum": ["slide"], "description": '"slide" for an agent given one slide.'})
         self.assertEqual([tools[n]["description"] for n in ("list", "guide", "specimen")],
                          ["Lists the files of a Theodore skill.", "Returns one file of a Theodore skill, whole, or several files in one answer.",
-                          "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name)."])
+                          "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with "
+                          "sheet one contact sheet of worked slides per slide (after a line naming its cells)."])
         listing = server.call("list", skill="deck-design")["content"][0]["text"]
         self.assertEqual(listing, "SKILL.md\nreferences/craft.md\nreferences/forms.md\nspecimens/cover-01.jpg\nspecimens/rules-and-ledgers.jpg\n")
 
@@ -469,7 +470,7 @@ class ClaudeDesktop(McpCase):
     def test_without_the_flag_the_plugin_server_is_unchanged(self):
         server = self.server(args=("--for", "something-else"))
         self.assertEqual(sorted(t["name"] for t in server.send("tools/list")["result"]["tools"]),
-                         ["guide", "list", "pptx", "specimen", "theodore"])
+                         ["guide", "list", "pptx", "search", "specimen", "theodore"])
 
 
 class Specimen(McpCase):
@@ -949,7 +950,7 @@ class WindowsLauncher(unittest.TestCase):
         answers = [json.loads(line) for line in out.decode().splitlines() if line.strip()]
         self.assertEqual([a["id"] for a in answers], [1, 2], out)
         self.assertEqual(answers[0]["result"]["serverInfo"]["name"], "theodore")
-        self.assertEqual(sorted(t["name"] for t in answers[1]["result"]["tools"]), ["guide", "list", "pptx", "specimen", "theodore"])
+        self.assertEqual(sorted(t["name"] for t in answers[1]["result"]["tools"]), ["guide", "list", "pptx", "search", "specimen", "theodore"])
 
 
 if __name__ == "__main__":

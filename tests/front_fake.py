@@ -194,7 +194,7 @@ class Connection:
             out(json.dumps({"chat": params}))
             self.done(cid, 0, started)
             return
-        if tool in ("guide", "specimen", "list"):
+        if tool in ("guide", "specimen", "search", "list"):
             out(json.dumps({"tool": tool, "params": params}))
             self.done(cid, 0, started)
             return

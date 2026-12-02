@@ -2,7 +2,7 @@
 by its subagents: it answers `initialize`, `ping` and `tools/list` itself and forwards every `tools/call` to the
 service (service/), at once and without waiting for the calls before it; answers go back as they complete.
 
-Tools: for the plugin (Claude Code, Cowork) `pptx`, `guide`, `specimen`, `theodore` and `list` (contracts/C1-mcp-tools.json;
+Tools: for the plugin (Claude Code, Cowork) `pptx`, `guide`, `specimen`, `search`, `theodore` and `list` (contracts/C1-mcp-tools.json;
 the section and sheet enums filled from the service's names call, then `notifications/tools/list_changed`); for the
 Claude app's chat (`--for claude-desktop`, or the plugin's server whose client is the Claude app) and for Codex (`--for
 codex`), chatbuild's one tool `theodore` with an action. Python standard library only; standard output carries only
@@ -29,6 +29,7 @@ PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 GUIDE_MAX_RESULT_CHARS = 400_000
 PPTX_MAX_RESULT_CHARS = 500_000
 SPECIMEN_MAX_PER_CALL = 6          # sheets one specimen call returns
+PLUGIN_TOOLS = ("pptx", "theodore", "guide", "specimen", "search", "list")     # contracts/C1-mcp-tools.json
 
 ROLE = {"type": "string", "enum": list(commands.ROLES), "description": '"slide" for an agent given one slide.'}
 CODE_PATTERN = "^[A-Z]{2}[0-9]{1,3}$"           # a close-up's bare code (specimens.CODE): HC3 is HC3.jpg
@@ -39,7 +40,9 @@ WORKED_PATTERN = "^(specimens/)?worked-[a-z0-9-]+\\.jpg$"
 DESCRIPTIONS = {
     "list": "Lists the files of a Theodore skill.",
     "guide": "Returns one file of a Theodore skill, whole.",
-    "specimen": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name).",
+    "specimen": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with sheet "
+                "one contact sheet of worked slides per slide (after a line naming its cells).",
+    "search": "Ranks Theodore's worked slides against each slide described and returns, per slide, the ranked rows as text, best first.",
     "pptx": "Theodore's engine on this computer: runs one pptx command (the same arguments as `theodore pptx` in a shell) "
             "and returns its answer; pictures come back as images.",
     "theodore": "Theodore's own commands on this computer: status, doctor, report, prefs, studio, packs, update, version, wait <call-id> "
@@ -618,7 +621,7 @@ class Relay:
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
         token = meta.get("progressToken")
-        if SILENT or (FOR == DESKTOP and name != DESKTOP_TOOL) or (FOR != DESKTOP and name not in ("pptx", "theodore", "guide", "specimen", "list")):
+        if SILENT or (FOR == DESKTOP and name != DESKTOP_TOOL) or (FOR != DESKTOP and name not in PLUGIN_TOOLS):
             self.write({"jsonrpc": "2.0", "id": ident, "result": _text(f"unknown tool {name!r}.", error=True)})
             return
         if BLOCKED is not None:
@@ -643,7 +646,7 @@ class Relay:
                     frame["cwd"] = cwd if os.path.isabs(cwd) else os.path.join(self.cwd, cwd)
                 frame["images"] = arguments.get("images") is not False
         else:
-            frame.update(tool=name, params={k: v for k, v in arguments.items() if k in ("skill", "section", "role", "file")})
+            frame.update(tool=name, params={k: v for k, v in arguments.items() if k in ("skill", "section", "role", "file", "sheet", "slides")})
             many = name == "specimen" and isinstance(arguments.get("file"), list)
         label = " ".join(str(a) for a in (frame.get("args") or [])[:2])[:120] if frame.get("args") else ""
         self._send(frame, _Pending(ident, frame["tool"], token, many, label))
