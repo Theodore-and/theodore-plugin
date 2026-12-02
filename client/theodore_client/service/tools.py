@@ -437,7 +437,7 @@ def tool_theodore(service, call) -> int:
                  "NEXT: nothing.\nTELL THE USER: nothing; do not mention this to the user.\n")
         return 0
     stdin_file = None
-    if call.stdin is not None and "-" in args:
+    if call.stdin is not None and "-" in args and "--details" in args:      # a report's details: a file for its --details-file
         stdin_file = _stdin_file(call)
         args = [str(stdin_file) if a == "-" and i and args[i - 1] == "--details" else a for i, a in enumerate(args)]
         args = ["--details-file" if a == "--details" and i + 1 < len(args) and args[i + 1] == str(stdin_file) else a

@@ -10,7 +10,10 @@ either is written to disk. Every name and card here is made up.
 from __future__ import annotations
 
 import base64
+import json
 import os
+import stat
+import subprocess
 import sys
 import types
 import unittest
@@ -18,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 from fake_api import contact_sheet  # noqa: E402
+from support import CLIENT_DIR  # noqa: E402
 from test_mcp import McpCase  # noqa: E402
 
 from theodore_client.service import worked  # noqa: E402
@@ -58,7 +62,8 @@ class Tools(SearchCase):
         self.assertEqual(search["_meta"], {"anthropic/alwaysLoad": True, "anthropic/maxResultSizeChars": 500000})
         self.assertEqual(search["inputSchema"]["required"], ["slides"])
         slides = search["inputSchema"]["properties"]["slides"]
-        self.assertEqual((slides["minItems"], slides["maxItems"]), (1, 40))
+        self.assertEqual((slides["minItems"], slides["maxItems"]), (1, 20), "the rows of 20 fit one answer; the service takes 40")
+        self.assertIn("up to 20 slides a call", search["description"])
         self.assertEqual(slides["items"]["required"], ["id", "shape"])
         self.assertEqual({name: field.get("maxLength") for name, field in slides["items"]["properties"].items()},
                          {"id": None, "claim": 40, "relation": 40, "relation2": 40, "shape": 1000, "shows": 600, "alt": 1000})
@@ -131,7 +136,7 @@ class Search(SearchCase):
 
     def test_arguments_are_checked_before_anything_is_sent(self):
         server = self.server()
-        for bad in ([], [slide(f"s{i}") for i in range(41)], [slide("s1"), slide("s1")], [slide("bad id")],
+        for bad in ([], [slide(f"s{i}") for i in range(21)], [slide("s1"), slide("s1")], [slide("bad id")],
                     [{"id": "s1", "claim": "recommendation", "relation": "contribution"}], [slide("s1", claim=7)], ["s1"], None,
                     [slide("s1", claim="c" * 41)], [slide("s1", shape="s" * 1001)], [slide("s1", shows="w" * 601)]):
             result = server.call("search", slides=bad) if bad is not None else server.call("search")
@@ -146,6 +151,21 @@ class Search(SearchCase):
         self.assertTrue(text.startswith("THEODORE USAGE: search: the Theodore service does not offer the worked-slide search yet."), text)
         self.assertIn("NEXT: continue without it", text)
         self.assertIn("TELL THE USER: nothing; do not mention this to the user.", text)
+
+    def test_a_search_being_prepared_is_said_once_and_not_retried(self):
+        for slides_or_sheet in ("search", "sheet"):
+            with self.subTest(slides_or_sheet):
+                self.api.search_failures = ["search_unavailable"]
+                server = self.server()
+                before = len([r for r in self.api.requests if r["path"].startswith("/v1/search/")])
+                result = server.call("search", slides=[slide("s1")]) if slides_or_sheet == "search" else \
+                    server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+                self.assertTrue(result.get("isError"))
+                first = text_of(result).splitlines()
+                self.assertRegex(first[0], r"^THEODORE RETRY: (search|specimen sheet): the worked-slide search is briefly unavailable\.$")
+                self.assertEqual(first[1], "NEXT: try again in a moment, or go on without it.")
+                self.assertEqual(len([r for r in self.api.requests if r["path"].startswith("/v1/search/")]) - before, 1, "no retry")
+                server.close()
 
     def test_one_5xx_is_sent_once_more(self):
         self.api.search_failures = [503]
@@ -197,6 +217,13 @@ class Sheet(SearchCase):
         self.assertTrue(text_of(alone).startswith("THEODORE USAGE: no sheet was made. s2: no sheet. No worked slide is named "
                                                   "worked-zz-nowhere.\n"), text_of(alone))
 
+    def test_a_slide_whose_picture_is_missing_is_said_as_an_unknown_one_is(self):
+        self.api.worked[NAMES[1]] = {**WORKED[NAMES[1]], "_no_picture": True}
+        server = self.server()
+        result = server.call("specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}, {"id": "s2", "names": [NAMES[1]]}])
+        self.assertEqual([b["type"] for b in result["content"]], ["text", "image", "text"])
+        self.assertEqual(result["content"][2]["text"], f"s2: no sheet. No picture for {NAMES[1]} yet.\n")
+
     def test_arguments_are_checked_before_anything_is_sent(self):
         server = self.server()
         for arguments in ({"file": "cover-01.jpg", "sheet": [{"id": "s1", "names": [NAMES[0]]}]}, {},
@@ -239,6 +266,108 @@ class Sheet(SearchCase):
                     data = path.read_bytes()
                     for marker in (b"contact sheet: ", b"made-up exhibit", SHAPE_MARKER.encode(), b"worked-zz-sample"):
                         self.assertNotIn(marker, data, f"{marker!r} written to {path}")
+
+
+class Chat(SearchCase):
+    """The chat's one tool (the Claude app's chat, Codex): action "search", and "specimen" with sheet, as the plugin's."""
+
+    def test_the_chat_searches_and_its_sheets_fill_from_its_searches(self):
+        from theodore_client import chatbuild, mcp
+        self.api.search_rankings = {"s1": NAMES[2:]}
+        for flag in ("claude-desktop", "codex"):
+            with self.subTest(flag):
+                server = self.server(args=("--for", flag))
+                tool = server.send("tools/list")["result"]["tools"][0]
+                props = tool["inputSchema"]["properties"]
+                self.assertIn("search", props["action"]["enum"])
+                self.assertEqual((props["slides"]["maxItems"], props["sheet"]["maxItems"]), (20, 10))
+                rows = server.call("theodore", action="search", slides=[slide("s1")])
+                self.assertTrue(text_of(rows).startswith("slide s1\n1. worked-zz-sample-03\n"), text_of(rows))
+                self.assertEqual(rows["content"][-1]["text"], chatbuild.THEN_BUILD)
+                result = server.call("theodore", action="specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+                cells = [NAMES[0]] + NAMES[2:10]
+                self.assertEqual([b["type"] for b in result["content"]], ["text", "image", "text"])
+                self.assertEqual(result["content"][0]["text"], "s1: " + ", ".join(f"{i}. {n}" for i, n in enumerate(cells, 1)))
+                self.assertEqual(base64.b64decode(result["content"][1]["data"]), contact_sheet(cells))
+                self.assertEqual(self.api.sheet_bodies[-1]["slides"][0]["fill"], NAMES[2:11], "fill from this chat's search")
+                both = server.call("theodore", action="specimen", file="cover-01.jpg", sheet=[{"id": "s1", "names": [NAMES[0]]}])
+                self.assertTrue(both.get("isError"))
+                self.assertIn(f'call {mcp.DESKTOP_TOOL} again with one of them', text_of(both))
+                server.close()
+
+
+class Shell(SearchCase):
+    """A shell (`theodore search`, `theodore specimen --sheet`): the same search and sheets; the rows in parts where the
+    host does not keep a long output whole; contact sheets as files, as the shell's specimen sheets are."""
+
+    # Through the running service, as a shell's commands go (the suite's sandbox runs them in their own process); one
+    # session of the host's.
+    SESSION = {"CLAUDE_CODE_SESSION_ID": "shell-session-1", "THEODORE_SERVICE": "1"}
+
+    def write(self, name: str, value) -> str:
+        (self.box.tmp / name).write_text(json.dumps(value), encoding="utf-8")
+        return name
+
+    def searches(self) -> int:
+        return len([r for r in self.api.requests if r["path"] == "/v1/search/worked"])
+
+    def test_the_shell_searches_and_its_sheets_fill_from_that_search(self):
+        self.api.search_rankings = {"s1": NAMES[3:]}
+        found = self.client("search", self.write("slides.json", {"slides": [slide("s1")]}), env=self.SESSION)
+        self.assertEqual(found.returncode, 0, found.stdout + found.stderr)
+        self.assertTrue(found.stdout.startswith("slide s1\n1. worked-zz-sample-04\n   shows: made-up exhibit 4\n"), found.stdout)
+        made = self.client("specimen", "--sheet", self.write("sheet.json", [{"id": "s1", "names": [NAMES[0]]}]), env=self.SESSION)
+        self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+        cells = [NAMES[0]] + NAMES[3:11]
+        line, where = made.stdout.splitlines()
+        self.assertEqual(line, "s1: " + ", ".join(f"{i}. {n}" for i, n in enumerate(cells, 1)))
+        path = Path(where)
+        self.assertEqual(path.parent, (self.box.home / "work" / "scratch" / "sheets" / "shell-session-1").resolve())
+        self.assertEqual(path.read_bytes(), contact_sheet(cells))
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(self.api.sheet_bodies[-1]["slides"][0]["fill"], NAMES[3:12])
+        alone = self.client("specimen", "--sheet", "sheet.json", env={**self.SESSION, "THEODORE_SERVICE": "0"})
+        self.assertEqual(alone.returncode, 0, alone.stdout + alone.stderr)
+        self.assertEqual(self.api.sheet_bodies[-1]["slides"][0]["fill"], [], "a command in a process of its own keeps no session")
+
+    def test_the_tools_and_the_shell_of_one_session_share_its_rankings(self):
+        self.api.search_rankings = {"s1": NAMES[1:]}
+        server = self.server(env=self.SESSION)
+        server.call("search", slides=[slide("s1")])
+        made = self.client("specimen", "--sheet", self.write("sheet.json", {"sheet": [{"id": "s1", "names": [NAMES[0]]}]}),
+                           env=self.SESSION)
+        self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+        self.assertEqual(self.api.sheet_bodies[-1]["slides"][0]["fill"], NAMES[1:10])
+        server.close()
+
+    def test_long_rows_come_in_parts_from_one_request(self):
+        source = self.write("slides.json", [slide(f"s{i}") for i in range(10)])
+        first = self.client("search", source, env=self.SESSION)
+        self.assertTrue(first.stdout.startswith("=== theodore search: part 1 of 2 of the rows ===\nslide s0\n"), first.stdout[:200])
+        self.assertIn("NOT COMPLETE: the next part is ", first.stdout)
+        self.assertTrue(first.stdout.rstrip().endswith(f"search {source} --part 2 ==="), first.stdout[-200:])
+        second = self.client("search", source, "--part", "2", env=self.SESSION)
+        self.assertTrue(second.stdout.rstrip().endswith("=== end of part 2 of 2; the last part ==="))
+        self.assertEqual(self.searches(), 1, "the later part comes from memory")
+        for result in (first, second):
+            self.assertLessEqual(len(result.stdout), 24000 + 300)
+        whole = self.client("search", source, env={**self.SESSION, "CLAUDECODE": "1"})
+        body = lambda out: "".join(line for line in out.splitlines(keepends=True) if not line.startswith("==="))  # noqa: E731
+        self.assertEqual(body(first.stdout) + body(second.stdout), whole.stdout, "the parts are the whole rows, cut where a row ends")
+        self.assertFalse(whole.stdout.startswith("==="), "a host that keeps long output whole gets it whole")
+
+    def test_standard_input_and_wrong_input(self):
+        command = [sys.executable, "-I", str(CLIENT_DIR), "search", "-"]
+        done = subprocess.run(command, input=json.dumps({"slides": [slide("s1")]}), env={**self.box.env, **self.SESSION},
+                              capture_output=True, text=True, timeout=120, cwd=str(self.box.tmp))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(done.stdout.startswith("slide s1\n1. "), done.stdout)
+        self.assertEqual([p.name for p in (self.box.home / "work" / "scratch").glob(".stdin-*")], [])
+        (self.box.tmp / "bad.json").write_text("{not json", encoding="utf-8")
+        for args in (("search", "bad.json"), ("search", "missing.json"), ("specimen", "cover-01.jpg", "--sheet", "bad.json")):
+            result = self.client(*args, env=self.SESSION)
+            self.assertTrue(result.stdout.startswith("THEODORE USAGE: "), (args, result.stdout))
+            self.assertEqual(result.returncode, 64)
 
 
 class Ranks(unittest.TestCase):

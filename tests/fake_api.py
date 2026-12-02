@@ -215,7 +215,7 @@ class FakeApi:
         self.search_route = True                       # False: a service from before the routes (404)
         self.search_bodies: list[dict] = []            # every search request's body, as it arrived
         self.sheet_bodies: list[dict] = []             # every sheet request's body, as it arrived
-        self.search_failures: list[int] = []           # HTTP statuses the next search or sheet requests answer first, one each
+        self.search_failures: list = []                # HTTP statuses (or "search_unavailable") the next search or sheet requests answer first
         self.preferences: list[dict] = []
         # Lane ONBOARD: GET/PUT /v1/studio. None: a server before it (404); else the account's answer.
         self.studio: dict | None = {"studio_enabled": True, "included": True, "available": True}
@@ -609,7 +609,10 @@ class FakeApi:
         if "deck-design" not in self.features:
             return self._error(h, 403, "entitlement_inactive")
         if self.search_failures:
-            return self._error(h, self.search_failures.pop(0), "internal_error", "Something went wrong.")
+            failure = self.search_failures.pop(0)
+            if failure == "search_unavailable":       # the index is building, or the model fails: 503 with Retry-After
+                return self._error(h, 503, failure, "Search is building; try again shortly.", headers={"Retry-After": "5"})
+            return self._error(h, failure, "internal_error", "Something went wrong.")
         slides = body.get("slides") if isinstance(body, dict) and body.get("skill") == "deck-design" else None
         ids = [s.get("id") for s in slides] if isinstance(slides, list) and all(isinstance(s, dict) for s in slides) else []
         if not slides or len(slides) > most or len(set(ids)) != len(ids) or not all(isinstance(i, str) and self.SLIDE_ID.fullmatch(i) for i in ids):
@@ -628,7 +631,8 @@ class FakeApi:
                 return self._error(h, 422, "validation_failed", "slides")
         self.search_bodies.append(body)
         most = 30 if len(self.worked) < 1000 else 50
-        row = lambda n: {"name": n, **self.worked[n], "relation2": self.worked[n].get("relation2") or None}   # noqa: E731
+        row = lambda n: {"name": n, **{k: v for k, v in self.worked[n].items() if not k.startswith("_")},   # noqa: E731
+                         "relation2": self.worked[n].get("relation2") or None}
         slides = [{"id": s["id"], "rows": [row(n) for n in self.search_rankings.get(s["id"], sorted(self.worked))
                                            if n in self.worked][:most]} for s in body["slides"]]
         return self._send(h, 200, {"version": self.guide_version, "slides": slides})
@@ -647,6 +651,11 @@ class FakeApi:
         slides = []
         for s in body["slides"]:
             unknown = [n for n in s["names"] if bare(n) not in self.worked]
+            pictureless = [n for n in s["names"] if self.worked.get(bare(n), {}).get("_no_picture")]
+            if pictureless and not unknown:
+                slides.append({"id": s["id"], "error": {"code": "picture_unavailable", "names": pictureless,
+                                                        "message": "No picture for " + ", ".join(pictureless) + " yet."}})
+                continue
             if unknown:
                 slides.append({"id": s["id"], "error": {"code": "not_found", "names": unknown,
                                                         "message": "No worked slide is named " + ", ".join(unknown) + "."}})

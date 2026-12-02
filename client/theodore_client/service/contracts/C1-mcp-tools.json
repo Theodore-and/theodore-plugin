@@ -157,7 +157,7 @@
     },
     {
       "name": "search",
-      "description": "Ranks Theodore's worked slides against each slide described and returns, per slide, the ranked rows as text, best first.",
+      "description": "Ranks Theodore's worked slides against each slide described, up to 20 slides a call, and returns, per slide, the ranked rows as text, best first.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -209,7 +209,7 @@
               }
             },
             "minItems": 1,
-            "maxItems": 40
+            "maxItems": 20
           }
         }
       },

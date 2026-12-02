@@ -15,7 +15,7 @@ if not sys.path or os.path.normcase(os.path.abspath(sys.path[0] or ".")) != os.p
     sys.path.insert(0, _HERE)
 
 code = None
-if len(sys.argv) > 1 and sys.argv[1] in ("pptx", "guide", "specimen", "skill"):
+if len(sys.argv) > 1 and sys.argv[1] in ("pptx", "guide", "specimen", "search", "skill"):
     from theodore_client import hot
     code = hot.run(sys.argv[1:])
 if code is None:

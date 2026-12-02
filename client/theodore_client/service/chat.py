@@ -1,8 +1,8 @@
 """The chat's one tool, `theodore` with an action (the Claude app's chat: `mcp --for claude-desktop`; Codex: `mcp --for
 codex`; the plugin's server when its client is the Claude app), served by the service as it serves the others.
 
-What the action does is unchanged (mcp.desktop_call, chatbuild.py): begin, guide, specimen, report, preferences,
-check, manual, run, read, write, edit, list, reveal; the confinement of a chat's engine command is chatbuild's. What
+What the action does is unchanged (mcp.desktop_call, chatbuild.py): begin, guide, specimen, search, report, preferences,
+check, manual, run, read, write, edit, list, reveal (search, and specimen's sheet, as the plugin's tools: worked.py); the confinement of a chat's engine command is chatbuild's. What
 chatbuild kept per process (the folders a chat named, the decks it opened, its starts, its notice, whether the client
 is the Claude app) is kept per session here: one service serves every chat; the request's _meta and its progress are
 the call's own (chatbuild.set_call).
@@ -20,7 +20,7 @@ import threading
 
 from .. import account, chatbuild, commands, core, mcp
 from ..core import Status
-from . import capture, context, tools
+from . import capture, context, tools, worked
 
 _SERVICE = None
 # How long a chat's call waits for a pending browser sign-in to be approved (account.finish_pending): the first poll
@@ -232,6 +232,26 @@ def _specimen(service, asked) -> dict:
     return {"content": content}
 
 
+def _session() -> str:
+    return (context.current() or context.CallContext()).session
+
+
+def _search(service, params: dict) -> dict:
+    """The plugin's search, for this chat's session: the rows as text."""
+    return _text(worked.search(service.texts, _session(), params.get("slides")))
+
+
+def _sheet(service, params: dict) -> dict:
+    """The plugin's contact sheets, with fill from this chat's searches: each sheet after the line naming its cells."""
+    made, refused = worked.sheets(service.texts, _session(), params.get("sheet"))
+    content: list[dict] = []
+    for slide_id, cells, raw in made:
+        content += [{"type": "text", "text": worked.cells_line(slide_id, cells)},
+                    {"type": "image", "data": base64.b64encode(raw).decode("ascii"), "mimeType": "image/jpeg"}]
+    content += [{"type": "text", "text": line} for line in refused]
+    return {"content": content}
+
+
 def _report(params: dict) -> dict:
     kind, title, details = params.get("kind"), params.get("title"), params.get("details")
     if kind not in ("bug", "feedback") or not isinstance(title, str) or not isinstance(details, str):
@@ -309,7 +329,12 @@ def desktop_call(service, params: dict) -> dict:
             raise core.usage('action "guide" needs section, the name a link references/<name>.md gives.')
         result = _desktop_guide(service, params)
     elif action == "specimen":
-        result = _specimen(service, params.get("file"))
+        if (params.get("file") is None) == (params.get("sheet") is None):
+            raise core.usage('action "specimen" takes file (one sheet, or a list of 1 to 6) or sheet (worked slides per slide id), '
+                             'one of the two.', f'call {mcp.DESKTOP_TOOL} again with one of them.')
+        result = _sheet(service, params) if params.get("sheet") is not None else _specimen(service, params.get("file"))
+    elif action == "search":
+        result = _search(service, params)
     elif action == "report":
         result = _report(params)
     elif action in ("preference_list", "preference_add", "preference_remove"):
@@ -345,7 +370,7 @@ def desktop_call(service, params: dict) -> dict:
         if action == "begin":
             first = result["content"][0]
             first["text"] = first["text"].rstrip("\n") + "\n\n" + chatbuild.BUILD_POINTER + "\n"
-        elif action in ("guide", "specimen"):
+        elif action in ("guide", "specimen", "search"):
             result["content"].append({"type": "text", "text": chatbuild.THEN_BUILD})
     return result
 

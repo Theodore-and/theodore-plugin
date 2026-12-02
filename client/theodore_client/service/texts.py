@@ -58,6 +58,7 @@ REQUEST_SECONDS = 20.0              # one request's time; a call answers OFFLINE
 MANUAL_SECTION = "manual"           # the pptx manual, served for engines from rc.29
 SEARCH_SECONDS = 60.0               # a worked-slide search or contact sheet: one request's time (the sheets are drawn on the service)
 SEARCH_ANSWER_MAX = 48 << 20        # 10 contact sheets in base64 with their names, or 40 slides' rows
+SEARCH_UNAVAILABLE = "search_unavailable"   # 503 with Retry-After: the search's index is building or its model is failing
 
 
 def _default_credential() -> str:
@@ -666,6 +667,11 @@ class Texts:
                     raise Status("USAGE", f"{what}: the Theodore service does not offer the worked-slide search yet.",
                                  "continue without it; the worked notes the deck-design text links are read as before.",
                                  None) from None
+                if error.code == SEARCH_UNAVAILABLE:        # its index is being built, or its model fails: said, never retried here
+                    unavailable = Status("RETRY", f"{what}: the worked-slide search is briefly unavailable.",
+                                         "try again in a moment, or go on without it.", None)
+                    unavailable.cause = error.code
+                    raise unavailable from None
                 if attempt == 2 or error.http_status not in SERVER_BLIPS:
                     raise
                 core.log(f"texts: {route} answered {error.http_status}; once more in {BLIP_PAUSE_SECONDS:g} s")
@@ -714,6 +720,17 @@ class Texts:
                              f"nothing more was kept.", "run the same command again once. If it fails again, continue without the sheet.",
                              "A design specimen could not be opened just now; I am trying once more.") from None
         return out
+
+    def contact_sheet_file(self, slide_id: str, raw: bytes, *, session: str | None = None) -> Path:
+        """A contact sheet of worked slides for a shell (`specimen --sheet`): a file in this session's private folder for
+        sheets, as the shell's specimen sheets are, gone when the session ends or 15 minutes after its last use."""
+        path = self._private_folder(session) / f"{hashlib.sha256(raw).hexdigest()[:32]}-contact-sheet-{slide_id}.jpg"
+        try:
+            return self._write_sheet(path, raw)
+        except FileNotFoundError:   # the folder went while the sheet was written (an uninstall, a sign-out elsewhere)
+            raise Status("RETRY", f"specimen --sheet {slide_id}: this session's folder for sheets was removed while it was written; "
+                         f"nothing more was kept.", "run the same command again once. If it fails again, continue without the sheet.",
+                         "A sheet of worked slides could not be opened just now; I am trying once more.") from None
 
     @staticmethod
     def _write_sheet(path: Path, raw: bytes) -> Path:

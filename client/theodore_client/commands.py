@@ -794,7 +794,7 @@ def skill(name: str) -> int:
     return 0
 
 
-def specimen(files: list[str]) -> int:
+def specimen(files: list[str], sheet: str | None = None) -> int:
     """Deck-design specimen sheets as files, one path per line: each sheet comes online in this call's one request
     (contract C6) and is written new, private to the user, into this session's folder for sheets
     (<work>/scratch/sheets/<session>/), which goes when the session ends or after 15 minutes. A name the service has
@@ -803,6 +803,11 @@ def specimen(files: list[str]) -> int:
     names. Any other refusal fails the whole call: no path is printed. A refusal that signs the device out or refuses
     the account removes every sheet on this computer."""
     from .service import texts
+    if sheet is not None:
+        if files:
+            raise core.usage("specimen takes file names or --sheet, one of the two.")
+        from .service import worked
+        return worked.shell_sheets(sheet)
     if not 1 <= len(files) <= specimens.MAX_FILES:
         raise core.usage(f"specimen takes 1 to {specimens.MAX_FILES} file names, as the deck-design text gives them.")
     files = [specimens.file_name(name) for name in files]       # a bare code (HC3) is its close-up's file (HC3.jpg)

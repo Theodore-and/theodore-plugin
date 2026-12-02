@@ -42,7 +42,8 @@ DESCRIPTIONS = {
     "guide": "Returns one file of a Theodore skill, whole.",
     "specimen": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with sheet "
                 "one contact sheet of worked slides per slide (after a line naming its cells).",
-    "search": "Ranks Theodore's worked slides against each slide described and returns, per slide, the ranked rows as text, best first.",
+    "search": "Ranks Theodore's worked slides against each slide described, up to 20 slides a call, and returns, per slide, the "
+              "ranked rows as text, best first.",
     "pptx": "Theodore's engine on this computer: runs one pptx command (the same arguments as `theodore pptx` in a shell) "
             "and returns its answer; pictures come back as images.",
     "theodore": "Theodore's own commands on this computer: status, doctor, report, prefs, studio, packs, update, version, wait <call-id> "
@@ -69,7 +70,7 @@ FOR: str | None = None              # set by serve(): None for the plugin's serv
 # tools as before (Claude Code, Codex, tests, anything unknown).
 SILENT = False                      # Theodore's entry in an app whose account has Theodore's plugin: no tools
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
-DESKTOP_ACTIONS = ("begin", "guide", "specimen", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
+DESKTOP_ACTIONS = ("begin", "guide", "specimen", "search", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
                    "preference_list", "preference_add", "preference_remove", "check")
 DESKTOP_DESCRIPTION = (
     "Theodore, the presentation designer this user installed. Use it when a presentation, deck or slide is asked for "
@@ -92,9 +93,10 @@ SERVICE_TOOL_BINDINGS_SLIDE = _SERVICE_TOOL_BINDINGS.format(role=SLIDE_ROLE_WORD
 DESKTOP_BINDINGS = (f'Links in this guidance are read with the Theodore tool {DESKTOP_TOOL}: a link written references/<name>.md '
                     f'or <name>.md is read by calling {DESKTOP_TOOL} with action "guide" and section "<name>"{{role}}, and a link '
                     f'written specimens/<file>.jpg is opened by calling {DESKTOP_TOOL} with action "specimen" and file "<file>" '
-                    f'(or a list of up to {SPECIMEN_MAX_PER_CALL} files). A report this guidance asks for is sent with action "report" (kind, '
-                    f'title, details, and verb, code or origin when there are), and a lasting preference is saved with action '
-                    f'"preference_add" (text).')
+                    f'(or a list of up to {SPECIMEN_MAX_PER_CALL} files). Theodore\'s worked-slide search is this tool with action '
+                    f'"search" (slides), and a contact sheet of worked slides is action "specimen" with sheet. A report this guidance asks for '
+                    f'is sent with action "report" (kind, title, details, and verb, code or origin when there are), and a lasting '
+                    f'preference is saved with action "preference_add" (text).')
 DESKTOP_BINDINGS_SLIDE = DESKTOP_BINDINGS.format(role=SLIDE_ROLE_WORDS)
 # The same sentence in the service's launcher form (localLinkBindings, launcher form), as the build manual carries it.
 SERVICE_LAUNCHER_BINDINGS = re.compile(r'Links in this guidance are read through the same launcher: a link written '
@@ -131,19 +133,25 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
     sheet = _sheet_schema(sheets) if sheets else {"type": "string"}
     file = {"anyOf": [sheet, {"type": "array", "items": sheet, "minItems": 1, "maxItems": SPECIMEN_MAX_PER_CALL}]}
     text = {"type": "string"}
+    by_name = {t["name"]: t for t in _c1_tools()}           # the plugin's search and sheet, field for field
+    slides = by_name["search"]["inputSchema"]["properties"]["slides"]
+    contact = by_name["specimen"]["inputSchema"]["properties"]["sheet"]
     return [{
         "name": DESKTOP_TOOL, "title": DESKTOP_TITLE, "description": DESKTOP_DESCRIPTION,
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": list(DESKTOP_ACTIONS),
                        "description": 'begin: the design method for a deck; guide: one section the guidance or the build instructions '
                                       'link (section); '
-                                      'specimen: specimen sheets as images (file); report: a problem or feedback for Theodore '
+                                      'specimen: specimen sheets as images (file), or a contact sheet of worked slides per slide '
+                                      '(sheet); search: Theodore\'s worked slides ranked for each slide described (slides, up to 20 '
+                                      'a call); report: a problem or feedback for Theodore '
                                       '(kind, title, details); preference_list, preference_add (text), preference_remove (id): '
                                       "the user's lasting preferences; check: whether Theodore is set up on this computer. "
                                       'manual: the build instructions; run: one Theodore engine command (args, stdin, folder), '
                                       'its output and render images; read, write, edit, list: the deck\'s files (path); '
                                       'reveal: show a file in Finder or Explorer, only when the user asks.'},
-            "section": section, "file": file, "role": ROLE,
+            "section": section, "file": file, "role": ROLE, "sheet": {**contact, "description": "specimen: " + contact["description"]},
+            "slides": {**slides, "description": "search: the slides described, each its own id and its shape in one sentence"},
             "args": {"type": "array", "items": {"type": "string"},
                      "description": 'run: the engine command without "pptx", one item per argument, e.g. ["apply", "<workspace>"].'},
             "stdin": {"type": "string", "description": "run: text the command reads on standard input (the design note for --storyline -)."},
@@ -188,7 +196,8 @@ def desktop_text(text: str, begin: bool = False) -> str:
     out = LAUNCHER_GUIDE.sub(lambda m: f'call {DESKTOP_TOOL} with action "guide" and section "{m.group(2) or m.group(1)}"'
                                        + (' and role "slide"' if m.group(3) else ""), out)
     # The remote connector's own names stay where a text sends the assistant to that connector (CONNECTOR_REQUIRED).
-    out = re.sub(r"(?<!connector's )`?theodore_(begin|guide|specimen|report|preference_add|preference_list|preference_remove)`?",
+    out = re.sub(r"the Theodore tool `?search`?(?! tool)|the Theodore `search` tool", f'`{DESKTOP_TOOL}` with action "search"', out)
+    out = re.sub(r"(?<!connector's )`?theodore_(begin|guide|specimen|search|report|preference_add|preference_list|preference_remove)`?",
                  lambda m: f'`{DESKTOP_TOOL}` with action "{m.group(1)}"', out)
     out = re.sub(rf'`{re.escape(DESKTOP_TOOL)}` with action "(\w+)" tool', rf'`{DESKTOP_TOOL}` tool with action "\1"', out)
     if begin and DESKTOP_BINDINGS not in out and DESKTOP_BINDINGS_SLIDE not in out:

@@ -18,8 +18,10 @@ commands = core.LazyModule(__package__ + ".commands")
 HELP = """Theodore client commands (run through the launcher):
   guide <pptx|deck-design> [section] [--part N] [--license] [--role lead|slide]   print the skill instructions
   specimen <file.jpg|CODE> [...] fetch deck-design specimen sheets (at most 8) and print where they are
+  specimen --sheet <file.json|-> contact sheets of worked slides ([{"id", "names"}], at most 10): each one's cells, then where it is
+  search <file.json|-> [--part N] rank the worked slides for each slide ({"slides": [...]}, at most 20) and print the rows
   skill <pptx|deck-design>       the skill's instructions as a skill file's body (always exits 0)
-  mcp                            the assistant's tools (pptx, guide, specimen, theodore, list) over MCP on standard input and output
+  mcp                            the assistant's tools (pptx, guide, specimen, search, theodore, list) over MCP on standard input and output
   wait <call-id> [--timeout S]   the answer of a command that said STILL_RUNNING: waits for it (at most S seconds, default 5 minutes)
   stop                           stop Theodore's service (the next command starts it again)
   pptx <verb...>                 run the engine          python <args...>   run the engine's Python
@@ -55,6 +57,10 @@ def _parser():
     g.add_argument("--role")
     sp = sub.add_parser("specimen", add_help=False)
     sp.add_argument("files", nargs="*")
+    sp.add_argument("--sheet")
+    se = sub.add_parser("search", add_help=False)
+    se.add_argument("source")
+    se.add_argument("--part", type=int, default=None)
     lg = sub.add_parser("login", add_help=False)
     lg.add_argument("--start", action="store_true")
     lg.add_argument("--open", action="store_true")
@@ -182,7 +188,10 @@ def _dispatch(argv: list[str]) -> int:
     if cmd == "skill":
         return commands.skill(args.name)
     if cmd == "specimen":
-        return commands.specimen(args.files)
+        return commands.specimen(args.files, args.sheet)
+    if cmd == "search":
+        from .service import worked
+        return worked.shell_search(args.source, args.part)
     if cmd == "login":
         if args.refused:
             return core.emit(account.activation_refused(args.refused))
@@ -352,7 +361,7 @@ def _main(argv: list[str]) -> int:
     except Status as status:
         return core.emit(status)
     _newest_launcher()
-    if argv[:1] and argv[0] in ("pptx", "guide", "specimen", "skill", "wait"):
+    if argv[:1] and argv[0] in ("pptx", "guide", "specimen", "search", "skill", "wait"):
         from .service import shell                  # through the running service; None: run here, as before
         code = shell.run(argv)
         if code is not None:

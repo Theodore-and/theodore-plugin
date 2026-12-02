@@ -1,4 +1,6 @@
-"""Worked-slide search: the `search` tool and the `sheet` option of the `specimen` tool (contract of 2 December 2026).
+"""Worked-slide search on every surface that serves the guidance (contract of 2 December 2026): the plugin's `search` tool
+and `specimen`'s `sheet` option, the chat's one tool (`theodore`, actions "search" and "specimen" with sheet), and the
+command line (`theodore search`, `theodore specimen --sheet`).
 
 - search: each slide the lead describes (id and shape; claim, relation, relation2, shows, alt when given) goes to POST
   /v1/search/worked in one request; the answer is each slide's worked notes in rank order, printed as compact text,
@@ -8,20 +10,27 @@
   contact sheet per slide, sent as an image after one line naming its cells in order.
 
 What a session searched is remembered in this process's memory only, per session and slide id (the latest search
-wins), and goes when the session ends or the account or device is refused. Nothing is written to disk, as for every
-text and sheet (texts.py); the slides' descriptions are sent with the request and kept nowhere.
+wins), and goes when the session ends or the account or device is refused; a session is the host's (Claude Code's
+session id, Codex's thread), so its tools and its shell share it. Nothing is written to disk, as for every text and
+sheet (texts.py), except the command line's contact sheets, which are files as its specimen sheets are (private, gone
+after 15 minutes or with the session); the slides' descriptions are sent with the request and kept nowhere.
 """
 
 from __future__ import annotations
 
 import base64
 import collections
+import hashlib
+import json
+import os
 import re
+import sys
 import threading
+from pathlib import Path
 
 from ..core import Status
 
-SLIDES_MAX = 40                 # slides in one search
+SLIDES_MAX = 20                 # slides in one search: the rows of 20 fit one tool answer (the service takes 40)
 SHEET_SLIDES_MAX = 10           # contact sheets in one specimen call
 NAMES_MAX = 6                   # the lead's own names on one sheet
 FILL_MAX = 9                    # a sheet's cells: the lead's names, then the slide's ranking
@@ -45,6 +54,7 @@ class Ranks:
     def __init__(self):
         self._lock = threading.Lock()
         self._sessions: collections.OrderedDict = collections.OrderedDict()
+        self._texts: collections.OrderedDict = collections.OrderedDict()    # session -> (input digest, text): the shell's parts
 
     def remember(self, session: str, ranked: dict[str, list[str]]) -> None:
         with self._lock:
@@ -63,20 +73,35 @@ class Ranks:
         with self._lock:
             return list((self._sessions.get(session) or {}).get(slide, ())[:FILL_MAX])
 
+    def hold_text(self, session: str, digest: str, text: str) -> None:
+        """The command line's latest search text of a session, for its later parts (--part N) without a new request."""
+        with self._lock:
+            self._texts.pop(session, None)
+            self._texts[session] = (digest, text)
+            while len(self._texts) > SESSIONS_MAX:
+                self._texts.popitem(last=False)
+
+    def held_text(self, session: str, digest: str) -> str | None:
+        with self._lock:
+            held = self._texts.get(session)
+            return held[1] if held is not None and held[0] == digest else None
+
     def forget(self, session: str | None = None) -> None:
         """One session's rankings (it ended), or every session's (a refusal)."""
         with self._lock:
             if session is None:
                 self._sessions.clear()
+                self._texts.clear()
             else:
                 self._sessions.pop(session, None)
+                self._texts.pop(session, None)
 
 
 RANKS = Ranks()
 
 
 def _usage(summary: str) -> Status:
-    return Status("USAGE", summary, "call the tool again with the arguments corrected.",
+    return Status("USAGE", summary, "ask again with the arguments corrected.",
                   "I called Theodore with a wrong argument; I am correcting it.")
 
 
@@ -88,10 +113,10 @@ def _text(value) -> str:
 # --- search ------------------------------------------------------------------------------------------------------------
 
 def search_slides(asked) -> list[dict]:
-    """The slides of a search, checked before anything is sent: 1 to 40, each with a unique id, a claim, a relation and
-    a shape; the optional fields only when given."""
+    """The slides of a search, checked before anything is sent: 1 to 20, each with a unique id and a shape; the other
+    fields only when given, each within the service's limit."""
     if not isinstance(asked, list) or not 1 <= len(asked) <= SLIDES_MAX:
-        raise _usage(f"search takes slides, a list of 1 to {SLIDES_MAX} slides; ask for the rest in another call.")
+        raise _usage(f"search takes slides, a list of 1 to {SLIDES_MAX} slides; search the rest in another call.")
     slides, seen = [], set()
     for item in asked:
         if not isinstance(item, dict):
@@ -158,12 +183,17 @@ def search_text(slides: list[dict], answer: dict) -> tuple[str, dict[str, list[s
     return "\n\n".join(blocks) + "\n", {slide_id: [row["name"] for row in rows] for slide_id, rows in ranked.items()}
 
 
+def search(texts, session: str, asked) -> str:
+    """One search, on any surface: the slides checked, one request, each slide's ranking remembered for the session; the
+    rows as text."""
+    slides = search_slides(asked)
+    text, ranked = search_text(slides, texts.search("search_worked", slides, "search"))
+    RANKS.remember(session, ranked)
+    return text
+
+
 def tool_search(service, call) -> int:
-    slides = search_slides(call.params.get("slides"))
-    answer = service.texts.search("search_worked", slides, "search")
-    text, ranked = search_text(slides, answer)
-    RANKS.remember(call.session, ranked)
-    call.out(text)
+    call.out(search(service.texts, call.session, call.params.get("slides")))
     return 0
 
 
@@ -227,11 +257,13 @@ def _picture(entry) -> bytes | None:
     return raw if raw[:2] == b"\xff\xd8" else None
 
 
-def tool_sheet(service, call) -> int:
-    slides = sheet_slides(call.params.get("sheet"), call.session)
-    answer = service.texts.search("search_sheet", slides, "specimen sheet")
+def sheets(texts, session: str, asked) -> tuple[list[tuple[str, list[str], bytes]], list[str]]:
+    """The contact sheets of one call, on any surface: (slide id, its cells in order, the JPEG) for each slide that has
+    one, and a line for each slide the service refused. None at all is a USAGE status naming why."""
+    slides = sheet_slides(asked, session)
+    answer = texts.search("search_sheet", slides, "specimen sheet")
     by_id = {entry.get("id"): entry for entry in answer.get("slides") or [] if isinstance(entry, dict)}
-    out, refused = [], []
+    made, refused = [], []
     for slide in slides:
         entry = by_id.get(slide["id"])
         raw = _picture(entry)
@@ -239,17 +271,147 @@ def tool_sheet(service, call) -> int:
         if raw is None or not cells:
             refused.append(f"{slide['id']}: no sheet. {_refusal(entry)}")
             continue
-        out.append((slide["id"], cells, raw))
-    if not out:
+        made.append((slide["id"], cells, raw))
+    if not made:
         raise Status("USAGE", f"no sheet was made. {' '.join(refused)}",
-                     "call specimen again with names from the slide's search rows, or continue without the sheet.",
+                     "ask for the sheet again with names from the slide's search rows, or continue without it.",
                      "A sheet of worked slides I asked for could not be made; I am correcting the names.")
-    for slide_id, cells, raw in out:
-        call.out(f"{slide_id}: " + ", ".join(f"{number}. {name}" for number, name in enumerate(cells, 1)) + "\n")
+    return made, refused
+
+
+def cells_line(slide_id: str, cells: list[str]) -> str:
+    """The line before a slide's contact sheet: its cells in order, as the sheet labels them."""
+    return f"{slide_id}: " + ", ".join(f"{number}. {name}" for number, name in enumerate(cells, 1))
+
+
+def tool_sheet(service, call) -> int:
+    made, refused = sheets(service.texts, call.session, call.params.get("sheet"))
+    for slide_id, cells, raw in made:
+        call.out(cells_line(slide_id, cells) + "\n")
         call.image("image/jpeg", f"sheet-{slide_id}.jpg", base64.b64encode(raw).decode("ascii"))
     if refused:
         call.out("\n".join(refused) + "\n")
     return 0
+
+
+# --- the command line ----------------------------------------------------------------------------------------------------
+
+def shell_session() -> str:
+    """The session a command belongs to: the host's (as the tools' relay names it, so a shell and the tools of one
+    session share its rankings), else the caller's own as the service knows it, else one for every bare shell."""
+    named = (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "").strip()[:100]
+    if named:
+        return named
+    from . import context
+    ctx = context.current()
+    return ctx.session if ctx is not None and ctx.session else "shell"
+
+
+def read_input(source: str, key: str, command: str):
+    """The JSON a command was given (a file, or `-` for standard input): a list, or an object holding it under `key`.
+    Read here and never written anywhere."""
+    from . import context
+    ctx = context.current()
+    try:
+        if source == "-":
+            stdin = getattr(getattr(ctx, "call", None), "stdin", None)
+            if isinstance(stdin, dict):         # through the service: the caller's standard input came with the call
+                data = stdin.get("data") or ""
+                raw = base64.b64decode(data).decode("utf-8") if stdin.get("encoding") == "base64" else str(data)
+            else:
+                raw = sys.stdin.read()
+        else:
+            path = Path(source)
+            if not path.is_absolute() and ctx is not None and ctx.cwd:
+                path = Path(ctx.cwd) / path
+            raw = path.read_text(encoding="utf-8")
+        value = json.loads(raw)
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise Status("USAGE", f"{command} reads JSON from a file, or from standard input with -; it could not read it there.",
+                     f'give it {{"{key}": [...]}} (or the list alone) as UTF-8 JSON, in a file or on standard input.',
+                     "I called Theodore with a wrong argument; I am correcting it.") from None
+    return value.get(key) if isinstance(value, dict) else value
+
+
+def input_digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def shell_search(source: str, part: int | None = None) -> int:
+    """`theodore search <file>|-`: the worked-slide search for a shell (the `search` tool's own): the slides as JSON in a
+    file or on standard input, their rows out as text, each slide's ranking kept in memory for the session's sheets
+    (`specimen --sheet`). Where the host keeps a long output whole (Claude Code) it is printed whole; elsewhere, and
+    whenever --part is given, it comes in parts that end where a row ends, and a later part of the same search is
+    printed from memory, with no second request, while the service holds it."""
+    from .. import commands, core
+    from . import texts
+    if part is not None and part < 1:
+        raise core.usage("--part starts at 1.")
+    asked = read_input(source, "slides", "search")
+    session, digest = shell_session(), input_digest(asked)
+    text = RANKS.held_text(session, digest) if part and part > 1 else None
+    if text is None:
+        text = search(texts.current(), session, asked)
+        RANKS.hold_text(session, digest, text)
+    if part is None and commands.whole_by_default():
+        sys.stdout.write(text)
+        return 0
+    parts = text_parts(text, commands.GUIDE_PART_CHARS)
+    number = part or 1
+    if number > len(parts):
+        raise core.usage(f"this search's rows come in {len(parts)} part{'s' if len(parts) > 1 else ''}; --part {number} is not one.")
+    total = len(parts)
+    if total == 1:
+        sys.stdout.write(parts[0])
+    else:
+        if number < total:
+            tail = (f"NOT COMPLETE: the next part is {core.quoted_launcher()} search {source} --part {number + 1}"
+                    + (" with the same slides on standard input" if source == "-" else ""))
+        else:
+            tail = "the last part"
+        sys.stdout.write(f"=== theodore search: part {number} of {total} of the rows ===\n{parts[number - 1]}"
+                         f"=== end of part {number} of {total}; {tail} ===\n")
+    sys.stdout.flush()
+    return 0
+
+
+def shell_sheets(source: str) -> int:
+    """`specimen --sheet <file>|-`: contact sheets of worked slides for a shell, as its specimen sheets come: for each
+    slide, the line naming its cells, then the path of its sheet, a file private to the user in this session's folder
+    for sheets that goes when the session ends or after 15 minutes; a slide the service refused gets its own line."""
+    from .. import core
+    from . import texts
+    asked = read_input(source, "sheet", "specimen --sheet")
+    store = texts.current()
+    store.sweep()
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or None
+    try:
+        made, refused = sheets(store, shell_session(), asked)
+        paths = [(slide_id, cells, store.contact_sheet_file(slide_id, raw, session=session)) for slide_id, cells, raw in made]
+    except Status as status:
+        if core.refused() or status.name in ("SIGN_IN_REQUIRED", "SIGN_IN_PENDING", "NO_ENTITLEMENT"):
+            store.forget(refused=True)
+            RANKS.forget()
+        raise
+    for slide_id, cells, path in paths:
+        print(cells_line(slide_id, cells), flush=True)
+        print(path.resolve().as_posix(), flush=True)
+    for line in refused:
+        print(line, flush=True)
+    return 0
+
+
+def text_parts(text: str, limit: int) -> list[str]:
+    """The rows cut into parts of at most `limit` characters, each ending where a row or a slide's block ends."""
+    if len(text) <= limit:
+        return [text]
+    parts, current = [], ""
+    for piece in re.split(r"(?m)(?=^(?:slide \S+$|\d+\. worked-))", text):
+        if current and len(current) + len(piece) > limit:
+            parts.append(current)
+            current = ""
+        current += piece
+    return parts + ([current] if current else [])
 
 
 def session_closed(session_id: str | None) -> None:
@@ -257,4 +419,6 @@ def session_closed(session_id: str | None) -> None:
         RANKS.forget(session_id)
 
 
-__all__ = ["RANKS", "Ranks", "tool_search", "tool_sheet", "search_slides", "sheet_slides", "search_text", "session_closed"]
+__all__ = ["RANKS", "Ranks", "search", "sheets", "cells_line", "tool_search", "tool_sheet", "search_slides", "sheet_slides",
+           "search_text", "session_closed", "shell_session", "shell_search", "shell_sheets", "read_input", "input_digest",
+           "text_parts"]
