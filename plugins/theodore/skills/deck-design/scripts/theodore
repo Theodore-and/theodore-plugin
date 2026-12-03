@@ -197,9 +197,15 @@ CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow
 #   copy ran here, was sent to the connector, and the deck was built with python-pptx while that tool stood unused).
 # So this copy probes Theodore's download host once (1c); where the workspace cannot reach it, it downloads and writes
 # nothing here and names the computer's tool, the connector only where the session has no such tool.
-ACCOUNT_COPY_IN_CLOUD=
+# The session holds the account's copy when this launcher is it, or when Claude synced it into the Claude folder: the
+# stable copy in <home>/bin, which the native front and Theodore's own statuses name, then counts too (the client's
+# core.account_copy_in_cloud makes the same test).
+ACCOUNT_COPY_IN_CLOUD= PROBED=
 if claude_cloud; then
   case "$0" in */.claude/plugins/synced/*) ACCOUNT_COPY_IN_CLOUD=1 ;; esac
+  for synced_copy in "${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}/.claude}"/plugins/synced/*/theodore; do
+    [ -d "$synced_copy" ] && ACCOUNT_COPY_IN_CLOUD=1
+  done
 fi
 computer_tool_status() {
   status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \
@@ -301,11 +307,21 @@ jget() { # file key
 num() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 
 # --- 1c. the account's copy in a Claude cloud session (0b): engine here only if this workspace reaches Theodore --------
-if [ -n "$ACCOUNT_COPY_IN_CLOUD" ]; then
-  probe=$(jget "$CONF" stage1_client_url)
-  case "$probe" in http://127.0.0.1[:/]*|http://localhost[:/]*) probe_proto="=https,http" ;; *) probe_proto="=https" ;; esac
-  command -v curl >/dev/null 2>&1 && curl -q -fsS -I --proto "$probe_proto" --connect-timeout 5 -m 15 -o /dev/null "$probe" 2>/dev/null ||
-    computer_tool_status
+# - The plugin's MCP server, which Claude starts with every session that holds the account's copy, whether or not a
+#   deck is asked for: before Theodore is set up here it answers as before 17ddca1 (the computer's tool), and probes,
+#   downloads and writes nothing. The runtime (about 100 to 130 MB) comes with the first deck command.
+# - Every other command probes once; the sandbox probe in step 4 is not made again (two probes made a first answer of
+#   up to 68 s). The bootstrap job this launcher starts (__bootstrap) and an uninstall are not commands to probe for.
+if [ -n "$ACCOUNT_COPY_IN_CLOUD" ] && [ "${1:-}" != __bootstrap ] && [ "${1:-}" != uninstall ]; then
+  if [ "${1:-}" = mcp ]; then
+    [ -f "$HOME_DIR/runtime/current.txt" ] && [ -f "$HOME_DIR/client/current.txt" ] || computer_tool_status
+  else
+    probe=$(jget "$CONF" stage1_client_url)
+    case "$probe" in http://127.0.0.1[:/]*|http://localhost[:/]*) probe_proto="=https,http" ;; *) probe_proto="=https" ;; esac
+    command -v curl >/dev/null 2>&1 && curl -q -fsS -I --proto "$probe_proto" --connect-timeout 5 -m 15 -o /dev/null "$probe" 2>/dev/null ||
+      computer_tool_status
+    PROBED=1
+  fi
 fi
 
 # --- 1b. a Theodore folder belongs to one service: the one it was set up for (state/environment, one line) ---------
@@ -888,6 +904,13 @@ failed_status() { # reads $B/failed (cause on line 1, detail on line 2), removes
   case "$cause" in
     NETWORK) next="check the internet connection, then run $RUN again."
              tell="Theodore could not download its files. Please check the internet connection."
+             # The account's copy probed the download host in this same call (1c) and reached it: the sites are allowed
+             # here, so the download broke off. Asking the person to allow them again would be wrong.
+             if [ -n "$PROBED" ]; then
+               status SETUP_FAILED 68 "cause NETWORK: $detail. This workspace does reach Theodore's download host (checked just now), so the download broke off; the sites are allowed." \
+                 "run $RUN again once: it starts the download again. If it fails the same way a second time, stop retrying.$COMPUTER_TOOL_TOO Otherwise $CONNECTOR_NEXT" \
+                 "Theodore's download in this chat's workspace broke off; I am starting it again."
+             fi
              if in_sandbox; then
                connector_required "cause NETWORK: $detail; this cloud workspace cannot reach Theodore's sites, so Theodore's engine cannot run here." "$CONNECTOR_TELL"
              fi ;;
@@ -901,7 +924,7 @@ failed_status() { # reads $B/failed (cause on line 1, detail on line 2), removes
              tell="A Theodore download arrived damaged. I am trying again." ;;
     *) status INTERNAL 78 "setup failed: $detail" "reinstall the Theodore plugin, then run $RUN again." "Theodore's setup hit an internal error." ;;
   esac
-  status SETUP_FAILED 68 "cause $cause: $detail." "$next" "$tell"
+  status SETUP_FAILED 68 "cause $cause: $detail." "$next${ACCOUNT_COPY_IN_CLOUD:+$COMPUTER_TOOL_TOO}" "$tell"
 }
 
 job_alive() { [ -f "$B/pid" ] && kill -0 "$(cat "$B/pid" 2>/dev/null)" 2>/dev/null; }
@@ -934,8 +957,9 @@ foreign && refuse_foreign
 # In a cloud sandbox, find out at once whether the download host can be reached, instead of a bootstrap that fails later.
 # - No network at all (ChatGPT's ordinary chat: no proxy, no name resolution): the engine can never run there.
 # - A network that refuses or cannot resolve Theodore's sites (claude.ai until they are allowed): the user can change it.
-# Without curl the probe is skipped and the bootstrap's own download (wget) says what happens.
-if in_sandbox && command -v curl >/dev/null 2>&1; then
+# Without curl the probe is skipped and the bootstrap's own download (wget) says what happens. The account's copy in a
+# Claude cloud session probed in 1c already (PROBED): not again.
+if [ -z "$PROBED" ] && in_sandbox && command -v curl >/dev/null 2>&1; then
   probe=$(jget "$CONF" stage1_client_url)
   curl -q -fsS -I --proto "$(proto "$probe")" --connect-timeout 10 -m 30 -o /dev/null "$probe" 2>/dev/null
   rc=$?
