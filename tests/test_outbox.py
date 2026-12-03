@@ -12,12 +12,16 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import ClientCase, status_lines  # noqa: E402
+from support import utc_day_clock, ClientCase, status_lines  # noqa: E402
 
 LATER = {"Retry-After": "120"}
 
 
 class Outbox(ClientCase):
+
+    def setUp(self):
+        super().setUp()
+        self.clock = utc_day_clock(self)       # automatic reports count once a UTC day: never near its end
 
     def outbox(self):
         folder = self.box.home / "state" / "outbox"
@@ -36,7 +40,7 @@ class Outbox(ClientCase):
             self.assertNotIn("skills", line.lower())
 
     def later_env(self, seconds: int) -> dict:
-        return {"THEODORE_TEST_CLOCK_OFFSET": str(seconds)}
+        return {"THEODORE_TEST_CLOCK_OFFSET": str(self.clock + seconds)}
 
     def in_process(self):
         from theodore_client import core

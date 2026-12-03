@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import ClientCase, engine_zip, status_lines  # noqa: E402
+from support import utc_day_clock, ClientCase, engine_zip, status_lines  # noqa: E402
 
 
 class HelpOnACommand(ClientCase):
@@ -84,6 +84,10 @@ class DetailsOfSeveralLines(ClientCase):
 class AutomaticInternalReports(ClientCase):
     """An internal error is reported by the client itself, once, before its status is printed; nobody is asked."""
 
+    def setUp(self):
+        super().setUp()
+        self.clock = utc_day_clock(self)       # "once a day" is the UTC day: never near its end
+
     def posts(self) -> list[dict]:
         return [r for r in self.api.reports if r["origin"] == "automatic"]
 
@@ -147,7 +151,7 @@ class AutomaticInternalReports(ClientCase):
         self.ready()
         self.api.auto_reports = False
         self.api.path_errors["/v1/preferences"] = (418, "teapot_brewing")
-        result = self.client("prefs", "list", env={"THEODORE_TEST_CLOCK_OFFSET": str(13 * 3600)})       # the switch is learned afresh
+        result = self.client("prefs", "list", env={"THEODORE_TEST_CLOCK_OFFSET": str(self.clock + 13 * 3600)})       # the switch is learned afresh
         _f, nxt, tell = self.assertStatus(result, "INTERNAL", 78)
         self.assertEqual([], self.posts())
         self.assertNotIn("reported", nxt)

@@ -585,6 +585,18 @@ def status_lines(output: str) -> tuple[str, str, str]:
     raise AssertionError(f"no three-line status in output:\n{output}")
 
 
+def utc_day_clock(case) -> int:
+    """Puts every command of `case` on one clock that starts at 12:00 UTC today, and returns its offset (a later step
+    passes THEODORE_TEST_CLOCK_OFFSET = offset + N). An automatic report counts once a UTC day: CI of 0.5.10 ran a test
+    at 23:57 UTC whose step 200 s later was a new day. THEODORE_TEST_UTC_START (HH:MM:SS) moves the start, to show it."""
+    import time
+    h, m, sec = (int(x) for x in os.environ.get("THEODORE_TEST_UTC_START", "12:00:00").split(":"))
+    now = time.time()
+    offset = int(now - now % 86400 + h * 3600 + m * 60 + sec - now)
+    case.box.env["THEODORE_TEST_CLOCK_OFFSET"] = str(offset)
+    return offset
+
+
 class ClientCase(unittest.TestCase):
     """A fake API with a published runtime, engine and packs, and a clean home with the client wired to it."""
 
