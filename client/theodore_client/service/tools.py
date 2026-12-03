@@ -132,9 +132,12 @@ READINESS = _Readiness()
 
 
 def _engine_env(call) -> dict:
-    """The overlay a worker applies for this call: the C1 allow-list and the usage ledger while counting is on."""
+    """The overlay a worker applies for this call: the C1 allow-list and the usage ledger while counting is on. A call
+    the service makes for itself (server.internal_call: the daily `pptx cache prune`) names no ledger: counted, it made
+    an installation whose Claude app keeps the service running look like a person active every day (a new user, 2 Dec
+    2026: his only usage event was that prune, verb "cache", host "other", while he had made nothing with Theodore)."""
     env = {k: ("" if v is None else v) for k, v in context.overlay(call.env).items()}
-    ledger = usage.engine_env({}).get("THEODORE_USAGE_LEDGER")
+    ledger = None if getattr(call, "internal", False) else usage.engine_env({}).get("THEODORE_USAGE_LEDGER")
     env["THEODORE_USAGE_LEDGER"] = ledger or ""
     from .. import conversations
     env.update(conversations.worker_overlay())     # this call's host and conversation, never the worker's first caller's

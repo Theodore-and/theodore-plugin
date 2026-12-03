@@ -404,6 +404,7 @@ class Service:
         frame = {"t": "call", "id": f"internal-{secrets.token_hex(4)}", "tool": tool, "args": list(args), "cwd": str(self.home),
                  "images": False}
         call = routing.Call(self.router, client, frame)
+        call.internal = True                # the service's own upkeep, not a person's work: no usage line (tools._engine_env)
         from . import tools
         try:
             code, _pending = tools.run(self, call)

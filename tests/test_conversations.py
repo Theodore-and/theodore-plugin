@@ -145,6 +145,38 @@ print(json.dumps(out))
                                ["codex", self.expected("codex", "t-two")],
                                ["claude-desktop", ""]], "the call's own, never the service starter's session")
 
+    def test_the_services_own_calls_name_no_ledger(self):
+        """The service's upkeep (internal_call: the daily `pptx cache prune`) is nobody's work: its overlay names no
+        ledger, so the engine writes no usage line for it, while a person's call in the same service names the ledger."""
+        code = f"""
+import json, sys
+sys.path.insert(0, {str(ROOT / 'client')!r})
+from theodore_client.service import context, tools
+context.install_environ()
+class Call:
+    env = None
+out = []
+for internal in (False, True):
+    call = Call(); call.env = {{"THEODORE_HOST": "claude-code"}}
+    if internal:
+        call.internal = True
+    with context.entered(context.CallContext(env=context.overlay(call.env))):
+        out.append(tools._engine_env(call)["THEODORE_USAGE_LEDGER"])
+print(json.dumps(out))
+"""
+        env = host_env(THEODORE_HOME=str(self.home), THEODORE_SERVICE="0", CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="the-starter")
+        done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        person, upkeep = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual(person, str(usage.ledger_path()), "usage on: a person's call names the ledger")
+        self.assertEqual(upkeep, "", "the service's own call names none")
+
+    def test_internal_call_marks_its_call(self):
+        """server.internal_call is how the timers run upkeep; it is the one place a call is marked internal."""
+        source = (ROOT / "client" / "theodore_client" / "service" / "server.py").read_text(encoding="utf-8")
+        body = source.split("def internal_call", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("call.internal = True", body)
+
 
 def rc46_line(**extra) -> dict:
     line = {"type": "command", "event_id": str(uuid.uuid4()), "ts": now_ms(-1200), "verb": "check", "deck_id": uuid.uuid4().hex,
