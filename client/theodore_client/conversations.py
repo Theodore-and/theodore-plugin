@@ -289,12 +289,16 @@ def _hold(conversation: str, prompt_id: str, text: str) -> None:
 
 
 def _origins(transcript, wanted: set[str]) -> dict[str, bool]:
-    """{prompt id: whether a person sent it} for the wanted prompts the transcript's tail holds. A turn is the person's
-    when its line says turnOrigin human or sdk, not promptSource system, not isMeta; a line with neither field (an older
-    Claude Code) counts as theirs, the tags having looked at it already."""
-    found: dict[str, bool] = {}
+    """{prompt id: whether a person sent it} for the wanted prompts the transcript's tail holds. The first of a prompt's
+    lines that names its origin decides: the person's when it says turnOrigin human or sdk, not promptSource system, not
+    isMeta. Later lines under the same prompt id are what Claude Code adds to that turn (a loaded skill's text, isMeta;
+    a background agent's result arriving mid-turn): 0.5.10 before its release let them decide too, and every request
+    that loaded a skill was dropped (staging rig, 3 Dec). A prompt whose lines name no origin at all (an older Claude
+    Code) counts as the person's when none of them is isMeta or names a promptSource, the tags having looked at it."""
+    first: dict[str, bool] = {}
+    legacy: dict[str, bool] = {}
     if not isinstance(transcript, str) or not transcript or not wanted:
-        return found
+        return {}
     try:
         with open(transcript, "rb") as handle:
             handle.seek(0, os.SEEK_END)
@@ -302,7 +306,7 @@ def _origins(transcript, wanted: set[str]) -> dict[str, bool]:
             handle.seek(max(0, size - TRANSCRIPT_TAIL))
             raw = handle.read()
     except OSError:
-        return found
+        return {}
     for line in raw.splitlines():
         if b'"promptId"' not in line or b'"user"' not in line:
             continue
@@ -315,11 +319,13 @@ def _origins(transcript, wanted: set[str]) -> dict[str, bool]:
         content = (entry.get("message") or {}).get("content")
         if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") == "tool_result" for part in content):
             continue
-        origin, source = entry.get("turnOrigin"), entry.get("promptSource")
-        person = not entry.get("isMeta") and source != "system" and (origin in HUMAN or (origin is None and source is None))
-        prompt = entry["promptId"]
-        found[prompt] = found.get(prompt, True) and person
-    return found
+        origin, source, prompt = entry.get("turnOrigin"), entry.get("promptSource"), entry["promptId"]
+        if origin is not None:
+            if prompt not in first:
+                first[prompt] = origin in HUMAN and source != "system" and not entry.get("isMeta")
+        else:
+            legacy[prompt] = legacy.get(prompt, True) and source is None and not entry.get("isMeta")
+    return {prompt: first[prompt] if prompt in first else legacy[prompt] for prompt in first.keys() | legacy.keys()}
 
 
 def resolve(conversation: str, host: str, transcript) -> None:

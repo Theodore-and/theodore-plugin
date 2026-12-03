@@ -512,7 +512,7 @@ class Home:
 
     def ensure(self) -> None:
         for sub in ("state", "state/jobs", "state/lock", "logs", "staging", "engines", "packs"):
-            (self.root / sub).mkdir(parents=True, exist_ok=True)
+            make_parents(self.root / sub)       # in a job that keeps a removed home removed: never the home again
         with contextlib.suppress(OSError):
             os.chmod(self.root / "state", 0o700)
         # The folder holds the licensed engine, its manual and the asset packs: this user's alone (lane EXPOSURE). Only
@@ -608,16 +608,42 @@ def home_removed() -> bool:
     return _KEEP_REMOVED and not os.path.isdir(home().root)
 
 
+_NEVER_REMADE = ("state", "logs")      # a live home always has them (Home.ensure, before any job is spawned)
+
+
 def make_parents(folder: Path) -> None:
-    """folder.mkdir(parents=True, exist_ok=True), except below a removed home in a process that keeps it removed."""
+    """folder.mkdir(parents=True, exist_ok=True), except below a removed home in a process that keeps it removed.
+
+    There the home, its state and its logs are never made again, and what is below them is made one level at a time,
+    each only while its parent is there: an uninstall deleting the folder between this process's look and its write
+    can no longer bring the folder back (the look alone left that moment open; CI of 0.5.10, 1 run in 8 on a Mac)."""
     if _KEEP_REMOVED:
-        root = home().root
+        root = Path(os.path.abspath(home().root))
+        target = Path(os.path.abspath(folder))
         try:
-            inside = os.path.commonpath([os.path.abspath(folder), os.path.abspath(root)]) == os.path.abspath(root)
+            inside = os.path.commonpath([str(target), str(root)]) == str(root)
         except ValueError:                  # another drive
             inside = False
-        if inside and not os.path.isdir(root):
-            raise FileNotFoundError(f"Theodore's folder {root} is gone; nothing is written in it")
+        if inside:
+            gone = FileNotFoundError(f"Theodore's folder {root} is gone; nothing is written in it")
+            if not root.is_dir():
+                raise gone
+            parts = target.relative_to(root).parts
+            current = root
+            for depth, part in enumerate(parts):
+                current = current / part
+                if current.is_dir():
+                    continue
+                if depth == 0 and part in _NEVER_REMADE:
+                    raise gone
+                try:
+                    os.mkdir(current)       # its parent must still be there: never parents=True here
+                except FileExistsError:
+                    if not current.is_dir():
+                        raise
+                except FileNotFoundError:
+                    raise gone from None
+            return
     folder.mkdir(parents=True, exist_ok=True)
 
 

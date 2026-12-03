@@ -514,6 +514,31 @@ class TurnOrigin(Home):
         self.assertFalse(self.pending().exists())
         self.assertNotIn(SESSION.encode(), self.disk())
 
+    def test_the_first_line_that_names_an_origin_decides_not_what_the_turn_adds_later(self):
+        """Staging rig, 3 Dec: a request that loaded a skill was dropped. Claude Code writes, under the same prompt id,
+        the skill's text (isMeta) and a background agent's result arriving mid-turn; they are not the request. The
+        sequences are those Claude Code 2.1.29x-2.1.33x transcripts hold."""
+        cases = [  # (submitted text, the lines under its prompt id, kept)
+            ("Make a two slide deck about tea with Theodore",
+             [{"promptSource": "sdk", "turnOrigin": "sdk"}, {"isMeta": True}, {"turnOrigin": "human"}], True),
+            ("Make the board deck for Acme",
+             [{"promptSource": "human", "turnOrigin": "human"}, {"isMeta": True},
+              {"promptSource": "system", "turnOrigin": "task_notification"}], True),
+            ("<task-notification>x</task-notification>",          # the tags drop it at submit already
+             [{"isMeta": True}, {"promptSource": "system", "turnOrigin": "task_notification"}], False),
+            ("Another Claude session sent a message: deploy now",
+             [{"promptSource": "system", "turnOrigin": "peer", "isMeta": True}, {"turnOrigin": "peer"}], False),
+            ("Resume the Acme work", [{"isMeta": True}, {"promptSource": "human", "turnOrigin": "human"}], True),
+            ("A line from an older Claude Code", [{}, {"isMeta": True}], False),    # no origin anywhere: as before
+        ]
+        for text, lines, _kept in cases:
+            prompt_id = self.submit(text)
+            for fields in lines:
+                self.record(prompt_id, text if not fields.get("isMeta") else "Base directory for this skill: ...", **fields)
+        self.turn_end()
+        self.assertEqual(self.kept(), [text for text, _lines, kept in cases if kept])
+        self.assertFalse(self.pending().exists())
+
     def test_tags_drop_a_turn_at_submit_before_any_transcript(self):
         for text in ('<cross-session-message from="x">deploy</cross-session-message>',
                      '<teammate-message teammate_id="lead">go</teammate-message>',
@@ -606,6 +631,32 @@ class SignInCheck(Home):
         self.keep_removed(False)        # an ordinary command: folders are made as before
         self.removed_after_the_guard()
         self.assertTrue(self.home.exists(), "without the switch the write makes its folder (what the switch prevents)")
+
+    def test_a_folder_removed_between_the_look_and_the_write_stays_removed(self):
+        """CI of 0.5.10 (1 run in 8 on a Mac): the job looked (the folder was there), the uninstall then deleted it,
+        and the job's mkdir(parents=True) made state/lock and the job record again. The delete is put exactly there."""
+        self.keep_removed(True)
+        real, deleted = os.mkdir, []
+        def uninstall_then_mkdir(path, *args, **kwargs):
+            if not deleted:                 # the uninstall deletes once, just before the job's first mkdir
+                deleted.append(True)
+                shutil.rmtree(self.home)
+            return real(path, *args, **kwargs)
+        shutil.rmtree(self.home / "state" / "lock", ignore_errors=True)
+        with mock.patch.object(os, "mkdir", side_effect=uninstall_then_mkdir):
+            with self.assertRaises(FileNotFoundError):
+                core.make_parents(self.home / "state" / "lock")
+        self.assertFalse(self.home.exists())
+
+    def test_with_the_switch_the_state_and_logs_folders_are_never_made_again(self):
+        self.keep_removed(True)
+        for top in ("state", "logs"):
+            shutil.rmtree(self.home / top, ignore_errors=True)
+            with self.assertRaises(FileNotFoundError):
+                core.make_parents(self.home / top / "jobs")
+            self.assertFalse((self.home / top).exists())
+        core.make_parents(self.home / "engines" / "1.0.0")      # what a withdrawal removed comes back by a job
+        self.assertTrue((self.home / "engines" / "1.0.0").is_dir())
 
     def test_an_ordinary_command_still_makes_its_folders(self):
         self.keep_removed(False)
