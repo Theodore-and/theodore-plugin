@@ -188,7 +188,8 @@ CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow
 # --- 0b. the account's copy of this plugin in a Claude cloud session --------------------------------------------
 # Claude syncs a plugin the person added to their Claude account into each cloud session (claude.ai, the Claude app's
 # chats and Cowork) under ~/.claude/plugins/synced/, and the Claude app on their computer runs the same plugin's server
-# there and gives the session its one tool (named ...plugin_theodore_theodore__theodore). Theodore's engine runs on that
+# there and gives the session its one tool (named ...theodore__theodore: ...plugin_theodore_theodore__theodore from the
+# plugin's server, ...remote-devices__theodore__theodore from Theodore's own entry in the app). Theodore's engine runs on that
 # computer, in the person's own folder: this copy downloads, probes and writes nothing in the cloud container and names
 # that tool; the connector stays the way only where the session has no such tool (the Claude app closed). Measured on
 # 28 Nov (lane chatproof, app 7.37095.0): without this, the copy ran here, was sent to the connector, and the deck was
@@ -196,7 +197,7 @@ CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow
 if claude_cloud; then
   case "$0" in */.claude/plugins/synced/*)
     status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \
-      "call the Theodore tool from the user's computer (its name ends in plugin_theodore_theodore__theodore) with action \"begin\" and follow its answers: it builds the deck with Theodore's engine on their computer, in their folder. Only if no such tool is in your tools: $CONNECTOR_NEXT" \
+      "call the Theodore tool from the user's computer (its name ends in theodore__theodore) with action \"begin\" and follow its answers: it builds the deck with Theodore's engine on their computer, in their folder. Only if no such tool is in your tools: $CONNECTOR_NEXT" \
       "Theodore builds this deck on your computer, through the Claude app." ;;
   esac
 fi

@@ -489,21 +489,23 @@ class Failures(LauncherCase):
                 self._record("Claude cloud session, the account's copy", result)
                 first, nxt, tell = self.assertStatus(result, "CONNECTOR_REQUIRED", 74)
                 self.assertIn("runs on the user's computer", first)
+                # Its name, by the server that gives it: the account plugin's (...plugin_theodore_theodore__theodore,
+                # 28 Nov) or Theodore's own entry in the app (...theodore__theodore, the app's chats of 3 Dec).
                 self.assertTrue(nxt.startswith('NEXT: call the Theodore tool from the user\'s computer (its name ends in '
-                                               'plugin_theodore_theodore__theodore) with action "begin"'), nxt)
+                                               'theodore__theodore) with action "begin"'), nxt)
                 self.assertIn("Only if no such tool is in your tools: call the Theodore connector's theodore_begin", nxt)
                 self.assertNotIn("Allowed websites", tell)
         # the skill's own load (Claude's !`...`): the same status, exit 0
         loaded = self.run_launcher("skill", "pptx", env=cloud, launcher=launcher)
         self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
         self.assertTrue(loaded.stdout.startswith("THEODORE CONNECTOR_REQUIRED: "), loaded.stdout)
-        self.assertIn("plugin_theodore_theodore__theodore", loaded.stdout)
+        self.assertIn("(its name ends in theodore__theodore)", loaded.stdout)
         # nothing probed, downloaded or written in the cloud container
         self.assertEqual(len(self.api.requests), before)
         self.assertFalse(self.box.home.exists(), "no Theodore folder is made in the cloud container")
         # the same copy on a computer (Claude Code loads the account's plugins there too) runs as before
         local = self.run_launcher("version", env={"CLAUDE_CODE_REMOTE": "", "THEODORE_BOOTSTRAP_WAIT": "1"}, launcher=launcher)
-        self.assertNotIn("plugin_theodore_theodore__theodore", local.stdout)
+        self.assertNotIn("theodore__theodore", local.stdout)
         self.box.wait_jobs()
 
     @unittest.skipIf(IS_WINDOWS, "a POSIX sh launcher test")
