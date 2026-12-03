@@ -31,6 +31,9 @@
 - In the Claude app's chats, Codex and Cowork, Theodore no longer adds its own short step list to its answers: the
   design guidance alone sets the method (parts, the review), as in Claude Code. A Windows chat's previews show their
   text again: the fonts folder is allowed in every spelling, and Office's cloud fonts too.
+- On Windows, decks made from the Claude app's chats and Cowork can place the icon packs' icons again, and Theodore can
+  show an icon's picture: inside the Claude app the icons' cache folder was reached under another name than the one
+  allowed.
 
 - Theodore's texts and specimen sheets are read in fewer calls: a guide call takes up to 16 sections (the plugin's
   tool, the chat's guide action and `theodore guide <skill> <section> ...`) and a specimen call up to 8 sheets (one
