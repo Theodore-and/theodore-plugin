@@ -1029,6 +1029,13 @@ BUILD_POINTER = ('How the build skill these texts name is reached here: it is Th
                  'deck\'s folder: the full path on this computer of the folder the user named or attached; with none, leave '
                  'folder out (Theodore\'s default folder). The deck is delivered there as a PowerPoint file; never build it with '
                  'another slide, document or artifact tool, or with code of your own.')
+# Appended after it in Codex alone (lane codex-depth, 3 Dec 2026): there every tool call runs inside a script, an answer
+# reaches the model only as far as the script returns it, and that return is cut at 10,000 tokens unless the script sets
+# a higher limit: a lead fetched eleven texts, about 41 to 46 thousand tokens, in one script under that default, and
+# opened no sheet. A delivery fact, as the pointer above is: nothing about what to read or when.
+CODEX_POINTER = ("In Codex, an answer of this tool reaches you only as far as your script returns it, and what it returns "
+                 "is cut at the script's output limit: return each text whole, with the limit set above its length, and each "
+                 "picture as a picture. A text or a picture the script did not return has not been read or seen.")
 
 
 def bindings(docs: Path | None) -> str:

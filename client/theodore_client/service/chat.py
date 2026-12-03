@@ -366,12 +366,22 @@ def desktop_call(service, params: dict) -> dict:
     for block in result.get("content") or []:
         if block.get("type") == "text":
             block["text"] = mcp.desktop_text(block["text"], begin=action == "begin" and not result.get("isError"))
-    # begin's answer ends with how the build skill is reached here (delivery facts only); no other answer gets anything
-    # of the client's: what comes next is the texts' own word.
+    # begin's answer ends with how the build skill is reached here (delivery facts only), and in Codex with how an answer
+    # reaches the model there; no other answer gets anything of the client's: what comes next is the texts' own word.
     if action == "begin" and not result.get("isError") and result.get("content"):
         first = result["content"][0]
         first["text"] = first["text"].rstrip("\n") + "\n\n" + chatbuild.BUILD_POINTER + "\n"
+        if _host() == "codex":
+            first["text"] += "\n" + chatbuild.CODEX_POINTER + "\n"
     return result
+
+
+def _host() -> str:
+    """The assistant this call serves: the host its relay's hello named, or else the call's THEODORE_HOST (a relay that
+    answers its calls itself, `mcp --for codex` with no service, names no host in its hello)."""
+    ctx = context.current()
+    host = getattr(ctx, "host", "") if ctx is not None else ""
+    return host if host and host != "unknown" else core.host_name()
 
 
 __all__ = ["call", "install", "session_closed", "contextlib"]

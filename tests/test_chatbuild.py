@@ -464,21 +464,24 @@ class Desktop(McpCase):
         folder = self.box.tmp / "Documents" / "Board"
         folder.mkdir(parents=True)
         pointer = chatbuild.BUILD_POINTER
-        self.assertIsNone(re.search(r"\b(then|next|after|once|first|steps?|until|before)\b", pointer, re.I), pointer)
-        self.assertNotIn("deck.js", pointer)
-        for verb in set(chatbuild.VERBS) - {"slide"}:          # "another slide, document or artifact tool"
-            self.assertIsNone(re.search(rf"\b{verb}\b", pointer), verb)
+        for fact in (pointer, chatbuild.CODEX_POINTER):     # Codex's: how an answer reaches the model there (codex-depth)
+            self.assertIsNone(re.search(r"\b(then|next|after|once|first|steps?|until|before)\b", fact, re.I), fact)
+            self.assertNotIn("deck.js", fact)
+            for verb in set(chatbuild.VERBS) - {"slide"}:          # "another slide, document or artifact tool"
+                self.assertIsNone(re.search(rf"\b{verb}\b", fact), verb)
         for flag in ("codex", "claude-desktop"):
             with self.subTest(flag):
                 server = self.server(args=("--for", flag), env={"HOME": str(self.box.tmp)})
                 begin = server.call("theodore", action="begin")["content"][0]["text"].rstrip()
-                self.assertTrue(begin.endswith(pointer), begin[-300:])
+                self.assertTrue(begin.endswith(pointer + ("\n\n" + chatbuild.CODEX_POINTER if flag == "codex" else "")),
+                                begin[-300:])
                 answers = [server.call("theodore", action="guide", section="craft"), server.call("theodore", action="manual"),
                            server.call("theodore", action="run", folder=str(folder), args=["render", "x"])]
                 for answer in answers:
                     text = "\n".join(b.get("text", "") for b in answer["content"] if b["type"] == "text")
                     self.assertNotIn("NEXT:", text)
                     self.assertNotIn(pointer, text)
+                    self.assertNotIn(chatbuild.CODEX_POINTER, text)
                     self.assertIsNone(re.search(r"once the reading is done|look at the slide images|write deck\.js", text), text[-400:])
                 server.close()
 

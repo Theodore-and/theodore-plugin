@@ -467,6 +467,33 @@ class ClaudeDesktop(McpCase):
         self.assertTrue(server.call("theodore", action="begin")["content"][0]["text"].startswith(ENTRY))
         server.close()
 
+    def test_in_codex_begin_ends_with_how_an_answer_reaches_the_model_and_nowhere_else(self):
+        """Lane codex-depth: in Codex every call runs inside a script, whose return is cut at its output limit. begin
+        says so after the build pointer, in Codex alone, through the service and in a relay that answers itself; every
+        other host's begin, and every other answer, is as it was."""
+        from theodore_client import chatbuild
+        self.assertEqual(chatbuild.CODEX_POINTER,
+                         "In Codex, an answer of this tool reaches you only as far as your script returns it, and what it "
+                         "returns is cut at the script's output limit: return each text whole, with the limit set above its "
+                         "length, and each picture as a picture. A text or a picture the script did not return has not been "
+                         "read or seen.")
+        self.sign_in()
+        self.api.guides["deck-design"][""] = ENTRY
+        self.api.guides["deck-design"]["craft"] = "CRAFT TEXT"
+        for env in ({}, {"THEODORE_RESIDENT": "0"}):
+            answers = {}
+            for host in ("claude-desktop", "codex"):
+                server = self.server(args=("--for", host), env=env)
+                answers[host] = (server.call("theodore", action="begin")["content"][0]["text"],
+                                 server.call("theodore", action="guide", section="craft")["content"][0]["text"])
+                server.close()
+            (desktop, desktop_craft), (codex, codex_craft) = answers["claude-desktop"], answers["codex"]
+            self.assertTrue(desktop.endswith("\n\n" + chatbuild.BUILD_POINTER + "\n"), env)
+            self.assertNotIn(chatbuild.CODEX_POINTER, desktop)
+            self.assertEqual(codex, desktop + "\n" + chatbuild.CODEX_POINTER + "\n", "the Claude app's begin, then the pointer")
+            self.assertEqual(codex_craft, desktop_craft, "no other answer changes")
+            self.assertNotIn(chatbuild.CODEX_POINTER, codex_craft)
+
     def test_without_the_flag_the_plugin_server_is_unchanged(self):
         server = self.server(args=("--for", "something-else"))
         self.assertEqual(sorted(t["name"] for t in server.send("tools/list")["result"]["tools"]),
