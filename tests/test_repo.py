@@ -322,8 +322,9 @@ class OwnedFolders(unittest.TestCase):
         from theodore_client import core
         want = set(core.OWNED)
         self.assertIn("work", want)
-        sh = re.search(r"for d in ([a-z. ]+); do", (SCRIPTS / "theodore").read_text(encoding="utf-8")).group(1).split()
-        self.assertEqual(set(sh), want, "the sh launcher's uninstall")
+        for path in (SCRIPTS / "theodore", ROOT / "install" / "install.sh"):
+            sh = re.search(r"for d in (bin [a-z. ]+); do", path.read_text(encoding="utf-8")).group(1).split()
+            self.assertEqual(set(sh), want, f"{path.name}'s uninstall")
         for path in (SCRIPTS / "theodore.cmd", ROOT / "install" / "install.cmd"):
             lists = [set(m.split()) for m in re.findall(r'set "OWNED_DIRS=([^"]+)"', path.read_text(encoding="utf-8"))]
             self.assertTrue(lists, path)

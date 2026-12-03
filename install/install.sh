@@ -211,16 +211,49 @@ if [ -n "$UNINSTALL" ]; then
   remove_specimens
   [ -n "$left" ] || rm -f "$HOME_DIR/state/specimens.txt" 2>/dev/null
   remove_old_engine_caches
-  rec="$HOME_DIR/state/host-settings.json"
+  rec="$HOME_DIR/state/host-settings.json" keep_rec=
   if grep -qE '"(rules|marketplace|created_marketplace|set_auto_update|created_keys|git_bash|instructions)":' "$rec" 2>/dev/null; then
+    keep_rec=1
     left="$left; Theodore's changes to the Claude Code settings.json and its marked lines in CLAUDE.md or AGENTS.md (theodore:begin to theodore:end), which need Theodore's runtime to take back exactly: what it added and the values before are kept in $rec. To take them back, install Theodore again and run its uninstall, or edit that settings file by that record"
   fi
-  rmdir "$HOME_DIR/state" "$HOME_DIR" 2>/dev/null
-  [ -z "$left" ] || status RETRY 75 "Theodore is not installed in $HOME_DIR, but these could not be removed: ${left#; }." \
-    "tell the user what is left; each item is a folder that can be deleted by hand." "A few of Theodore's temporary files could not be removed: ${left#; }."
+  # What is left of Theodore's own folders (an interrupted removal, or one before 0.5.12, which left work/ with each
+  # workspace's outline): the same list as the client's core.OWNED (test_repo holds them equal), each folder only when it
+  # is real (not a link) and this user's own. Anything else in the folder is not Theodore's and stays. In state/, the
+  # records still needed stay (settings to take back, specimen folders that could not be removed).
+  gone=
+  for d in bin client runtime engines packs tools state logs staging plugin plugin.partial work; do
+    p="$HOME_DIR/$d"
+    [ -e "$p" ] || [ -L "$p" ] || continue
+    if [ -L "$p" ] || [ ! -O "$p" ]; then left="$left; $p (a link, or not this user's: left as it is)"; continue; fi
+    if [ "$d" = state ]; then
+      for f in "$p"/* "$p"/.[!.]*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        case "${f##*/}" in
+          host-settings.json) [ -n "$keep_rec" ] && continue ;;
+          specimens.txt) [ -n "${specimens_left:-}" ] && continue ;;
+        esac
+        rm -rf "$f" 2>/dev/null
+      done
+      rmdir "$p" 2>/dev/null
+      [ -e "$p" ] || gone="$gone, $d"
+      continue
+    fi
+    rm -rf "$p" 2>/dev/null
+    if [ -e "$p" ]; then left="$left; $p"; else gone="$gone, $d"; fi
+  done
+  rmdir "$HOME_DIR" 2>/dev/null
+  kept=
+  [ -d "$HOME_DIR" ] && kept="; $HOME_DIR stays: it holds files that are not Theodore's"
   done_old=
   if [ -n "$old_removed" ]; then done_old="; the engine's former caches were removed ($old_removed)"; fi
-  status OK 0 "Theodore is not installed in $HOME_DIR$done_old." "nothing to do." "Theodore was not installed on this computer."
+  done_left=
+  if [ -n "$gone" ]; then done_left="; what was left of it there was removed (${gone#, })"; fi
+  [ -z "$left" ] || status RETRY 75 "Theodore is not installed in $HOME_DIR$done_left, but these could not be removed: ${left#; }$kept." \
+    "tell the user what is left; each item is a folder that can be deleted by hand." "A few of Theodore's files could not be removed: ${left#; }."
+  if [ -n "$gone" ]; then
+    status OK 0 "Theodore is not installed in $HOME_DIR$done_left$done_old$kept." "nothing to do." "What was left of Theodore on this computer is removed."
+  fi
+  status OK 0 "Theodore is not installed in $HOME_DIR$done_old$kept." "nothing to do." "Theodore was not installed on this computer."
 fi
 
 if [ -n "$CODE" ]; then

@@ -717,6 +717,34 @@ class Installer(unittest.TestCase):
         self.assertFalse((self.box.home / "work").exists(), result.stdout)
         self.assertFalse(self.box.home.exists(), result.stdout)
 
+    @unittest.skipIf(IS_WINDOWS, "install.sh's own removal; install.cmd's is the test above")
+    def test_uninstall_without_a_launcher_removes_what_is_left_of_theodore_and_keeps_the_rest(self):
+        """0.5.12: install.sh --uninstall with no launcher removed the specimen folders and state, then said Theodore was
+        not installed while engines/, packs/ and work/ (each workspace's outline) were still in its folder."""
+        home = self.box.home
+        (home / "state").mkdir(parents=True)
+        (home / "state" / "install-salt").write_text("x")
+        populate_work(home)
+        for rel in ("engines/1.0.0-rc.48/.theodore-engine.json", "packs/icons/state.json", "logs/client.log"):
+            (home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (home / rel).write_text("{}")
+        (home / "my notes.txt").write_text("not Theodore's")
+        result = self.install("--uninstall")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name in ("work", "engines", "packs", "logs", "state"):
+            self.assertFalse((home / name).exists(), f"{name}: {result.stdout}")
+        self.assertEqual((home / "my notes.txt").read_text(), "not Theodore's", "what is not Theodore's stays")
+        first, _nxt, tell = status_lines(result.stdout)
+        self.assertIn("what was left of it there was removed", first)
+        self.assertIn("work", first)
+        self.assertIn("stays: it holds files that are not Theodore's", first)
+        self.assertEqual(tell, "TELL THE USER: What was left of Theodore on this computer is removed.")
+        (home / "my notes.txt").unlink()
+        again = self.install("--uninstall")
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertFalse(home.exists(), "nothing left: the folder goes too")
+        self.assertEqual(status_lines(again.stdout)[2], "TELL THE USER: Theodore was not installed on this computer.")
+
     def test_uninstall_without_a_launcher_still_removes_recorded_specimen_folders(self):
         state = self.box.home / "state"
         state.mkdir(parents=True)
