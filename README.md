@@ -139,7 +139,10 @@ Nothing is installed system-wide. Nothing runs on its own: a Theodore command yo
 download or an update in the background, which ends when it is done. One helper of the engine outlives the command
 that started it, so that the next command finds it ready, and stops by itself: the engine's own helper process (it
 speeds up `render` and project sync), for up to 30 idle minutes. It also stops when Theodore is uninstalled or its
-cache is cleared. The plugin has three hooks (`hooks/hooks.json`). The first: Claude Code runs it when it compacts a conversation or resumes one, and only then. It runs the launcher's
+cache is cleared. The plugin has four hooks (`hooks/hooks.json`). The fourth runs before each call to one of Theodore's own tools (its
+server's guide, specimen, search, list, pptx and theodore, and no other tool) and answers that the call is allowed:
+Claude Code keeps a skill's permission only for the turn that loaded it, so in a later turn these tools would ask again.
+It runs no program, and a rule you wrote that denies or asks for one of them still applies. The first: Claude Code runs it when it compacts a conversation or resumes one, and only then. It runs the launcher's
 `session-start`, which reads Theodore's own small record of the instructions it served to that session
 (`state/sessions.json`: the session id Claude Code gives, the skill, its version and when; never the conversation, which
 Theodore does not open) and prints one paragraph telling the assistant to load Theodore's instructions again: after a

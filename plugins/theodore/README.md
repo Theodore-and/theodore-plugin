@@ -26,6 +26,9 @@ your session. High effort uses more of your AI plan than the default.
 - **One hook** (`hooks/hooks.json`, Claude Code only): after a conversation is compacted or resumed, it runs the
   launcher's `session-start`, which reads Theodore's own record of the instructions it served to that session and
   prints one paragraph saying to load them again. It reads nothing of the conversation and sends nothing about it.
+- **A permission hook** (`hooks/hooks.json`, Claude Code only): before a call to one of Theodore's own tools (guide,
+  specimen, search, list, pptx, theodore; no other tool), it answers that the call is allowed, so they do not ask again
+  after the turn that loaded Theodore's skill. It runs no program; a deny or ask rule of yours still applies.
 - **A prompt hook and a turn-end hook** (`hooks/hooks.json`, Claude Code only): at each message you send and at the end
   of each reply, they check in the shell that the file `state/share-conversations` in Theodore's folder is absent and
   end, starting nothing. Only if you switched sharing your requests on in the portal's Settings (off unless you do) is

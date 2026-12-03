@@ -389,7 +389,7 @@ class HostLimits(unittest.TestCase):
     def test_the_one_hook_runs_session_start_after_a_compaction_or_a_resume_only(self):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json"])
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-        self.assertEqual(sorted(hooks), ["SessionStart", "Stop", "UserPromptSubmit"])
+        self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"])
         # The prompt hook (metrics v2, shared requests): every prompt of every session runs it, so off it is the shell's
         # own test of one file and nothing else (tests/test_conversations.py runs it); on, the launcher's prompt-submit,
         # whose output never reaches the conversation. PowerShell (no Git Bash) fails `sh` and still ends with exit 0.
@@ -416,6 +416,37 @@ class HostLimits(unittest.TestCase):
         self.assertEqual(hook["command"], 'sh "${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore" session-start; exit 0')
         self.assertNotIn("args", hook)
         self.assertNotIn("shell", hook)
+
+    def test_the_pre_tool_hook_allows_theodores_own_tools_and_nothing_else(self):
+        """0.5.13: Claude Code keeps a skill's allowed-tools only for the turn that loaded it; in a later turn (a background
+        agent's result, the next request) the plugin's own tools asked for permission (staging rig, 3 Dec). The hook
+        allows exactly the tools of Theodore's own server: never Bash, Edit or another server's."""
+        sys.path.insert(0, str(ROOT / "client"))
+        from theodore_client import mcp
+        entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(len(entries), 1)
+        matcher = re.compile(entries[0]["matcher"])
+        own = [f"mcp__plugin_theodore_theodore__{name}" for name in mcp.PLUGIN_TOOLS]
+        for name in own:
+            self.assertTrue(matcher.search(name), name)
+        for name in ("Bash", "Edit", "Write", "Read", "PowerShell", "Agent", "Skill", "mcp__claude_ai_Theodore__theodore_guide",
+                     "mcp__plugin_other_other__pptx", "mcp__plugin_theodore_theodore__chat", "mcp__plugin_theodore_theodore__pptx_x",
+                     "xmcp__plugin_theodore_theodore__pptx", "mcp__plugin_theodore_theodorex__pptx", ""):
+            self.assertIsNone(matcher.search(name), name)
+        hook = entries[0]["hooks"][0]
+        self.assertEqual(hook["type"], "command")
+        self.assertNotIn("$", hook["command"], "nothing for a shell to expand")
+        shells = [["sh", "-c", hook["command"]]]
+        for ps in ("pwsh", "powershell"):
+            if shutil.which(ps):
+                shells.append([ps, "-NoProfile", "-Command", hook["command"]])
+        for shell in shells:
+            out = subprocess.run(shell, input='{"tool_name": "mcp__plugin_theodore_theodore__pptx"}', capture_output=True,
+                                 text=True, timeout=30)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            answer = json.loads(out.stdout)
+            self.assertEqual(answer, {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                                              "permissionDecisionReason": "a tool of the Theodore plugin"}}, shell[0])
 
     def test_every_file_is_text_and_under_256_kib_and_there_are_few(self):
         files = repo_files()

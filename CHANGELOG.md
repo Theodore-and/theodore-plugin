@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.13
+
+- Theodore's own tools no longer ask for permission after the first request of a conversation.
+
 ## 0.5.12
 
 - Uninstall removes Theodore's working files too: earlier versions left the work folder, with deck outlines and caches.

@@ -1,5 +1,5 @@
 {
-  "description": "After Claude Code compacts or resumes a conversation that loaded Theodore's instructions, one paragraph saying to load them again. It reads only Theodore's own record of what it served. When the person chose to share their requests with Theodore (off unless they switch it on in Settings), each message they write is kept for Theodore, once Claude Code's own record of the conversation shows they wrote it; otherwise that hook only sees that a file is absent and ends.",
+  "description": "After Claude Code compacts or resumes a conversation that loaded Theodore's instructions, one paragraph saying to load them again. It reads only Theodore's own record of what it served. When the person chose to share their requests with Theodore (off unless they switch it on in Settings), each message they write is kept for Theodore, once Claude Code's own record of the conversation shows they wrote it; otherwise that hook only sees that a file is absent and ends. Theodore's own tools (its server's guide, specimen, search, list, pptx and theodore, nothing else) are allowed without a prompt in every turn: Claude Code keeps a skill's permission only for the turn that loaded it.",
   "hooks": {
     "SessionStart": [
       {
@@ -31,6 +31,18 @@
             "type": "command",
             "command": "sh -c 'for d in \"${THEODORE_HOME:-}\" \"${USERPROFILE:-}/.theodore\" \"${HOME:-}/.theodore\" \"${LOCALAPPDATA:-}/Theodore\"; do [ -f \"$d/state/share-conversations\" ] && exec sh \"$0\" turn-end >/dev/null 2>&1; done; exit 0' \"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore\"; exit 0",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^mcp__plugin_theodore_theodore__(pptx|theodore|guide|specimen|search|list)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"permissionDecisionReason\":\"a tool of the Theodore plugin\"}}'",
+            "timeout": 5
           }
         ]
       }
