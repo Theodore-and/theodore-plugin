@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 
 const PLUGIN_TOOLS: &str = include_str!("../assets/mcp-tools.json");
 const CHAT_TOOLS: &str = include_str!("../assets/chat-tools.json");
+/// The client's words for the person's choice and where it is recorded (front/assets/chat-instructions.json).
+const CHAT_INSTRUCTIONS: &str = include_str!("../assets/chat-instructions.json");
 /// The protocol versions the client's own server accepts (mcp.py PROTOCOL_VERSIONS); the first is the default.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_PICTURES: usize = 12;
@@ -92,6 +94,35 @@ fn host_for(for_host: Option<&str>, client: &str) -> &'static str {
         _ if lowered.contains("codex") => "codex",
         _ => "unknown",
     }
+}
+
+/// What the client's server tells a Claude app client (its chat, Cowork) in `initialize` (mcp.chat_instructions): the
+/// person's choice of Theodore in the client's words (routing.CHAT_TEXT), while the choice stands on this computer: the
+/// block Theodore wrote in Claude's instructions file is still there (routing.chosen). Claude Code and Codex read the same
+/// choice from their own instructions files and get nothing here. The client's server also says nothing while it is
+/// blocked or is the app's silent entry; the front is neither: it serves the installation its launch.json names, and
+/// lists the chat's tool to every Claude app client.
+pub fn chat_instructions(home: &Path, client: &str) -> Option<String> {
+    if !is_claude_app(client) {
+        return None;
+    }
+    let asset = json::parse(CHAT_INSTRUCTIONS).ok()?;
+    let field = |name: &str| asset.get(name).and_then(Json::as_str);
+    let text = field("instructions")?;
+    chosen(home, field("record")?, field("assistant")?, field("begin")?, field("end")?).then(|| text.to_string())
+}
+
+/// routing.chosen: `<home>/state/host-settings.json` records the instructions file Theodore wrote its block in for the
+/// assistant, and that file, read as UTF-8, holds the begin marker with the end marker after it. False when anything
+/// cannot be read.
+fn chosen(home: &Path, record: &str, assistant: &str, begin: &str, end: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(home.join("state").join("host-settings.json")) else { return false };
+    let Ok(settings) = json::parse(&text) else { return false };
+    let path = settings.get(record).and_then(|r| r.get(assistant)).and_then(|e| e.get("path")).and_then(Json::as_str);
+    let Some(path) = path.filter(|p| !p.is_empty()) else { return false };
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let Ok(file) = String::from_utf8(bytes) else { return false };
+    file.find(begin).is_some_and(|at| file[at..].contains(end))
 }
 
 pub fn static_tools(chat: bool) -> Vec<Json> {
@@ -351,6 +382,7 @@ impl Relay {
         let version = info.and_then(|i| i.get("version")).and_then(Json::as_str).unwrap_or("").to_string();
         let asked = params.get("protocolVersion").and_then(Json::as_str).unwrap_or("");
         let protocol = if PROTOCOL_VERSIONS.contains(&asked) { asked } else { PROTOCOL_VERSIONS[0] };
+        let instructions = chat_instructions(&self.home, &name);
         let start = {
             let mut st = lock(&self.st);
             st.chat = self.opts.for_host.is_some() || is_claude_app(&name);
@@ -367,10 +399,13 @@ impl Relay {
             st.connector = true;
             start
         };
-        let result = Json::obj()
+        let mut result = Json::obj()
             .with("protocolVersion", protocol.into())
             .with("capabilities", Json::obj().with("tools", Json::obj().with("listChanged", Json::Bool(true))))
             .with("serverInfo", Json::obj().with("name", "theodore".into()).with("version", crate::VERSION.into()));
+        if let Some(text) = instructions {
+            result.set("instructions", Json::Str(text));
+        }
         self.emit(&response(&id, result));
         if start {
             let me = Arc::clone(self);
@@ -1029,6 +1064,41 @@ mod tests {
         let chat = static_tools(true);
         assert_eq!(chat.len(), 1);
         assert_eq!(chat[0].get("name").and_then(Json::as_str), Some("theodore"));
+    }
+
+    #[test]
+    fn the_persons_choice_for_the_apps_chats() {
+        let home = std::env::temp_dir().join(format!("theodore-front-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("state")).unwrap();
+        let claude_md = home.join("CLAUDE.md");
+        let record = |value: &str| std::fs::write(home.join("state").join("host-settings.json"), value).unwrap();
+        let path = json::Json::str(claude_md.to_string_lossy()).dump();
+        let text = json::parse(CHAT_INSTRUCTIONS).unwrap().get("instructions").and_then(Json::as_str).unwrap().to_string();
+        assert_eq!(chat_instructions(&home, "claude-ai"), None, "nothing recorded");
+        record(&format!(r#"{{"instructions": {{"claude": {{"path": {path}, "version": 2}}}}}}"#));
+        let cases: [(&[u8], bool); 6] = [
+            (b"# mine\n\n<!-- theodore:begin -->\nThe user chose Theodore.\n<!-- theodore:end -->\n", true),
+            (b"<!-- theodore:begin -->x<!-- theodore:end -->", true),
+            (b"<!-- theodore:end -->\n<!-- theodore:begin -->\n", false),
+            (b"<!-- theodore:begin -->\n", false),
+            (b"", false),
+            (b"\xff<!-- theodore:begin --><!-- theodore:end -->", false),
+        ];
+        for (content, said) in cases {
+            std::fs::write(&claude_md, content).unwrap();
+            assert_eq!(chat_instructions(&home, "claude-ai"), said.then(|| text.clone()), "{}", String::from_utf8_lossy(content));
+            assert_eq!(chat_instructions(&home, "local-agent-mode-x"), said.then(|| text.clone()));
+            assert_eq!(chat_instructions(&home, "claude-code"), None);
+            assert_eq!(chat_instructions(&home, "codex-mcp-client"), None);
+        }
+        std::fs::write(&claude_md, b"<!-- theodore:begin --><!-- theodore:end -->").unwrap();
+        for settings in [r#"{"instructions": {"codex": {}}}"#, r#"{"instructions": []}"#, r#"{"instructions": {"claude": {"path": 5}}}"#,
+                         r#"{"instructions": {"claude": {"path": ""}}}"#, "\u{feff}{}", "not json"] {
+            record(settings);
+            assert_eq!(chat_instructions(&home, "claude-ai"), None, "{settings}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
