@@ -29,7 +29,9 @@ from . import cleanup, endpoint, folders, frames, router as routing, sessions as
 # takes up to 10 s to stop) have all ended 2 minutes after it (PLAN §3 A; DESIGN §3.5 "after 2 minutes").
 LINGER_S = float(os.environ.get("THEODORE_SERVICE_LINGER_S") or 100.0)
 IDLE_S = float(os.environ.get("THEODORE_SERVICE_IDLE_S") or 600.0)       # with no relay attached, after the last request
-TICK_S = 0.5
+TICK_S = 0.5                      # the clock while a call runs (its progress frames, its ceiling)
+IDLE_TICK_S = 2.0                 # and while none runs: a home moved, a newer client, the idle end (3 Dec CPU matrix:
+                                  # the service woke twice a second all session long for checks that wait seconds)
 API_WARM_WAIT_S = 1.5             # a session's first request waits this long at most for the connections opened at start
 API_FRESH_S = 60.0                # a session opening later than this after them tops the kept connections up again
 HANDOVER_CAP_S = 900.0             # a hand-over waits for calls in flight at most this long (a stuck call)
@@ -104,6 +106,7 @@ class Service:
         self.draining = False
         self.handed_over = bool(os.environ.pop(HANDOVER_ENV, None))     # started by a hand-over: an update is under way
         self.stopping = threading.Event()
+        self.tick_now = threading.Event()   # a call came in: the clock ticks at once, then at TICK_S while it runs
         self.exit_code = 0
         self.clients: set[Client] = set()
         self.clients_lock = threading.Lock()
@@ -232,6 +235,7 @@ class Service:
         self.log(f"stopping: {reason}")
         self.draining = True
         self.stopping.set()
+        self.tick_now.set()
         with contextlib.suppress(Exception):
             self.listener.close(unlink=unlink)
 
@@ -437,8 +441,21 @@ class Service:
 
     # --- the clock: progress, lifetime, updates -------------------------------------------------------------------------
 
+    def _tick_wait(self) -> float:
+        """Seconds to the next tick: TICK_S while a call runs, else IDLE_TICK_S, never past the idle end."""
+        if self.router.running:
+            return TICK_S
+        deadline = self.idle_deadline()
+        if deadline is None:
+            return IDLE_TICK_S
+        return max(0.05, min(IDLE_TICK_S, deadline - time.monotonic()))
+
     def _tick_loop(self) -> None:
-        while not self.stopping.wait(TICK_S):
+        while True:
+            self.tick_now.wait(self._tick_wait())
+            self.tick_now.clear()
+            if self.stopping.is_set():
+                break
             try:
                 self.router.tick()
                 if not self.draining:
@@ -522,6 +539,7 @@ class Service:
         while self.router.running and time.monotonic() < deadline:
             time.sleep(0.05)
         self.stopping.set()
+        self.tick_now.set()
 
 
 class _LogStream:

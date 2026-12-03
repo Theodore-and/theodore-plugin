@@ -32,6 +32,7 @@ HEARTBEAT_EVERY_S = 600.0
 POOL_EVERY_S = 10.0
 MARKERS_EVERY_S = 86400.0
 PRUNE_EVERY_S = 86400.0            # the engine's store and caches (`pptx cache prune`; lane E's store.prune), daily
+MOST_WAIT_S = 10.0                 # the clock's longest sleep (the shortest job's period)
 
 
 class Timers:
@@ -58,16 +59,38 @@ class Timers:
     def start(self) -> None:
         from .. import install
         self._due = threading.Event()
-        install.set_update_hook(self._due.set)      # every call's due check wakes this clock instead of a job
+        self._wake = threading.Event()
+        install.set_update_hook(self._woken)        # every call's due check wakes this clock instead of a job
         threading.Thread(target=self._loop, name="service-timers", daemon=True).start()
 
     def stop(self) -> None:
         from .. import install
         install.set_update_hook(None)
         self._stop.set()
+        wake = getattr(self, "_wake", None)
+        if wake is not None:
+            wake.set()
+
+    def _woken(self) -> None:
+        self._due.set()
+        self._wake.set()
+
+    def next_wait(self) -> float:
+        """Seconds until the next job is due (10 s at most): the clock sleeps until then or until a call wakes it, not
+        a second at a time (3 Dec CPU matrix: its shortest job runs every 10 s)."""
+        now = time.monotonic()
+        return max(0.05, min(MOST_WAIT_S, min(job[2] for job in self._jobs) - now))
 
     def _loop(self) -> None:
-        while not self._stop.wait(1.0):
+        while not self._stop.is_set():
+            wake = getattr(self, "_wake", None)
+            if wake is not None:
+                wake.wait(self.next_wait())
+                wake.clear()
+            elif self._stop.wait(self.next_wait()):
+                break
+            if self._stop.is_set():
+                break
             if not self.service.home_present():
                 continue                # removed (an uninstall): the service is stopping, and nothing writes it again
             now = time.monotonic()
