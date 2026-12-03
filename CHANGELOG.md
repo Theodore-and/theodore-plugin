@@ -1,12 +1,22 @@
 # Changes
 
-## Unreleased (0.5.14)
+## 0.5.14
 
 - Setting Theodore up asks for one approval instead of five on Windows, and one instead of two on macOS and Linux
   (with the sentence from your Theodore home page, which now carries your computer's install command). Each install
   command is one line on every system: it downloads the installer, checks it against the SHA-256 written in the line
   and runs it only when they match. Windows used two separate commands since 0.4.0, and assistants read the downloaded
   installer between them.
+
+- Theodore's welcome, `theodore hosts register` and `theodore doctor` say how to reach it from the Claude app's chats:
+  where the app is on the computer and your Claude account lacks Theodore's plugin, they give the one claude.ai link
+  that adds it, and they say plainly what works there (chats while the app is open on this computer; a file attached
+  to a chat is not reachable yet: name the folder it is in). A copy of the plugin on your Claude account that is older
+  than the current one is named, with "Sync automatically" to keep it up to date.
+- When Claude Code resumes or compacts a conversation that never used Theodore, Theodore's hook ends at once instead
+  of starting its runtime (it took 12 seconds on some Windows computers, past the hook's limit).
+- Theodore's own daily cache clean-up no longer counts as your activity, and a session the Claude app opens in
+  Windows' own folder is no longer watched for decks.
 
 ## 0.5.13
 
