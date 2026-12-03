@@ -280,6 +280,9 @@ class Router:
             self.calls[key] = call
             self.running += 1
             self.last_request = time.monotonic()
+            tick_now = getattr(self.service, "tick_now", None)
+            if tick_now is not None:
+                tick_now.set()                      # the clock's call-time pace starts with the call
             if self.busy_from is None:
                 self.busy_from = time.time()
             if self.service.relays_attached() == 0:
