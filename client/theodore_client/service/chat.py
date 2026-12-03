@@ -366,12 +366,11 @@ def desktop_call(service, params: dict) -> dict:
     for block in result.get("content") or []:
         if block.get("type") == "text":
             block["text"] = mcp.desktop_text(block["text"], begin=action == "begin" and not result.get("isError"))
-    if not result.get("isError") and result.get("content"):
-        if action == "begin":
-            first = result["content"][0]
-            first["text"] = first["text"].rstrip("\n") + "\n\n" + chatbuild.BUILD_POINTER + "\n"
-        elif action in ("guide", "specimen", "search"):
-            result["content"].append({"type": "text", "text": chatbuild.THEN_BUILD})
+    # begin's answer ends with how the build skill is reached here (delivery facts only); no other answer gets anything
+    # of the client's: what comes next is the texts' own word.
+    if action == "begin" and not result.get("isError") and result.get("content"):
+        first = result["content"][0]
+        first["text"] = first["text"].rstrip("\n") + "\n\n" + chatbuild.BUILD_POINTER + "\n"
     return result
 
 

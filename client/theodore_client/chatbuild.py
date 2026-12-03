@@ -436,18 +436,67 @@ def _node_option(flag: str, value: str) -> str:
     return f'{flag}="' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def font_dirs() -> list[Path]:
-    """The font folders the engine's text measurement looks in first (pptxgenjs_helpers/text.js), those that exist:
-    readable, so a font is found without fc-match."""
+# The engine's own list of the font folders its renderer and text measurement read (render/fonts.js fontDirs), asked of
+# its Node once per engine and environment. A copy kept only here drifted from it: a Windows chat's Node was allowed
+# C:\Windows\Fonts, the engine opened %WINDIR%\Fonts (C:\WINDOWS\Fonts), and Office's cloud fonts (Aptos) were never
+# allowed, so a chat's every picture had no text and nothing said so (a Codex user, 29 Nov 2026: 14 faces of 896).
+ENGINE_FONTS_JS = ("skills", "pptx", "scripts", "pptx_runtime", "js", "render", "fonts.js")
+_FONT_ENV = ("WINDIR", "SystemRoot", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "HOME", "USERPROFILE")
+_ENGINE_FONT_DIRS: dict[tuple, list[str]] = {}
+
+
+def engine_font_dirs(directory: Path | None) -> list[str]:
+    """The font folders the engine in `directory` reads, as its Node spells them in this environment; empty when they
+    cannot be asked (an engine without that file, a Node that does not start). Kept in memory: one Node start per
+    engine and environment."""
+    if directory is None:
+        return []
+    key = (str(directory), *(os.environ.get(name) or "" for name in _FONT_ENV))
+    if key in _ENGINE_FONT_DIRS:
+        return _ENGINE_FONT_DIRS[key]
+    script = directory.joinpath(*ENGINE_FONTS_JS)
+    node = directory / ".runtime" / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
+    found: list[str] = []
+    if _is_file(script) and _is_file(node):
+        env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+        try:
+            done = subprocess.run([str(node), "-e", "process.stdout.write(JSON.stringify(require(process.argv[1]).fontDirs()))",
+                                   str(script)], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+            value = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else []
+            found = [v for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            found = []
+    _ENGINE_FONT_DIRS[key] = found
+    return found
+
+
+def font_dirs(directory: Path | None = None) -> list[Path]:
+    """The font folders a chat's Node may read: the engine's own list (engine_font_dirs) and the same folders known
+    here (for an engine that cannot be asked), those that exist, each in the spelling the engine opens it by and as its
+    real path. Node's permission model matches a path as written: on Windows %WINDIR% is often C:\\WINDOWS, whose real
+    path is C:\\Windows."""
     home = Path.home()
     if sys.platform == "darwin":
-        dirs = [Path(f"/Applications/Microsoft {app}.app/Contents/Resources/DFonts") for app in ("Word", "Excel", "PowerPoint")]
-        dirs += [home / "Library" / "Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts")]
+        dirs = [Path(f"/Applications/Microsoft {app}.app/Contents/Resources/DFonts") for app in ("PowerPoint", "Word", "Excel")]
+        dirs += [home / "Library" / "Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"),
+                 Path("/System/Library/Fonts"), home / "Library" / "Group Containers" / "UBF8T346G9.Office" / "FontCache" / "4" / "CloudFonts"]
     elif core.IS_WINDOWS:
-        dirs = [Path(os.environ.get("WINDIR") or "C:\\Windows") / "Fonts", home / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"]
+        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        windirs = [os.environ.get(name) for name in ("WINDIR", "SystemRoot") if os.environ.get(name)] or ["C:\\Windows"]
+        dirs = [Path(w) / "Fonts" for w in windirs]
+        dirs += [local / "Microsoft" / "Windows" / "Fonts", home / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"]
+        dirs += [Path(pf) / "Microsoft Office" / "root" / "vfs" / "Fonts" / "private"
+                 for pf in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")) if pf]
+        dirs += [local / "Microsoft" / "FontCache" / "4" / "CloudFonts"]
     else:
-        dirs = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts", home / ".local" / "share" / "fonts"]
-    return [_real(d) for d in dirs if d.is_dir()]
+        dirs = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".local" / "share" / "fonts", home / ".fonts"]
+    dirs += [Path(d) for d in engine_font_dirs(directory)]
+    out: dict[str, Path] = {}           # by the path as written: Windows' Path compares C:\WINDOWS and C:\Windows equal
+    for d in dirs:
+        if _is_dir(d):
+            for spelling in (Path(os.path.abspath(d)), _real(d)):
+                out.setdefault(str(spelling), spelling)
+    return list(out.values())
 
 
 def node_options(reads, writes) -> str:
@@ -518,7 +567,7 @@ def restricted_env(directory: Path, folder: Path) -> dict:
         reads.append(runtime)
     writes = [base, folder, cache_root()]
     cache_root().mkdir(parents=True, exist_ok=True)
-    reads += font_dirs()
+    reads += font_dirs(directory)
     env["NODE_OPTIONS"] = node_options(reads, writes)
     env["THEODORE_NODE_ADDON_ROOTS"] = str(runtime / "node_modules") if runtime else ""
     env["THEODORE_NODE_SCRIPT_ROOT"] = str(_real(directory / "skills"))
@@ -825,36 +874,19 @@ def _run_call(*args: str) -> str:
 
 
 def next_step(args: list[str], output: str, code: int) -> str:
-    """What the chat does after this command, said in the answer itself: a chat is steered only by what the tool
-    returns, so every step names the next one, through to the delivered file."""
-    verb = args[0] if args else ""
-    workspace = next((a for a in args[1:] if not a.startswith("-") and _is_dir(a) and _is_dir(Path(a) / ".pptx-state")), None)
-    if verb == "start" and code == 0:
-        workspace = _field(output, "WORKSPACE") or workspace
-        return (f'write each slide\'s block in {workspace}/deck.js as the design note and the build instructions say (action "read" '
-                f'it first, then "edit" or "write"; read the build API where the manual points to it), then '
-                f'{_run_call("apply", workspace or "<workspace>")}. The deck is built here, on this computer, never with another slide tool.')
-    if verb == "apply":
-        if code == 0:
-            return (f"look at every slide image above against the design note and fix what is plainer, misplaced or cut off in "
-                    f'deck.js (action "edit"), then apply again. When every slide holds, review the deck as the instructions say, '
-                    f"then {_run_call('finish', workspace or '<workspace>')}.")
-        return 'fix what the output names in deck.js (action "edit"), then run the same apply again.'
-    if verb == "finish":
-        if code == 0:
-            delivered = None
-            with contextlib.suppress(ValueError, AttributeError):
-                delivered = json.loads(output[output.index("{"):]).get("delivered", {}).get("output")
-            # Not for a person who already has the preference: the tool cannot know, the assistant does (it was named).
-            tip = delivery_tip()
-            tip = f" If the user had to name Theodore in their request to get this deck, add: {tip}" if tip else ""
-            return (f"tell the user, in one line: Your deck is saved on this computer at {delivered or 'the OUTPUT path above'}."
-                    f"{tip} "
-                    f'Show it in Finder or Explorer (action "reveal") only if the user asks.')
-        return "fix what finish names (in deck.js or the note), apply again, then finish again."
-    if verb == "render" and code == 0:
-        return "look at the images; fix in deck.js, then apply again."
-    return ""
+    """What a chat's answer adds after an engine command: only where a delivered deck is (a chat cannot attach a file
+    on this computer) and, for the Claude app's first decks, the sentence that has it use Theodore without being named.
+    What to do after any command comes from the texts and the engine's own answer, as in Claude Code: a step list here
+    once replaced theirs (a Codex user, 29 Nov 2026: start, deck.js, apply, look, finish; `pptx prepare` never ran)."""
+    if not args or args[0] != "finish" or code != 0:
+        return ""
+    delivered = None
+    with contextlib.suppress(ValueError, AttributeError):
+        delivered = json.loads(output[output.index("{"):]).get("delivered", {}).get("output")
+    # Not for a person who already has the preference: the tool cannot know, the assistant does (it was named).
+    tip = delivery_tip()
+    tip = f" If the user had to name Theodore in their request to get this deck, add: {tip}" if tip else ""
+    return f"tell the user where the deck is saved on this computer: {delivered or 'the OUTPUT path above'}.{tip}"
 
 
 def _folder_of(paths) -> str | None:
@@ -985,17 +1017,19 @@ def reveal(path_in, folder_in) -> dict:
 # --- the build instructions for a chat ----------------------------------------------------------------------------------
 
 FILE_ACTIONS = ("run", "read", "write", "edit", "list", "reveal")
-# Appended to begin's answer: where "the build skill" is in a chat.
-BUILD_POINTER = ('How the deck is built here: the build skill this guidance names is Theodore\'s engine on this computer, run '
-                 'through this same tool, and the deck is delivered as a PowerPoint file in the user\'s folder. Never build '
-                 'it with another slide, document or artifact tool, and never with code of your own. Steps: read what this '
-                 'guidance requires (action "guide"), open its sheets (action "specimen"), write the design note, then call '
-                 f'{TOOL} with action "manual" once and follow it: start the deck with the note (action "run"), write deck.js, '
-                 'apply, look at the slide images it returns, fix, finish. Pass folder: the full path on this computer of the '
-                 'folder the user named or attached; with none, leave folder out (Theodore\'s default folder).')
-# Ends every guidance section and specimen answer: the way on to the build.
-THEN_BUILD = (f'Then, once the reading is done and the design note is written: {TOOL} with action "manual", and build with '
-              'Theodore\'s engine as it says (never with another slide tool).')
+# Appended to begin's answer: the delivery facts the texts cannot know here. How the build skill they name is reached
+# through this one tool and how its commands are written, which folder is the deck's, and that no other tool builds it.
+# Nothing about what to do or when: that comes from the texts themselves (deck-design's and the build skill's), unchanged,
+# as in Claude Code. A step list here once replaced theirs (a Codex user, 29 Nov 2026: read, note, manual, start,
+# deck.js, apply, look, fix, finish, repeated after every section; the lead followed it and `pptx prepare` never ran).
+BUILD_POINTER = ('How the build skill these texts name is reached here: it is Theodore\'s engine on this computer, run through '
+                 'this same tool. Its manual is action "manual", and any other text of it is action "guide" with that text\'s '
+                 'name as section. A command written `pptx <verb> <args>` is action "run" with args ["<verb>", "<args>", ...] '
+                 '(one item per argument, without "pptx"), and text it reads on standard input goes in stdin. folder is the '
+                 'deck\'s folder: the full path on this computer of the folder the user named or attached; with none, leave '
+                 'folder out (Theodore\'s default folder). The deck is delivered there as a PowerPoint file; never build it with '
+                 'another slide, document or artifact tool, or with code of your own.')
+
 
 def bindings(docs: Path | None) -> str:
     """The adapter: how the build instructions' commands and files are reached through the one tool."""
@@ -1036,8 +1070,4 @@ def manual(role: str | None = None) -> dict:
     text = "\n".join(out)
     if "Bindings (this chat)" not in text:
         text = bindings(docs) + "\n\n" + text
-    text = text.rstrip("\n") + ("\n\nNEXT: " + _run_call("start", "--blank", "--name", "<deck name>", "--brief", "<one paragraph>",
-                                                         "--storyline", "-") + ' with the design note as stdin and folder set '
-                                 '(or --template "<template.pptx>" / --from "<deck.pptx>" in place of --blank, as the table above '
-                                 'says). Its answer names the workspace and the next step.\n')
     return {"content": [{"type": "text", "text": text}]}

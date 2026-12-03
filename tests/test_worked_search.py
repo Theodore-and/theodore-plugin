@@ -312,10 +312,10 @@ class Chat(SearchCase):
                 self.assertEqual((props["slides"]["maxItems"], props["sheet"]["maxItems"]), (20, 10))
                 rows = server.call("theodore", action="search", slides=[slide("s1")])
                 self.assertTrue(text_of(rows).startswith("slide s1\n1. worked-zz-sample-03\n"), text_of(rows))
-                self.assertEqual(rows["content"][-1]["text"], chatbuild.THEN_BUILD)
+                self.assertNotIn("manual", rows["content"][-1]["text"], "the rows as they are: no step of the client's")
                 result = server.call("theodore", action="specimen", sheet=[{"id": "s1", "names": [NAMES[0]]}])
                 cells = [NAMES[0]] + NAMES[2:10]
-                self.assertEqual([b["type"] for b in result["content"]], ["text", "image", "text"])
+                self.assertEqual([b["type"] for b in result["content"]], ["text", "image"], "the sheet as it is: no step of the client's")
                 self.assertEqual(result["content"][0]["text"], "s1: " + ", ".join(f"{i}. {n}" for i, n in enumerate(cells, 1)))
                 self.assertEqual(base64.b64decode(result["content"][1]["data"]), contact_sheet(cells))
                 self.assertEqual(self.api.sheet_bodies[-1]["slides"][0]["fill"], NAMES[2:11], "fill from this chat's search")

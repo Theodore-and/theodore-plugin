@@ -17,6 +17,10 @@
   of starting its runtime (it took 12 seconds on some Windows computers, past the hook's limit).
 - Theodore's own daily cache clean-up no longer counts as your activity, and a session the Claude app opens in
   Windows' own folder is no longer watched for decks.
+- In Codex and in the Claude app's chats and Cowork, Theodore follows its full design method: these routes added a
+  shorter build loop of their own to the design guidance, and the assistant followed it instead of the method.
+- On Windows, slide pictures made from Codex and the Claude app have their text again: these routes could not read
+  the system's and Office's font folders. Decks made there are labelled with the assistant that made them.
 
 ## 0.5.13
 

@@ -69,6 +69,7 @@ FOR: str | None = None              # set by serve(): None for the plugin's serv
 # Code's "claude-code", or its agent mode, "local-agent-mode-...") is a chat; every other client keeps the plugin's
 # tools as before (Claude Code, Codex, tests, anything unknown).
 SILENT = False                      # Theodore's entry in an app whose account has Theodore's plugin: no tools
+CLIENT_NAME = ""                    # the client's name at initialize (clientInfo.name)
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
 DESKTOP_ACTIONS = ("begin", "guide", "specimen", "search", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
                    "preference_list", "preference_add", "preference_remove", "check")
@@ -279,8 +280,9 @@ def _client_mode(info) -> None:
     """The server learns who started it: a coding host keeps the plugin's tools; a chat gets the chat's one tool. In the
     Claude app the account's plugin is Theodore's one server: Theodore's own entry gives no tool when the signed-in
     account has the plugin (desktop.account_plugin_present), and the plugin's server always serves."""
-    global FOR, SILENT
+    global CLIENT_NAME, FOR, SILENT
     name = str((info or {}).get("name") or "") if isinstance(info, dict) else ""
+    CLIENT_NAME = name[:100]
     core.log(f"mcp initialize: client {name[:60] or 'unnamed'} (for {FOR or 'plugin'})")
     chatbuild.APP_CLIENT = chatbuild.is_claude_app(name)
     if not chatbuild.APP_CLIENT:
@@ -373,8 +375,13 @@ class Relay:
         return env
 
     def host(self) -> str:
+        """The assistant this server serves. On the chat route its process cannot tell (neither Codex nor the Claude app
+        sets anything a command could read), so it is what started it: `--for codex`, the Claude app's agent mode
+        (Cowork: a client named "local-agent-mode-..."), or its chat."""
         if FOR == DESKTOP:
-            return "codex" if FOR_HOST == CODEX else "claude-desktop"
+            if FOR_HOST == CODEX:
+                return "codex"
+            return "cowork" if CLIENT_NAME.lower().startswith("local-agent-mode") else "claude-desktop"
         return {"codex": "codex", "claude-code": "claude-code"}.get(core.host_name(), "unknown")
 
     # --- output -------------------------------------------------------------------------------------------------------
@@ -584,6 +591,9 @@ class Relay:
         if method == "initialize":
             params = message.get("params") or {}
             _client_mode(params.get("clientInfo"))
+            if FOR == DESKTOP and not os.environ.get("THEODORE_HOST"):
+                # the chat route's host for every call (usage events and the engine's ledger carry it); "other" before
+                self.env["THEODORE_HOST"] = self.host()
             asked = str(params.get("protocolVersion") or "")
             result = {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                       "capabilities": {"tools": {"listChanged": True}},

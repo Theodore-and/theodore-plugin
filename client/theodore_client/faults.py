@@ -2,7 +2,8 @@
 redaction (commands.scrub), the same /v1/reports with origin "automatic", the account's switch for automatic reports,
 the outbox for a service that says "later", and one report per fault per installation per day (commands._auto_report).
 
-Three kinds, none of which an assistant can judge from what it sees: an answer that carried `engine_fault`, a worker
+Four kinds, none of which an assistant can judge from what it sees: an answer that carried `engine_fault`, one that
+carried `fonts_fault` (no font the text needs could be read, so the engine drew it in its built-in face), a worker
 stopped at a call ceiling or lost during a call, and an exception the client catches and only logs in a background job.
 Filing is always queued on a thread of its own; nothing here waits, raises or prints, so no answer is slower for it.
 
@@ -75,6 +76,15 @@ def engine_fault(verb: str | None, output: str) -> None:
     word = _verb(verb)
     queue(f"engine fault in {word}: {kind}; fault_at {at}", word, f"engine_fault|{word}|{kind}|{at}",
           f"engine fault in {word}", "engine_fault")
+
+
+def fonts_fault(verb: str | None) -> None:
+    """An answer that carries `fonts_fault`: the engine found no font for its text and drew it in its built-in face, so
+    its pictures and fit are approximate. Filed by verb, never with the line's words (a chat's Node allowed fewer font
+    folders than the engine reads: a Windows user's every picture had no text, 29 Nov 2026, and nothing was filed)."""
+    word = _verb(verb)
+    queue(f"fonts unreadable in {word}: the engine drew text in its built-in face", word, f"fonts_fault|{word}",
+          f"fonts unreadable in {word}", "fonts_fault")
 
 
 def call_lost(verb: str | None, how: str, elapsed_s: float, stack: str | None, engine_stack: str | None = None) -> None:

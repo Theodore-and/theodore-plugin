@@ -138,6 +138,8 @@ class Call:
             self.engine_timings.extend(line for line in text.splitlines() if line.startswith(TIMING_LINES))
         if "engine_fault" in text:
             faults.engine_fault(self.args[0] if self.args else self.tool, text)      # queued on a thread of its own
+        if '"fonts_fault"' in text:
+            faults.fonts_fault(self.args[0] if self.args else self.tool)            # the engine drew in its built-in face
         if stream == "stdout" and self.stdout_kept_size < KEEP_STDOUT:
             self.stdout_kept.append(text)
             self.stdout_kept_size += len(text)

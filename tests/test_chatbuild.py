@@ -135,17 +135,19 @@ class Paths(unittest.TestCase):
         self.assertEqual(check("check", ".theodore/workspaces/d"), ["check", str(ws)])
         self.assertNotIn("check", chatbuild.CHANGING, "it reads the workspace: no started workspace needed")
 
-    def test_every_step_names_the_next_one_through_to_the_file(self):
+    def test_only_a_delivered_deck_gets_a_line_of_the_clients_own(self):
+        """What comes after a command is the texts' and the engine's own word: the client adds no step of its own (a
+        Codex user, 29 Nov 2026: its start, deck.js, apply, look, finish loop was followed and `pptx prepare` never
+        ran). Only a finished deck gets one line, where it is on this computer (a chat cannot attach it)."""
         ws = self.folder / ".theodore" / "workspaces" / "d"
         (ws / ".pptx-state").mkdir(parents=True)
-        start = chatbuild.next_step(["start", "--blank"], f"WORKSPACE: {ws}\nOUTPUT: {self.folder / 'd.pptx'}\n", 0)
-        self.assertIn(f"{ws}/deck.js", start)
-        self.assertIn(chatbuild._run_call("apply", str(ws)), start)        # JSON: backslashes of a Windows path doubled
-        self.assertIn(chatbuild._run_call("finish", str(ws)), chatbuild.next_step(["apply", str(ws)], "{}", 0))
-        self.assertIn("apply again", chatbuild.next_step(["apply", str(ws)], "{}", 1))
+        for args, output, code in ((["start", "--blank"], f"WORKSPACE: {ws}\nOUTPUT: {self.folder / 'd.pptx'}\n", 0),
+                                   (["prepare", str(ws)], "{}", 0), (["prepare", str(ws), "--in-turn"], "{}", 0),
+                                   (["apply", str(ws)], "{}", 0), (["apply", str(ws)], "{}", 1), (["render", str(ws)], "{}", 0),
+                                   (["finish", str(ws)], "{}", 1), (["check", str(ws)], "{}", 0)):
+            self.assertEqual(chatbuild.next_step(args, output, code), "", args)
         done = chatbuild.next_step(["finish", str(ws)], '{"delivered": {"output": "/x/d.pptx"}}', 0)
-        self.assertIn("/x/d.pptx", done)
-        self.assertIn("only if the user asks", done)
+        self.assertEqual(done, "tell the user where the deck is saved on this computer: /x/d.pptx.")
 
     @unittest.skipIf(IS_WINDOWS, "symbolic links need privileges on Windows")
     def test_a_link_out_of_the_folder_is_refused(self):
@@ -233,6 +235,95 @@ t("binding", () => process.binding("spawn_sync"));
         self.assertEqual(results["node on the engine's script"], "ALLOWED helper ran false", "the child runs under the same restriction")
         self.assertEqual(results["spawnSync of a missing program"], "ALLOWED null", "fc-match fails as a missing program would")
         self.assertFalse((self.tmp / "x.txt").exists())
+
+    def read_as_a_chat(self, reads, paths) -> dict:
+        """Which of `paths` a chat's Node, allowed `reads`, can read."""
+        script = self.work / "fonts.js"
+        script.write_text("const r = {}; for (const p of JSON.parse(process.argv[2])) { try { require('fs').readFileSync(p); r[p] = 'ok'; } "
+                          "catch (e) { r[p] = e.code || 'error'; } } require('fs').writeFileSync(__dirname + '/fonts.json', JSON.stringify(r));")
+        env = {**os.environ, "NODE_OPTIONS": chatbuild.node_options([self.work, *reads], [self.work]),
+               "THEODORE_NODE_SCRIPT_ROOT": str(self.engine), "THEODORE_NODE_ADDON_ROOTS": str(self.engine)}
+        done = subprocess.run(["node", str(script), json.dumps([str(p) for p in paths])], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads((self.work / "fonts.json").read_text())
+
+    @unittest.skipIf(IS_WINDOWS, "a symbolic link stands in for Windows' other spelling of a folder")
+    def test_a_chats_node_reads_each_font_folder_by_the_spelling_the_engine_opens_it_by(self):
+        """A Codex user on Windows, 29 Nov 2026: every picture of the chat route had no text. The engine opens
+        %WINDIR%\\Fonts (C:\\WINDOWS\\Fonts); the chat's Node was allowed only its real path (C:\\Windows\\Fonts), and
+        Node's permission model matches a path as written; Office's cloud fonts (Aptos) were never allowed. Here a link
+        is the folder's other spelling, as Node reads one (it never resolves links before its check)."""
+        from unittest import mock
+        real = self.tmp / "Windows"
+        (real / "Fonts").mkdir(parents=True)
+        (real / "Fonts" / "arial.ttf").write_bytes(b"font")
+        spelled = self.tmp / "SystemFolder"            # C:\\WINDOWS beside C:\\Windows (a Mac's disk ignores case)
+        spelled.symlink_to(real, target_is_directory=True)
+        local = self.tmp / "Local"
+        cloud = local / "Microsoft" / "FontCache" / "4" / "CloudFonts" / "Aptos"
+        cloud.mkdir(parents=True)
+        (cloud / "1.ttf").write_bytes(b"font")
+        office = self.tmp / "Program Files" / "Microsoft Office" / "root" / "vfs" / "Fonts" / "private"
+        office.mkdir(parents=True)
+        (office / "GEORGIA.TTF").write_bytes(b"font")
+        env = {"WINDIR": str(spelled), "SystemRoot": str(spelled), "LOCALAPPDATA": str(local),
+               "ProgramFiles": str(self.tmp / "Program Files"), "HOME": str(self.tmp), "USERPROFILE": str(self.tmp)}
+        with mock.patch.dict(os.environ, env), mock.patch.object(chatbuild.sys, "platform", "win32"), \
+                mock.patch.object(chatbuild.core, "IS_WINDOWS", True):
+            dirs = chatbuild.font_dirs()
+        self.assertIn(str(spelled / "Fonts"), [str(d) for d in dirs], "the spelling the engine opens")
+        self.assertIn(str(real / "Fonts"), [str(d) for d in dirs], "and the real path")
+        wanted = [spelled / "Fonts" / "arial.ttf", real / "Fonts" / "arial.ttf", cloud / "1.ttf", office / "GEORGIA.TTF"]
+        self.assertEqual(self.read_as_a_chat(dirs, wanted), {str(p): "ok" for p in wanted})
+        self.assertEqual(self.read_as_a_chat([], wanted[:1]), {str(wanted[0]): "ERR_ACCESS_DENIED"}, "the check is real")
+
+    @unittest.skipIf(IS_WINDOWS, "the stand-in engine's Node is a link to this machine's")
+    def test_the_engines_own_font_folders_are_asked_of_the_engine(self):
+        """The engine's list (render/fonts.js fontDirs) as its Node computes it: the two lists cannot drift apart."""
+        engine = self.tmp / "engine-dir"
+        fonts_js = engine.joinpath(*chatbuild.ENGINE_FONTS_JS)
+        fonts_js.parent.mkdir(parents=True)
+        extra = self.tmp / "Extra Fonts"
+        extra.mkdir()
+        fonts_js.write_text(f"module.exports = {{ fontDirs: () => [{json.dumps(str(extra))}, process.env.THEODORE_TEST_FONTS] }};")
+        (engine / ".runtime" / "bin").mkdir(parents=True)
+        (engine / ".runtime" / "bin" / "node").symlink_to(shutil.which("node"))
+        chatbuild._ENGINE_FONT_DIRS.clear()
+        self.addCleanup(chatbuild._ENGINE_FONT_DIRS.clear)
+        other = self.tmp / "Other Fonts"
+        other.mkdir()
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"THEODORE_TEST_FONTS": str(other)}):
+            self.assertEqual(chatbuild.engine_font_dirs(engine), [str(extra), str(other)])
+            dirs = [str(d) for d in chatbuild.font_dirs(engine)]
+        self.assertIn(str(extra), dirs)
+        self.assertIn(str(other), dirs)
+        broken = self.tmp / "engine-broken"
+        broken.joinpath(*chatbuild.ENGINE_FONTS_JS).parent.mkdir(parents=True)
+        broken.joinpath(*chatbuild.ENGINE_FONTS_JS).write_text("throw new Error('no')")
+        (broken / ".runtime" / "bin").mkdir(parents=True)
+        (broken / ".runtime" / "bin" / "node").symlink_to(shutil.which("node"))
+        self.assertEqual(chatbuild.engine_font_dirs(broken), [], "an engine that cannot be asked: the folders known here")
+        self.assertEqual(chatbuild.engine_font_dirs(self.tmp / "no-engine"), [])
+
+    def test_the_real_engines_font_folders_are_all_allowed(self):
+        """With an engine checkout beside this one: every folder its fontDirs names on this machine is allowed."""
+        root = TaughtCommands.root()
+        if root is None:
+            self.skipTest("no engine checkout beside this one (set THEODORE_ENGINE_SRC)")
+        engine = self.tmp / "engine-real"
+        fonts_js = engine.joinpath(*chatbuild.ENGINE_FONTS_JS)
+        fonts_js.parent.mkdir(parents=True)
+        shutil.copyfile(root.joinpath(*chatbuild.ENGINE_FONTS_JS), fonts_js)
+        (engine / ".runtime" / "bin").mkdir(parents=True)
+        node = engine / ".runtime" / "bin" / ("node.exe" if IS_WINDOWS else "node")
+        shutil.copyfile(shutil.which("node"), node) if IS_WINDOWS else node.symlink_to(shutil.which("node"))
+        chatbuild._ENGINE_FONT_DIRS.clear()
+        self.addCleanup(chatbuild._ENGINE_FONT_DIRS.clear)
+        named = chatbuild.engine_font_dirs(engine)
+        self.assertTrue(named, "the engine's own list was read")
+        allowed = {str(d) for d in chatbuild.font_dirs(engine)}
+        self.assertEqual([d for d in named if os.path.isdir(d) and d not in allowed], [])
 
     def test_the_engines_own_worker_threads_start_and_run_under_the_same_restriction(self):
         """The 2.0 build worker's threads and the renderer's drawing pool start threads on the engine's own scripts
@@ -362,6 +453,53 @@ class Desktop(McpCase):
         outside = server.call("theodore", action="read", folder=str(folder), path=str(self.box.home / "state" / "entitlement.json"))
         self.assertTrue(outside.get("isError"))
         self.assertEqual(server.close(), b"")
+
+    def test_the_chat_route_adds_no_steps_of_its_own_to_the_texts(self):
+        """Packaging adds delivery facts only (a Codex user, 29 Nov 2026: the client's own loop after begin, after every
+        section and sheet, and after the manual, named no `pptx prepare`, parts or review, and the lead followed it).
+        begin ends with how the build skill is reached here; a section, a sheet, a search and the manual are the texts'
+        own; an engine command's answer is the engine's own."""
+        self.ready()
+        self.api.guides["deck-design"]["craft"] = "# Craft\n\nA section.\n"
+        folder = self.box.tmp / "Documents" / "Board"
+        folder.mkdir(parents=True)
+        pointer = chatbuild.BUILD_POINTER
+        self.assertIsNone(re.search(r"\b(then|next|after|once|first|steps?|until|before)\b", pointer, re.I), pointer)
+        self.assertNotIn("deck.js", pointer)
+        for verb in set(chatbuild.VERBS) - {"slide"}:          # "another slide, document or artifact tool"
+            self.assertIsNone(re.search(rf"\b{verb}\b", pointer), verb)
+        for flag in ("codex", "claude-desktop"):
+            with self.subTest(flag):
+                server = self.server(args=("--for", flag), env={"HOME": str(self.box.tmp)})
+                begin = server.call("theodore", action="begin")["content"][0]["text"].rstrip()
+                self.assertTrue(begin.endswith(pointer), begin[-300:])
+                answers = [server.call("theodore", action="guide", section="craft"), server.call("theodore", action="manual"),
+                           server.call("theodore", action="run", folder=str(folder), args=["render", "x"])]
+                for answer in answers:
+                    text = "\n".join(b.get("text", "") for b in answer["content"] if b["type"] == "text")
+                    self.assertNotIn("NEXT:", text)
+                    self.assertNotIn(pointer, text)
+                    self.assertIsNone(re.search(r"once the reading is done|look at the slide images|write deck\.js", text), text[-400:])
+                server.close()
+
+    def test_the_chat_route_names_its_host(self):
+        """Usage from the chat route was labelled host "other": neither Codex nor the Claude app sets anything its
+        server's process could read. The route itself says which: --for codex, the app's agent mode (Cowork), its chat."""
+        self.ready()
+        folder = self.box.tmp / "Documents" / "Board"
+        folder.mkdir(parents=True)
+        for args, client, host in ((("--for", "codex"), "codex-mcp-client", "codex"),
+                                   (("--for", "claude-desktop"), "claude-ai", "claude-desktop"),
+                                   (("--for", "claude-desktop"), "local-agent-mode-theodore", "cowork")):
+            with self.subTest(client):
+                # nothing in the server's environment says the host (the test box's own CODEX_HOME would)
+                server = Server(self, env={"HOME": str(self.box.tmp), "CODEX_HOME": ""}, args=args)
+                self.addCleanup(lambda s=server: s.proc.poll() is None and s.proc.kill())
+                server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": client, "version": "1"}})
+                answer = server.call("theodore", action="run", folder=str(folder), args=["list"])
+                self.assertFalse(answer.get("isError"), answer)
+                self.assertEqual(json.loads(answer["content"][0]["text"].split("\n", 1)[1])["host"], host)
+                server.close()
 
     def test_a_licence_refusal_is_read_from_the_run_and_the_engine_starts_once(self):
         """0.4.34: the chat route reads the refusal from the engine's own output (exit 1, or 77 from engine rc.34)."""
@@ -527,7 +665,7 @@ class Desktop(McpCase):
         rendered = server.call("theodore", action="run", folder=str(folder), args=["render", "slide-1.jpg"])
         images = [b for b in rendered["content"] if b["type"] == "image"]
         self.assertEqual([base64.b64decode(b["data"]) for b in images], [JPEG])
-        self.assertIn("NEXT: look at the images", rendered["content"][0]["text"])
+        self.assertNotIn("NEXT:", rendered["content"][0]["text"], "the engine's answer as it is: no step of the client's")
         spaced = folder / "Théo Tester decks"            # WINDOWS: a user folder with a space and an accent
         spaced.mkdir()
         (spaced / "slide 2.jpg").write_bytes(JPEG)
@@ -732,12 +870,12 @@ class UseTheodoreTip(unittest.TestCase):
     def test_the_first_two_decks_delivered_carry_the_tip_then_never_again(self):
         chatbuild.APP_CLIENT = True
         first, second, third = self.finish(), self.finish(), self.finish()
-        line = ('Your deck is saved on this computer at /x/d.pptx. If the user had to name Theodore in their request to get '
-                'this deck, add: ' + chatbuild.USE_THEODORE_TIP + ' Show it in Finder')
+        line = ('tell the user where the deck is saved on this computer: /x/d.pptx. If the user had to name Theodore in their '
+                'request to get this deck, add: ' + chatbuild.USE_THEODORE_TIP)
         self.assertIn(line, first)
         self.assertIn(line, second)
         self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, third)
-        self.assertIn("Your deck is saved on this computer at /x/d.pptx. Show it in Finder", third)
+        self.assertEqual("tell the user where the deck is saved on this computer: /x/d.pptx.", third)
         self.assertEqual(json.loads(self.counter.read_text())["decks_with_tip"], 2)
         self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, self.finish())
 
@@ -788,7 +926,7 @@ class UseTheodoreTip(unittest.TestCase):
         for answer in answers:
             for line in answer.splitlines():
                 if chatbuild.USE_THEODORE_SENTENCE in line:
-                    told = re.match(r"(TELL THE USER: |.*\btell the user, in one line: )", line)
+                    told = re.match(r"(TELL THE USER: |.*\btell the user where the deck is saved on this computer: )", line)
                     self.assertIsNotNone(told, line)
                     self.assertRegex(line[told.end():], rf'say( once)?: "{re.escape(chatbuild.USE_THEODORE_SENTENCE)}"')
 
@@ -914,11 +1052,15 @@ class TaughtCommands(unittest.TestCase):
     central step, was refused there). The texts are the engine repository's (served per call); this runs where a
     checkout of it is beside this one (THEODORE_ENGINE_SRC names another)."""
 
-    def texts(self) -> list[Path]:
+    @staticmethod
+    def root() -> Path | None:
         here = Path(__file__).resolve().parent.parent
         named = os.environ.get("THEODORE_ENGINE_SRC")
         roots = [Path(named)] if named else [p / "theodore-presentations" for p in list(here.parents)[:4]]
-        root = next((r for r in roots if (r / "skills" / "pptx" / "SKILL.md").is_file()), None)
+        return next((r for r in roots if (r / "skills" / "pptx" / "SKILL.md").is_file()), None)
+
+    def texts(self) -> list[Path]:
+        root = self.root()
         if root is None:
             self.skipTest("no engine checkout beside this one (set THEODORE_ENGINE_SRC)")
         files = sorted((root / "skills" / "pptx").glob("*.md")) + sorted((root / "skills" / "pptx" / "references").glob("*.md"))

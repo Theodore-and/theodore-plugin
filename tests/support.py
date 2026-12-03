@@ -85,7 +85,7 @@ elif verb == "apply":
 elif verb == "list":     # what a chat's run sees (mcp --for claude-desktop): folder, private home, Node's options, stdin
     print(json.dumps({"cwd": os.getcwd(), "home": os.environ.get("THEODORE_HOME"), "node_options": os.environ.get("NODE_OPTIONS"),
                       "tmp": os.environ.get("TMPDIR"), "stdin": sys.stdin.read() if not sys.stdin.isatty() else None,
-                      "script_root": os.environ.get("THEODORE_NODE_SCRIPT_ROOT"), "args": args[1:],
+                      "script_root": os.environ.get("THEODORE_NODE_SCRIPT_ROOT"), "args": args[1:], "host": os.environ.get("THEODORE_HOST"),
                       "licence_copy": (Path(os.environ.get("THEODORE_HOME", "/nonexistent")) / "state" / "entitlement.json").is_file()}))
 elif verb == "show-file":       # as `slide show` prints a block: a file's bytes, whatever its characters
     sys.stdout.buffer.write(Path(args[1]).read_bytes()); sys.stdout.buffer.flush()
