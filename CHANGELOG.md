@@ -26,6 +26,12 @@
   design guidance alone sets the method (parts, the review), as in Claude Code. A Windows chat's previews show their
   text again: the fonts folder is allowed in every spelling, and Office's cloud fonts too.
 
+- Theodore's texts and specimen sheets are read in fewer calls: a guide call takes up to 16 sections (the plugin's
+  tool, the chat's guide action and `theodore guide <skill> <section> ...`) and a specimen call up to 12 sheets (the
+  most Claude Code passes whole in one answer), each fetched as one request or, past what one request of the service
+  takes, as two sent together. In a chat, begin's answer also names the texts the design steps link, so they can be
+  asked for together; the texts themselves are unchanged.
+
 ## 0.5.13
 
 - Theodore's own tools no longer ask for permission after the first request of a conversation.

@@ -387,6 +387,23 @@ class Guide(ClientCase):
         main = self.client("guide", "deck-design", "--role", "slide").stdout
         self.assertNotIn("LEAD ONLY", main)
 
+    def test_a_list_of_sections_prints_each_in_turn_from_one_request(self):
+        """`guide deck-design craft forms`: each printed as alone, in the order given; where the host keeps a text whole
+        their bodies come in one request; more than 16 is refused."""
+        self.sign_in()
+        self.api.guides["deck-design"]["craft"] = "# Craft\n\nCRAFT TEXT\n"
+        self.api.guides["deck-design"]["forms"] = "# Forms\n\nFORMS TEXT\n"
+        before = len(self.api.batches)
+        out = self.client("guide", "deck-design", "forms", "craft", "--role", "slide", env={"CLAUDECODE": "1"})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertLess(out.stdout.index("FORMS TEXT"), out.stdout.index("CRAFT TEXT"))
+        self.assertEqual(out.stdout.count("THE TEXT IS COMPLETE. ==="), 2)
+        asked = [b for b in self.api.batches[before:] if any(i.get("type") == "section" and i.get("section") for i in b)]
+        self.assertEqual([sorted(i["section"] for i in b if i.get("type") == "section") for b in asked], [["craft", "forms"]])
+        self.assertEqual({i.get("role") for b in asked for i in b}, {"slide"})
+        self.assertStatus(self.client("guide", "deck-design", *[f"s{i}" for i in range(17)]), "USAGE", 64)
+        self.assertStatus(self.client("guide", "deck-design", "forms", "craft", "--part", "2"), "USAGE", 64)
+
     def test_role_slide_in_parts_names_it_in_every_next_part(self):
         self.sign_in()
         self.api.guides["deck-design"]["craft"] = "c" * 50000

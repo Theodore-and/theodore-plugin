@@ -280,6 +280,50 @@ class ServerBlips(TextsCase):
         self.assertEqual(len(self.posts()), 2, "a 4xx answer is the service's word: asked once")
 
 
+class LargerThanABatch(TextsCase):
+    """A call larger than one batch the service takes (16 items, 8 sheets): as few batches as hold it, sent at once."""
+
+    def test_twelve_sheets_go_in_two_batches_sent_at_once_and_answer_in_order(self):
+        names = [f"s{n:02d}.jpg" for n in range(12)]
+        self.fake.specimens.update({name: JPEG + name.encode() for name in names})
+        asked = names[5:] + names[:5]
+        both = threading.Barrier(2, timeout=10)       # broken (and the call fails) unless both batches are out together
+        real = self.texts._fetch_batch
+
+        def in_flight_together(items, what):
+            both.wait()
+            return real(items, what)
+        with mock.patch.object(self.texts, "_fetch_batch", side_effect=in_flight_together):
+            got = self.texts.specimens(asked)
+        self.assertEqual([name for name, _raw, _note in got], asked)
+        self.assertEqual([raw for _name, raw, _note in got], [JPEG + name.encode() for name in asked])
+        sent = sorted(([item["file"] for item in batch] for batch in self.fake.batches), key=len, reverse=True)
+        self.assertEqual(sent, [asked[:8], asked[8:]], "8 sheets and 4: the most the service takes in one batch")
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_a_guide_list_of_sixteen_is_one_request_and_seventeen_two(self):
+        for n in range(17):
+            self.fake.guides["deck-design"][f"t{n:02d}"] = f"# T{n:02d}\n\nTEXT {n}\n"
+        sixteen = [f"t{n:02d}" for n in range(16)]
+        got = self.texts.guide("deck-design", sixteen, "slide")
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual([text.split("\n")[0] for text in got], [f"# T{n:02d}" for n in range(16)])
+        got = self.texts.guide("deck-design", sixteen + ["t16"], "slide")
+        self.assertEqual(len(self.posts()), 3, "16 items and 1, each batch within the service's limit")
+        self.assertEqual(got[-1].split("\n")[0], "# T16")
+        self.assertEqual(sorted(len(batch) for batch in self.fake.batches), [1, 16, 16])
+
+    def test_batches_of_cuts_where_a_batch_is_full(self):
+        sheet = lambda n: texts_module.Item("sheet", "deck-design", f"s{n}.jpg")              # noqa: E731
+        section = lambda n: texts_module.Item("section", "deck-design", f"t{n}", "lead", "tool")  # noqa: E731
+        self.assertEqual([len(b) for b in texts_module.batches_of([sheet(n) for n in range(12)])], [8, 4])
+        self.assertEqual([len(b) for b in texts_module.batches_of([sheet(n) for n in range(8)])], [8])
+        self.assertEqual([len(b) for b in texts_module.batches_of([section(n) for n in range(20)])], [16, 4])
+        mixed = [section(n) for n in range(10)] + [sheet(n) for n in range(9)]
+        self.assertEqual([len(b) for b in texts_module.batches_of(mixed)], [16, 3])
+        self.assertTrue(all(len(b) <= 16 and sum(i.kind == "sheet" for i in b) <= 8 for b in texts_module.batches_of(mixed)))
+
+
 class OlderService(TextsCase):
     def test_without_the_batch_route_the_single_routes_answer_and_are_kept_for_a_while(self):
         self.fake.batch_route = False

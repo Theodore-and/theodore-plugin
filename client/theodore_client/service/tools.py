@@ -481,12 +481,16 @@ def tool_guide(service, call) -> int:
     params = call.params
     skill, section, role = params.get("skill"), params.get("section"), params.get("role")
     sections = section if isinstance(section, list) else ([section] if section is not None else None)
+    if sections is not None and len(sections) > GUIDE_MAX:
+        raise core.usage(f"guide takes one section or a list of 1 to {GUIDE_MAX}; {len(sections)} were given. Ask for the rest in "
+                         f"another call.")
     texts = service.texts.guide(skill, sections, role, session=call.session, bindings=params.get("bindings") or "tool")
     call.out("\n\n".join(t.rstrip("\n") for t in texts) + "\n" if len(texts) > 1 else (texts[0] if texts else ""))
     return 0
 
 
-SPECIMEN_MAX = 6
+SPECIMEN_MAX = 12          # mcp.SPECIMEN_MAX_PER_CALL: a specimen call's list, on both tool sets
+GUIDE_MAX = 16             # mcp.GUIDE_MAX_PER_CALL: a guide call's list
 
 
 def specimen_names(asked) -> tuple[list[str], bool]:
@@ -504,7 +508,7 @@ def specimen_names(asked) -> tuple[list[str], bool]:
 def tool_specimen(service, call, again: str = "call the specimen tool again") -> int:
     has_file, has_sheet = call.params.get("file") is not None, call.params.get("sheet") is not None
     if has_file == has_sheet:
-        raise core.usage("specimen takes file (one sheet, or a list of 1 to 6) or sheet (worked slides per slide id), one of the two.",
+        raise core.usage(f"specimen takes file (one sheet, or a list of 1 to {SPECIMEN_MAX}) or sheet (worked slides per slide id), one of the two.",
                          "call the specimen tool again with one of them.")
     if has_sheet:
         return worked.tool_sheet(service, call)

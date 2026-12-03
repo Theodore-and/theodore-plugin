@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -446,6 +447,10 @@ def _pptx_header(directory: Path, on_disk: bool, role: str | None = None, bindin
     return lines
 
 
+# Bodies fetched together for a list of sections (cli.guide_many), by item key: each is then printed with no request.
+_FETCHED: contextvars.ContextVar = contextvars.ContextVar("guide_fetched", default=None)
+
+
 def guide(skill: str, section: str | None, part: int | None, license_text: bool, role: str | None = None) -> int:
     """`part` None: the whole text where the host keeps a long output whole, else part 1 of the paged form."""
     role = _role(role)
@@ -645,7 +650,8 @@ def _whole_text(texts, skill: str, section: str | None, role: str | None) -> tup
     does not serve is the selected engine's own file."""
     from .service.texts import Item
     name = section or ""
-    answer = texts.fetch([Item("section", skill, name, role or "lead", "launcher")], f"guide {skill}")[0]
+    item = Item("section", skill, name, role or "lead", "launcher")
+    answer = (_FETCHED.get() or {}).get(item.key) or texts.fetch([item], f"guide {skill}")[0]
     if answer.status == 404:
         if name == "license":
             raise api.status_from(api.ApiError(404, "not_found", "this skill has no licence text."), f"guide {skill}")

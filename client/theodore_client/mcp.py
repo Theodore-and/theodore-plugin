@@ -28,7 +28,12 @@ from . import __version__, chatbuild, commands, core, hot
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 GUIDE_MAX_RESULT_CHARS = 400_000
 PPTX_MAX_RESULT_CHARS = 500_000
-SPECIMEN_MAX_PER_CALL = 6          # sheets one specimen call returns
+# Sheets one specimen call returns. Claude Code passes an MCP answer whole up to 25,000 tokens (MAX_MCP_OUTPUT_TOKENS)
+# and counts a picture as about 1,600 (a page) or 1,100 (a close-up): 12 pages, 13 pages and 14 close-ups came whole, 15
+# pages were cut and marked truncated (2.1.292, 3 Dec), whatever the tool's maxResultSizeChars. Twelve keeps a margin.
+# The chat's one tool takes the same list (the Claude app's and Codex's own limits on pictures are not measured).
+SPECIMEN_MAX_PER_CALL = 12
+GUIDE_MAX_PER_CALL = 16            # sections one guide call returns in one answer (C1-mcp-tools.json; the chat's guide action)
 PLUGIN_TOOLS = ("pptx", "theodore", "guide", "specimen", "search", "list")     # contracts/C1-mcp-tools.json
 
 ROLE = {"type": "string", "enum": list(commands.ROLES), "description": '"slide" for an agent given one slide.'}
@@ -40,7 +45,7 @@ WORKED_PATTERN = "^(specimens/)?worked-[a-z0-9-]+\\.jpg$"
 DESCRIPTIONS = {
     "list": "Lists the files of a Theodore skill.",
     "guide": "Returns one file of a Theodore skill, whole.",
-    "specimen": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with sheet "
+    "specimen": "Returns specimen sheets as images: one file, or a list of up to 12 (each image after its file name), or with sheet "
                 "one contact sheet of worked slides per slide (after a line naming its cells).",
     "search": "Ranks Theodore's worked slides against each slide described, up to 20 slides a call, and returns, per slide, the "
               "ranked rows as text, best first.",
@@ -130,7 +135,9 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
     """The one tool definition for Claude Desktop's chat (see DESKTOP)."""
     sections = [s for s in (index or {}).get("sections") or []]
     sheets = [s for s in (index or {}).get("specimens") or []]
-    section = {"anyOf": [{"type": "string", "enum": sections}, {"type": "string"}]} if sections else {"type": "string"}
+    one = [{"type": "string", "enum": sections}, {"type": "string"}] if sections else [{"type": "string"}]
+    section = {"anyOf": [*one, {"type": "array", "items": {"anyOf": one} if len(one) > 1 else one[0], "minItems": 1,
+                                "maxItems": GUIDE_MAX_PER_CALL}]}
     sheet = _sheet_schema(sheets) if sheets else {"type": "string"}
     file = {"anyOf": [sheet, {"type": "array", "items": sheet, "minItems": 1, "maxItems": SPECIMEN_MAX_PER_CALL}]}
     text = {"type": "string"}
@@ -142,7 +149,7 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": list(DESKTOP_ACTIONS),
                        "description": 'begin: the design method for a deck; guide: one section the guidance or the build instructions '
-                                      'link (section); '
+                                      f'link (section), or a list of up to {GUIDE_MAX_PER_CALL} in one answer; '
                                       'specimen: specimen sheets as images (file), or a contact sheet of worked slides per slide '
                                       '(sheet); search: Theodore\'s worked slides ranked for each slide described (slides, up to 20 '
                                       'a call); report: a problem or feedback for Theodore '

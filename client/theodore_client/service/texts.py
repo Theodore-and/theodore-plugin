@@ -6,8 +6,9 @@ and nothing is served unless that request succeeded. What makes it fast:
 - the request goes on a kept-alive connection (api.KEPT, opened at session start), so no call pays a TCP and TLS set-up;
 - when this process already holds a body, the request is conditional: the service answers 304 without composing or
   sending anything, and the body comes from memory; a 200 replaces it;
-- a call's items (several sections, up to 8 sheets, a skill's two texts) go in ONE request, POST /v1/guide/batch,
-  answered by a zip whose first member is index.json (C6-batch-index) and whose other members are the bodies sent.
+- a call's items (several sections, sheets, a skill's two texts) go in ONE request, POST /v1/guide/batch, answered by
+  a zip whose first member is index.json (C6-batch-index) and whose other members are the bodies sent; a call larger
+  than one batch takes (16 items, 8 of them sheets) goes in as few batches as hold it, sent at once (`fetch`).
 A service without the batch route (before lane D's backend is deployed) is asked item by item on the single routes,
 concurrently on the pool: still one request per item per call, still conditional.
 
@@ -40,9 +41,8 @@ from .. import account, api, commands, core, credentials, install, specimens
 from ..contract import HEADER_GUIDE_PARTS, HEADER_GUIDE_VERSION, SKILLS
 from ..core import Status
 
-SPECIMEN_MAX_PER_CALL = 6           # the specimen tool's list (its schema says so)
-BATCH_MAX_ITEMS = 16                # C6-batch-request
-BATCH_MAX_SHEETS = 8
+BATCH_MAX_ITEMS = 16                # C6-batch-request: what the service takes in one batch (GUIDE_BATCH_MAX_ITEMS)
+BATCH_MAX_SHEETS = 8                # ... of which sheets (GUIDE_BATCH_MAX_SHEETS); a call may hold more: `fetch` splits it
 BATCH_ANSWER_MAX = 24 << 20         # 8 sheets of at most 1 MiB, 16 texts of at most 400,000 bytes, the index
 TEXT_MAX_BYTES = 400_000            # a whole section (GUIDE_WHOLE_MAX_BYTES)
 HELD_MAX_BYTES = 64 << 20           # what one process holds, least recently used first
@@ -59,6 +59,18 @@ MANUAL_SECTION = "manual"           # the pptx manual, served for engines from r
 SEARCH_SECONDS = 60.0               # a worked-slide search or contact sheet: one request's time (the sheets are drawn on the service)
 SEARCH_ANSWER_MAX = 48 << 20        # 10 contact sheets in base64 with their names, or 40 slides' rows
 SEARCH_UNAVAILABLE = "search_unavailable"   # 503 with Retry-After: the search's index is building or its model is failing
+
+
+def batches_of(items: list) -> list[list]:
+    """The items of one call in the order asked, cut into batches the service takes (BATCH_MAX_ITEMS items, at most
+    BATCH_MAX_SHEETS of them sheets), a new batch where one is full."""
+    out: list[list] = [[]]
+    for item in items:
+        sheets = sum(one.kind == "sheet" for one in out[-1])
+        if len(out[-1]) >= BATCH_MAX_ITEMS or (item.kind == "sheet" and sheets >= BATCH_MAX_SHEETS):
+            out.append([])
+        out[-1].append(item)
+    return out
 
 
 def _default_credential() -> str:
@@ -221,6 +233,7 @@ class Texts:
         self._last_request = 0.0                   # time.monotonic() of the last request sent (keep_warm)
         self._closed = False
         self.requests = 0                          # requests sent (tests, doctor)
+        self._counting = threading.Lock()
 
     # --- one request ---------------------------------------------------------------------------------------------------
 
@@ -242,7 +255,8 @@ class Texts:
         """One authenticated request on the pool. A network failure is today's OFFLINE status; a refusal its status
         (after which nothing held is served); an error whose code is in `passing`, or whose HTTP status is in
         `statuses`, is raised as ApiError for the caller."""
-        self.requests += 1
+        with self._counting:                       # a call's batches go at once (fetch)
+            self.requests += 1
         self._last_request = time.monotonic()
         try:
             return self.pool.request(method, url, bearer=self._credential(), body=body, headers=headers, limit=limit,
@@ -258,11 +272,33 @@ class Texts:
 
     def fetch(self, items: list[Item], what: str) -> list[Got]:
         """Every item in ONE request (or, from a service without the batch route, one request per item, concurrently),
-        conditional where a body is held. Answers in the order asked."""
+        conditional where a body is held. Answers in the order asked. A call holding more than one batch takes (a
+        specimen list of 12 is 8 sheets and 4, a guide list with the pptx manual can pass 16 items) goes in as few
+        batches as hold it, all sent at once: its time is one request's, not one per batch."""
         if not items:
             return []
-        if len(items) > BATCH_MAX_ITEMS or sum(item.kind == "sheet" for item in items) > BATCH_MAX_SHEETS:
-            raise core.usage(f"at most {BATCH_MAX_ITEMS} texts and {BATCH_MAX_SHEETS} sheets in one call.")
+        chunks = batches_of(items)
+        if len(chunks) == 1:
+            return self._fetch_batch(items, what)
+        results: list = [None] * len(chunks)
+
+        def run(number: int) -> None:
+            try:
+                results[number] = self._fetch_batch(chunks[number], what)
+            except BaseException as exc:            # noqa: BLE001  raised in the caller's thread below
+                results[number] = exc
+        threads = [threading.Thread(target=run, args=(number,), daemon=True) for number in range(len(chunks))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        return [got for result in results for got in result]
+
+    def _fetch_batch(self, items: list[Item], what: str) -> list[Got]:
+        """Items one batch holds: one request, conditional where a body is held (see fetch)."""
         held = {item: self._held.get(item.key) for item in items}
         if time.monotonic() >= self._single_until:
             try:
