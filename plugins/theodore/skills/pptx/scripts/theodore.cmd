@@ -996,9 +996,9 @@ if defined SETTINGS_CHANGED set "SETTINGS_LEFT=1"
 if defined SETTINGS_CHANGED set "LEFT=%LEFT%; Theodore's changes to the Claude Code settings.json and its marked lines in CLAUDE.md or AGENTS.md (theodore:begin to theodore:end), which need Theodore's runtime to take back exactly: what it added and the values before are kept in %REC%. To take them back, install Theodore again and run its uninstall, or edit that settings file by that record"
 call :remove_specimens
 if defined SPLEFT set "LEFT=%LEFT%%SPLEFT%"
-set "OWNED_DIRS=client runtime engines packs tools state logs staging plugin plugin.partial bin"
-if defined SETTINGS_LEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial bin"
-if defined SPLEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial bin"
+set "OWNED_DIRS=client runtime engines packs tools state logs staging plugin plugin.partial work bin"
+if defined SETTINGS_LEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial work bin"
+if defined SPLEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial work bin"
 if not "%OWNED_DIRS%"=="%OWNED_DIRS: state =%" goto :bare_state_done
 for /d %%D in ("%HOME_DIR%\state\*") do rmdir /s /q "%%~fD" >nul 2>&1
 for %%F in ("%HOME_DIR%\state\*") do call :del_state_file "%%~fF"

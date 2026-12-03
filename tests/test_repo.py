@@ -311,6 +311,27 @@ class Installers(unittest.TestCase):
         self.assertEqual(len(stamped.split("\r\n")), len(original.split("\r\n")))
 
 
+class OwnedFolders(unittest.TestCase):
+    """0.5.12: the uninstall left work\\ (the engine's pages, thumbnails, caches and each workspace's outline) because the
+    lists of Theodore's own folders did not name it. The shell launchers cannot read the client's list, so each copy is
+    held to it here: the client's core.OWNED, the sh launcher's loop, theodore.cmd's and install.cmd's OWNED_DIRS (whose
+    variants without state keep that folder's records)."""
+
+    def test_every_list_of_theodores_own_folders_is_the_clients(self):
+        sys.path.insert(0, str(ROOT / "client"))
+        from theodore_client import core
+        want = set(core.OWNED)
+        self.assertIn("work", want)
+        sh = re.search(r"for d in ([a-z. ]+); do", (SCRIPTS / "theodore").read_text(encoding="utf-8")).group(1).split()
+        self.assertEqual(set(sh), want, "the sh launcher's uninstall")
+        for path in (SCRIPTS / "theodore.cmd", ROOT / "install" / "install.cmd"):
+            lists = [set(m.split()) for m in re.findall(r'set "OWNED_DIRS=([^"]+)"', path.read_text(encoding="utf-8"))]
+            self.assertTrue(lists, path)
+            self.assertEqual(lists[0], want, path.name)
+            for variant in lists[1:]:
+                self.assertEqual(variant, want - {"state"}, f"{path.name}: a variant that keeps state's records")
+
+
 class Workflows(unittest.TestCase):
     def test_the_secret_scan_runs_for_every_commit(self):
         runner = (ROOT / "ci" / "run.sh").read_text()

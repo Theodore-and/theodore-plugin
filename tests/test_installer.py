@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines
 
 STABLE = "theodore.cmd" if IS_WINDOWS else "theodore"
 # An assistant runs the installer: Claude Code sets its session's id for the commands it runs (a person's terminal has
@@ -705,6 +705,17 @@ class Installer(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(record.exists(), "THEODORE_HOME is a folder the person chose: nothing else is retired")
         self.assertTrue((self.box.home / "bin" / STABLE).is_file())
+
+    @unittest.skipUnless(IS_WINDOWS, "install.cmd's own removal of Theodore's folders when no launcher is left; install.sh leaves them to the launcher")
+    def test_uninstall_without_a_launcher_removes_the_work_folder(self):
+        """0.5.12: install.cmd --uninstall with no launcher left removed Theodore's folders but not work\\."""
+        (self.box.home / "state").mkdir(parents=True)
+        (self.box.home / "logs").mkdir()
+        populate_work(self.box.home)
+        result = self.install("--uninstall")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.box.home / "work").exists(), result.stdout)
+        self.assertFalse(self.box.home.exists(), result.stdout)
 
     def test_uninstall_without_a_launcher_still_removes_recorded_specimen_folders(self):
         state = self.box.home / "state"

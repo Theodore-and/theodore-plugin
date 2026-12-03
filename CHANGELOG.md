@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.12
+
+- Uninstall removes Theodore's working files too: earlier versions left the work folder, with deck outlines and caches.
+
 ## 0.5.11
 
 - Shared requests: a request that loaded one of Theodore's skills is kept again. 0.5.10 judged a turn by every line

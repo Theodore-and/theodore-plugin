@@ -462,7 +462,7 @@ def sandbox_network_tell() -> str:
 
 # The only things Theodore creates, manages or removes inside its data directory. The directory itself may exist
 # before Theodore and may hold other folders: those are never read, changed or deleted.
-OWNED = ("bin", "client", "runtime", "engines", "packs", "tools", "state", "logs", "staging", "plugin", "plugin.partial")
+OWNED = ("bin", "client", "runtime", "engines", "packs", "tools", "state", "logs", "staging", "plugin", "plugin.partial", "work")
 
 
 # Theodore's folder on Windows, one rule wherever it is found (both launchers, install.cmd, the short command and this

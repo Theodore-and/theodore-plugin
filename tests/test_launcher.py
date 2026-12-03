@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
 
 
 def closed_port() -> int:
@@ -1016,6 +1016,21 @@ class Failures(LauncherCase):
         self.assertStatus(self.run_launcher("uninstall", env={"THEODORE_TEST_SECURITY": str(fake)}), "OK", 0)
         expected = "installation-" + hashlib.sha256(f"{self.box.home}\n{other}".encode()).hexdigest()[:12]
         self.assertIn(f"-a {expected} ", log.read_text(), "the item of the service the folder belongs to is deleted")
+
+    def test_uninstall_without_python_removes_the_work_folder(self):
+        """0.5.12: the launcher's own uninstall (no Theodore Python) left work\\, with each workspace's outline."""
+        (self.box.home / "state").mkdir(parents=True)
+        populate_work(self.box.home)
+        env = {}
+        if sys.platform == "darwin":            # the keychain step answers at once: nothing of this test is in a keychain
+            security = self.box.tmp / "security-nothing"
+            security.write_text("#!/bin/sh\nexit 44\n")
+            security.chmod(0o755)
+            env["THEODORE_TEST_SECURITY"] = str(security)
+        result = self.run_launcher("uninstall", env=env, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.box.home / "work").exists(), result.stdout)
+        self.assertFalse(self.box.home.exists(), result.stdout)
 
     def test_uninstall_without_python_reports_what_it_could_not_remove(self):
         fake = self.box.tmp / "failing tools"

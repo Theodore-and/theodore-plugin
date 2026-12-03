@@ -586,6 +586,18 @@ def status_lines(output: str) -> tuple[str, str, str]:
     raise AssertionError(f"no three-line status in output:\n{output}")
 
 
+def populate_work(home: Path) -> Path:
+    """Theodore's work folder as the engine and the client leave it after a build: a workspace's outline, thumbnails, the
+    template and page caches, specimen scratch sheets (0.5.12: every uninstall left it, deck outlines included)."""
+    work = Path(home) / "work"
+    for rel, data in (("ws/76005237acce1cc3/outline.json", '{"title": "Q3 board deck for Acme"}'),
+                      ("thumbs/slide-1.jpg", "jpg"), ("templates/t1/index.json", "{}"), ("src/a.json", "{}"),
+                      ("scratch/sheets/cover-01.jpg", "jpg"), ("fonts.json", "{}"), ("activity.stamp", "")):
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        (work / rel).write_text(data, encoding="utf-8")
+    return work
+
+
 def keep_on_failure(case) -> None:
     """THEODORE_TEST_KEEP_FAILED=<folder> (ci/windows-run.ps1 sets it): when `case` fails, what its Theodore home holds
     about background jobs is copied there before the home is removed: state/jobs/*.json, state/bootstrap/*, logs/*.log,

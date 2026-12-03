@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import IS_WINDOWS, RUNTIME_ID, SITE, ClientCase, Sandbox, engine_zip, pack_zip, status_lines
+from support import populate_work, IS_WINDOWS, RUNTIME_ID, SITE, ClientCase, Sandbox, engine_zip, pack_zip, status_lines
 
 DAY = 86400
 
@@ -1673,6 +1673,7 @@ class StatusDoctorUninstall(ClientCase):
         # this repository, not from Theodore's folder, they are not Theodore's to stop for uninstall, which leaves them
         # alone (commands._recorded_is_ours); one still writing into state/ while it is removed fails the uninstall.
         self.box.wait_jobs()
+        populate_work(self.box.home)        # 0.5.12: the engine's working files went nowhere before
         result = self.client("uninstall")
         self.assertStatus(result, "OK", 0)
         self.assertFalse(self.box.home.exists())

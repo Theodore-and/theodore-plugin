@@ -810,7 +810,7 @@ if [ "${1:-}" = "uninstall" ]; then
   if [ -n "$old_removed" ]; then notes_done="; the engine's former caches were removed ($old_removed)"; fi
   # Only Theodore's own subfolders: the folder may hold things that are not Theodore's. In state/, the records still
   # needed (settings to take back, specimen folders to remove) stay.
-  for d in bin client runtime engines packs tools state logs staging plugin plugin.partial; do
+  for d in bin client runtime engines packs tools state logs staging plugin plugin.partial work; do
     if [ "$d" = state ] && { [ -n "$keep_settings" ] || [ -n "${specimens_left:-}" ]; }; then
       for f in "$HOME_DIR/state"/* "$HOME_DIR/state"/.[!.]*; do
         [ -e "$f" ] || continue

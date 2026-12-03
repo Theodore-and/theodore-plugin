@@ -61,8 +61,8 @@ set "PIN_API_BASE=https://api.theodoreand.ai"
 set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
-set "PIN_CLIENT_VERSION=0.5.11"
-set "PIN_CLIENT=client/client-0.5.11.tar 88bbacb2198a39284ecba340978eae6842cb89827f9009f6fc5712ce7fd64277"
+set "PIN_CLIENT_VERSION=0.5.12"
+set "PIN_CLIENT=client/client-0.5.12.tar 8c983cac26a42abcb546a3e8517fd3ed6a815609063c8d407e8724c94a115c9c"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 
@@ -131,9 +131,9 @@ set "SETTINGS_LEFT="
 set "REC=%HOME_DIR%\state\host-settings.json"
 if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"rules\":" /c:"\"marketplace\":" /c:"\"created_marketplace\":" /c:"\"set_auto_update\":" /c:"\"created_keys\":" /c:"\"git_bash\":" /c:"\"instructions\":" "%REC%" >nul 2>&1 && set "SETTINGS_LEFT=1"
 if defined SETTINGS_LEFT set "LEFTOVER=%LEFTOVER%; Theodore's changes to the Claude Code settings.json and its marked lines in CLAUDE.md or AGENTS.md (theodore:begin to theodore:end), which need Theodore's runtime to take back exactly: what it added and the values before are kept in %REC%. To take them back, install Theodore again and run its uninstall, or edit that settings file by that record"
-set "OWNED_DIRS=client runtime engines packs tools state logs staging plugin plugin.partial bin"
-if defined SETTINGS_LEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial bin"
-if defined SPLEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial bin"
+set "OWNED_DIRS=client runtime engines packs tools state logs staging plugin plugin.partial work bin"
+if defined SETTINGS_LEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial work bin"
+if defined SPLEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial work bin"
 if not "%OWNED_DIRS%"=="%OWNED_DIRS: state =%" goto :left_state_done
 for /d %%D in ("%HOME_DIR%\state\*") do rmdir /s /q "%%~fD" >nul 2>&1
 for %%F in ("%HOME_DIR%\state\*") do call :del_state_file "%%~fF"
