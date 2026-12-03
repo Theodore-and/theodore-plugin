@@ -981,15 +981,6 @@ class InstallPage(unittest.TestCase):
                 self.assertNotIn("THEODORE", done.stdout, done.stdout + done.stderr)
                 self.assertNotIn("SHA-256", done.stdout + done.stderr, "a failed download is not reported as a mismatch")
 
-    def test_the_windows_lines_run_the_installer_only_when_its_sha256_matches(self):
-        if os.name != "nt":
-            self.skipTest("Windows only")
-        import http.server
-        import ssl
-        import threading
-        self.skipTest("needs a local HTTPS server the machine trusts: checked on the Windows test machine "
-                      "(ab-20261115/onetap-20261203, rig evidence), not in this suite")
-
 
 if __name__ == "__main__":
     unittest.main()
