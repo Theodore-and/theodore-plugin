@@ -506,6 +506,32 @@ class Failures(LauncherCase):
         self.assertNotIn("plugin_theodore_theodore__theodore", local.stdout)
         self.box.wait_jobs()
 
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_sets_the_engine_up_in_a_claude_cloud_session_that_reaches_theodore(self):
+        # Lane chat-reach (3 Dec 2026): a Project chat on claude.ai whose account allows theodoreand.ai and *.theodoreand.ai
+        # (Settings > Capabilities > Allowed websites), the deck attached to the chat: the account's copy answered
+        # CONNECTOR_REQUIRED all the same, found no tool and the deck was made with Claude's own pptx skill. Where the
+        # workspace reaches Theodore's download host, the engine is set up here, as the connector and the install page
+        # say; the computer's tool stays named for files in the person's folders.
+        synced = self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore"
+        shutil.copytree(self.box.plugin, synced)
+        launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
+        cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
+        ready = self.run_launcher("version", env=cloud, launcher=launcher)
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        self.assertNotIn("CONNECTOR_REQUIRED", ready.stdout)
+        self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded here")
+        self.box.wait_jobs()
+        # while a set-up job runs, its answer still names the computer's tool for files in the person's folders
+        shutil.rmtree(self.box.home / "runtime")
+        (self.box.home / "state" / "bootstrap").mkdir(parents=True, exist_ok=True)
+        (self.box.home / "state" / "bootstrap" / "pid").write_text(str(os.getpid()))
+        _first, nxt, _tell = self.assertStatus(self.run_launcher("version", env=cloud, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+        self.assertIn("run the same command again in 20 seconds", nxt)
+        self.assertIn("not attached to this chat", nxt)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        (self.box.home / "state" / "bootstrap" / "pid").unlink()
+
     @unittest.skipIf(IS_WINDOWS, "a POSIX sh launcher test")
     def test_a_download_that_failed_says_connector_in_a_sandbox_and_check_the_connection_on_a_laptop(self):
         # the bootstrap's own download failed (the probe passed, or ran before the network went): the recorded
