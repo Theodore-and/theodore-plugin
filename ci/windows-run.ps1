@@ -46,6 +46,9 @@ Remove-Item -Recurse -Force "$out\bundle", "$base\work" -ErrorAction SilentlyCon
 $runtime = (Step "$out\runtime.log" "runtime\build\build_bundle.py --platform win32-x64 --out `"$out\bundle`" --work `"$base\work`" --cache `"$cacheBase\cache\bundle`"") -and
            (Step "$out\runtime.log" "runtime\build\smoke_test.py --bundle `"$out\bundle`" --platform win32-x64")
 $env:THEODORE_TEST_BUNDLE = "$out\bundle"
+# A failed launcher or installer test leaves its jobs' records, logs and the process list here (tests/support.py
+# keep_on_failure); ci/run.sh copies C:\theodore-ci\out back, so they reach ci/out/windows-x64/failed.
+$env:THEODORE_TEST_KEEP_FAILED = "$out\failed"
 $shim = $false
 if ($Mode -eq 'serial') {
     if ($runtime) {

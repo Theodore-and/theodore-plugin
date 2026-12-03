@@ -6,6 +6,7 @@ temporary directory, the credential store is the 0600 file (never the login keyc
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -583,6 +584,49 @@ def status_lines(output: str) -> tuple[str, str, str]:
         if lines[index].startswith("THEODORE ") and lines[index + 1].startswith("NEXT: ") and lines[index + 2].startswith("TELL THE USER: "):
             return lines[index], lines[index + 1], lines[index + 2]
     raise AssertionError(f"no three-line status in output:\n{output}")
+
+
+def keep_on_failure(case) -> None:
+    """THEODORE_TEST_KEEP_FAILED=<folder> (ci/windows-run.ps1 sets it): when `case` fails, what its Theodore home holds
+    about background jobs is copied there before the home is removed: state/jobs/*.json, state/bootstrap/*, logs/*.log,
+    the home's file list and this machine's process list. CI of 0.5.10 at 45710967: an installer test failed on Windows
+    under load and its set-up job's record went with the folder. Registered after box.close, so it runs before it."""
+    folder = os.environ.get("THEODORE_TEST_KEEP_FAILED")
+    if not folder:
+        return
+
+    def keep():
+        result = getattr(getattr(case, "_outcome", None), "result", None)
+        if result is None:
+            return
+        failed = [t for t, _tb in list(getattr(result, "failures", [])) + list(getattr(result, "errors", []))
+                  if getattr(t, "test_case", t) is case]
+        box = getattr(case, "box", None)
+        if not failed or box is None:
+            return
+        import shutil
+        import subprocess
+        dest = Path(folder) / case.id()
+        dest.mkdir(parents=True, exist_ok=True)
+        home = Path(box.home)
+        for pattern in ("state/jobs/*.json", "state/bootstrap/*", "logs/*.log"):
+            for path in home.glob(pattern):
+                if path.is_file():
+                    with contextlib.suppress(OSError):
+                        shutil.copy2(path, dest / (path.parent.name + "-" + path.name))
+        with contextlib.suppress(OSError):
+            (dest / "tree.txt").write_text("\n".join(sorted(str(p.relative_to(home)) for p in home.rglob("*"))), encoding="utf-8")
+        if IS_WINDOWS:
+            command = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                       "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CreationDate,ExecutablePath,CommandLine "
+                       "| Format-List | Out-String -Width 4096"]
+        else:
+            command = ["ps", "-ax", "-o", "pid,ppid,etime,command"]
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            listing = subprocess.run(command, capture_output=True, text=True, timeout=60).stdout
+            (dest / "processes.txt").write_text(listing, encoding="utf-8")
+
+    case.addCleanup(keep)
 
 
 def utc_day_clock(case) -> int:

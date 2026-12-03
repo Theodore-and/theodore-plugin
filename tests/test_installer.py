@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines
 
 STABLE = "theodore.cmd" if IS_WINDOWS else "theodore"
 # An assistant runs the installer: Claude Code sets its session's id for the commands it runs (a person's terminal has
@@ -28,6 +28,7 @@ class Installer(unittest.TestCase):
             self.api.publish_pack(pack, "1.0.0", pack_zip(pack, "1.0.0"))
         self.box = Sandbox(self.api)
         self.addCleanup(self.box.close)
+        keep_on_failure(self)               # THEODORE_TEST_KEEP_FAILED (CI on Windows): the jobs' records of a failed test
         self.box.serve_plugin_archive()
         fake = self.box.tmp / "fakebin"
         fake.mkdir()

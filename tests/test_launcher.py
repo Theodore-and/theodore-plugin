@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import cmd_command, RUNTIME_ID, IS_WINDOWS, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
 
 
 def closed_port() -> int:
@@ -33,6 +33,7 @@ class LauncherCase(unittest.TestCase):
             self.api.publish_pack(pack, "1.0.0", pack_zip(pack, "1.0.0"))
         self.box = Sandbox(self.api)
         self.addCleanup(self.box.close)
+        keep_on_failure(self)               # THEODORE_TEST_KEEP_FAILED (CI on Windows): the jobs' records of a failed test
 
     def run_launcher(self, *args, **kwargs):
         return self.box.run_launcher(*args, **kwargs)
