@@ -167,6 +167,51 @@ def _lists_theodore(path: Path) -> bool:
         and str(p.get("id") or f"{PLUGIN_NAME}@").startswith(f"{PLUGIN_NAME}@") for p in plugins)
 
 
+def _signed_in_lists() -> list[Path]:
+    """The plugin lists the app wrote for its signed-in account, in every data folder it uses (account_plugin_present)."""
+    lists = []
+    given = os.environ.get(PLUGIN_LIST_ENV)
+    if given:
+        lists.append(Path(given))
+    for folder in config_dirs():
+        account = core.read_json(folder / APP_CONFIG).get("lastKnownAccountUuid")
+        if not isinstance(account, str) or not account.strip():
+            continue
+        names = {account.lower(), account[:8].lower()}
+        try:
+            accounts = [child for child in (folder / PLUGIN_LIST_DIR).iterdir() if child.is_dir() and child.name.lower() in names]
+            lists += [org / "plugins.json" for child in accounts for org in child.iterdir() if org.is_dir()]
+        except OSError:
+            continue
+    return lists
+
+
+def account_plugin_version() -> str | None:
+    """The version of the copy of Theodore's plugin the app keeps for its signed-in account (its manifest in the row's
+    installPath: 0.3.4 and 0.3.8 on the owner's Mac, 3 Dec 2026, while 0.5.13 was current), or None when it cannot be
+    read. claude.ai brings an account's copy up to date only when the marketplace syncs: "Sync automatically" (on when
+    the plugin is added through the link) or "Check for updates"."""
+    for path in _signed_in_lists():
+        value = core.read_json(path)
+        for row in (value.get("plugins") if isinstance(value, dict) else None) or []:
+            if not (isinstance(row, dict) and row.get("name") == PLUGIN_NAME and row.get("installPath")):
+                continue
+            for manifest in (".claude-plugin/plugin.json", "plugin.json"):
+                version = core.read_json(Path(str(row["installPath"])) / manifest).get("version")
+                if isinstance(version, str) and re.fullmatch(r"\d+(\.\d+){1,3}", version):
+                    return version
+    return None
+
+
+def _older(version: str, than: str) -> bool:
+    def parts(v: str) -> tuple:
+        return tuple(int(x) for x in re.findall(r"\d+", v)[:4])
+    try:
+        return parts(version) < parts(than)
+    except ValueError:
+        return False
+
+
 def account_plugin_present() -> bool:
     """The Claude app's signed-in account has Theodore's plugin on this computer. Read from the app's own files, never
     asked of it (Claude 7.37095.0, read 28 Nov 2026): at each plugin sync the app writes the account's plugins it runs
@@ -211,6 +256,11 @@ def chats_sentence() -> str | None:
         if not config_dirs():
             return None
         if account_plugin_present():
+            from . import __version__
+            copy = account_plugin_version()
+            if copy and _older(copy, __version__):
+                return ("It works in the Claude app's chats and Projects too once the copy on your Claude account is up to date: "
+                        "in Claude, Plugins > Add > Manage marketplaces, then turn on Sync automatically for theodore-plugin.")
             return "It works in the Claude app's chats and Projects too."
     except Exception as exc:  # noqa: BLE001
         core.log(f"desktop: the Claude app's chats not read ({exc.__class__.__name__})")

@@ -39,16 +39,20 @@ APP_ONLY = unittest.skipIf(sys.platform.startswith("linux"), "the Claude app is 
 
 
 class AppCase(ClientCase):
-    def app(self, signed_in: bool = True, plugin: bool = False) -> Path:
-        """The Claude app's folder as the app leaves it: its own config.json (the signed-in account) and the plugin list
-        it writes at each plugin sync."""
+    def app(self, signed_in: bool = True, plugin: bool = False, copy_version: str | None = None) -> Path:
+        """The Claude app's folder as the app leaves it: its own config.json (the signed-in account), the plugin list
+        it writes at each plugin sync, and the account's copy of the plugin where the row's installPath says."""
         folder = (Path(self.box.env["APPDATA"]) / "Claude") if IS_WINDOWS else (self.box.user_home / "Library" / "Application Support" / "Claude")
         folder.mkdir(parents=True, exist_ok=True)
         if signed_in:
             (folder / "config.json").write_text(json.dumps({"lastKnownAccountUuid": ACCOUNT}), encoding="utf-8")
             listed = folder / "plugin-list" / ACCOUNT / ORG / "plugins.json"
             listed.parent.mkdir(parents=True, exist_ok=True)
-            rows = [{"id": "theodore@theodore-plugin", "name": "theodore", "enabled": True, "installPath": "/x"}] if plugin else []
+            copy = folder / "local-agent-mode-sessions" / ACCOUNT / ORG / "rpm" / "plugin_1"
+            if copy_version:
+                (copy / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+                (copy / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "theodore", "version": copy_version}), encoding="utf-8")
+            rows = [{"id": "theodore@theodore-plugin", "name": "theodore", "enabled": True, "installPath": str(copy)}] if plugin else []
             listed.write_text(json.dumps({"plugins": rows}), encoding="utf-8")
         return folder
 
@@ -137,6 +141,26 @@ class WhenAsked(AppCase):
         self.assertIn("Theodore's plugin on the Claude account serves the app's chats", again.stdout)
         self.assertIn(CHATS_OK, again.stdout)
         self.assertNotIn(LINK, again.stdout)
+
+
+class AnOldCopyOnTheAccount(AppCase):
+    """claude.ai brings an account's copy of the plugin up to date only when its marketplace syncs ("Sync automatically",
+    on when the plugin is added through the link, or "Check for updates"): on 3 Dec 2026 the owner's accounts held 0.3.4
+    and 0.3.8 while 0.5.13 was current."""
+
+    @APP_ONLY
+    def test_doctor_says_how_to_bring_an_old_copy_up_to_date(self):
+        from theodore_client import __version__
+        self.ready()
+        self.app(plugin=True, copy_version="0.3.4")
+        _first, nxt, _tell = self.assertStatus(self.client("doctor"), "OK", 0)
+        self.assertIn("once the copy on your Claude account is up to date", nxt)
+        self.assertIn("turn on Sync automatically for theodore-plugin", nxt)
+        self.assertNotIn(LINK, nxt, "the plugin is there: no link")
+        self.app(plugin=True, copy_version=__version__)
+        _first, nxt, _tell = self.assertStatus(self.client("doctor"), "OK", 0)
+        self.assertIn(CHATS_OK, nxt)
+        self.assertNotIn("Sync automatically", nxt)
 
 
 class TheChoiceInTheAppsChats(AppCase):
