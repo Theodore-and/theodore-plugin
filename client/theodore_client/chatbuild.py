@@ -192,20 +192,25 @@ def _inside(path: Path, root: Path) -> bool:
     return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
 
 
-def cache_root() -> Path:
-    """The engine's per-user cache (renders, icons), as the engine computes it (workspace_paths.user_cache_root)."""
+def cache_root(real: bool = True) -> Path:
+    """The engine's per-user cache (renders, icons), as the engine computes it (workspace_paths.user_cache_root): its
+    real path, or with `real` false as the engine spells it (from the same variables, nothing resolved). The two differ
+    where a variable holds another spelling than the disk's: a short 8.3 name, another case, or, inside the Claude app's
+    package, %LOCALAPPDATA%, whose real path is the package's own folder."""
     override = str(os.environ.get("THEODORE_CACHE_DIR") or "").strip()
     home = Path.home()
     if override:
         path = Path(override).expanduser()
-        return _real(path if path.is_absolute() else home / path)
-    if sys.platform == "darwin":
-        return _real(home / "Library" / "Caches" / "Theodore")
-    if core.IS_WINDOWS:
+        path = path if path.is_absolute() else home / path
+    elif sys.platform == "darwin":
+        path = home / "Library" / "Caches" / "Theodore"
+    elif core.IS_WINDOWS:
         local = str(os.environ.get("LOCALAPPDATA") or "").strip()
-        return _real((Path(local) if local else home / "AppData" / "Local") / "Theodore" / "Cache")
-    xdg = str(os.environ.get("XDG_CACHE_HOME") or "").strip()
-    return _real((Path(xdg) if xdg else home / ".cache") / "theodore")
+        path = (Path(local) if local else home / "AppData" / "Local") / "Theodore" / "Cache"
+    else:
+        xdg = str(os.environ.get("XDG_CACHE_HOME") or "").strip()
+        path = (Path(xdg) if xdg else home / ".cache") / "theodore"
+    return _real(path) if real else Path(os.path.abspath(path))
 
 
 def sandbox_home() -> Path:
@@ -441,36 +446,74 @@ def _node_option(flag: str, value: str) -> str:
 # C:\Windows\Fonts, the engine opened %WINDIR%\Fonts (C:\WINDOWS\Fonts), and Office's cloud fonts (Aptos) were never
 # allowed, so a chat's every picture had no text and nothing said so (a Codex user, 29 Nov 2026: 14 faces of 896).
 ENGINE_FONTS_JS = ("skills", "pptx", "scripts", "pptx_runtime", "js", "render", "fonts.js")
-_FONT_ENV = ("WINDIR", "SystemRoot", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "HOME", "USERPROFILE")
-_ENGINE_FONT_DIRS: dict[tuple, list[str]] = {}
+_FONT_ENV = ("WINDIR", "SystemRoot", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "HOME", "USERPROFILE",
+             "THEODORE_CACHE_DIR", "XDG_CACHE_HOME", "THEODORE_HOME", "THEODORE_WORK_DIR")
+_ENGINE_FONT_DIRS: dict[tuple, dict] = {}
+# Every folder the engine's Node reads or writes for a chat, from the engine's own code: its font folders (fontDirs),
+# its cache (cache_root.js, the icons and their previews), its store (fonts.js storeRoot) and the places it looks for
+# asset packs (asset_paths.js). A module an engine lacks is left out; the client's own list still covers it.
+_ENGINE_PATHS_JS = (
+    'const p=require("path"),r=process.argv[1],s=p.join(r,"skills","pptx","scripts"),o={};'
+    'const t=(k,f)=>{try{o[k]=f()}catch(e){}};'
+    't("fonts",()=>require(p.join(s,"pptx_runtime","js","render","fonts.js")).fontDirs());'
+    't("store",()=>require(p.join(s,"pptx_runtime","js","render","fonts.js")).storeRoot());'
+    't("cache",()=>require(p.join(s,"pptxgenjs_helpers","cache_root.js")).engineCacheRoot());'
+    't("packs",()=>{const a=require(p.join(s,"pptxgenjs_helpers","asset_paths.js"));return a.PACKS.flatMap(a.packCandidates)});'
+    'process.stdout.write(JSON.stringify(o));')
 
 
-def engine_font_dirs(directory: Path | None) -> list[str]:
-    """The font folders the engine in `directory` reads, as its Node spells them in this environment; empty when they
-    cannot be asked (an engine without that file, a Node that does not start). Kept in memory: one Node start per
+def engine_paths(directory: Path | None, home: Path | None = None) -> dict:
+    """The folders the engine in `directory` uses, as its Node spells them in this environment (with THEODORE_HOME set
+    to `home`, the chat's private home, as the engine runs): {"fonts": [...], "cache": str, "store": str, "packs":
+    [...]}, each key only when that engine has it; {} when its Node cannot be asked. Kept in memory: one Node start per
     engine and environment."""
     if directory is None:
-        return []
-    key = (str(directory), *(os.environ.get(name) or "" for name in _FONT_ENV))
+        return {}
+    env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+    if home is not None:
+        env["THEODORE_HOME"] = str(home)
+    key = (str(directory), *(env.get(name) or "" for name in _FONT_ENV))
     if key in _ENGINE_FONT_DIRS:
         return _ENGINE_FONT_DIRS[key]
-    script = directory.joinpath(*ENGINE_FONTS_JS)
     node = directory / ".runtime" / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
-    found: list[str] = []
-    if _is_file(script) and _is_file(node):
-        env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+    found: dict = {}
+    if _is_dir(directory) and _is_file(node):
         try:
-            done = subprocess.run([str(node), "-e", "process.stdout.write(JSON.stringify(require(process.argv[1]).fontDirs()))",
-                                   str(script)], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
-            value = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else []
-            found = [v for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+            done = subprocess.run([str(node), "-e", _ENGINE_PATHS_JS, str(directory)], env=env, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=30)
+            value = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else {}
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            found = []
+            value = {}
+        if isinstance(value, dict):
+            for name in ("fonts", "packs"):
+                if isinstance(value.get(name), list):
+                    found[name] = [v for v in value[name] if isinstance(v, str) and v]
+            for name in ("cache", "store"):
+                if isinstance(value.get(name), str) and value[name]:
+                    found[name] = value[name]
     _ENGINE_FONT_DIRS[key] = found
     return found
 
 
-def font_dirs(directory: Path | None = None) -> list[Path]:
+def engine_font_dirs(directory: Path | None, home: Path | None = None) -> list[str]:
+    """The font folders the engine in `directory` reads, as its Node spells them in this environment (engine_paths)."""
+    return list(engine_paths(directory, home).get("fonts") or [])
+
+
+def _spellings(paths) -> list[Path]:
+    """Each path as written (made absolute, nothing resolved: how the engine, reading the same variables, spells it) and
+    as its real path. Node's permission model matches a path as written, so both are allowed; on Windows a variable may
+    hold another case, a short 8.3 name, or (in the Claude app's package) a folder whose real path is elsewhere."""
+    out: dict[str, Path] = {}           # by the path as written: Windows' Path compares C:\WINDOWS and C:\Windows equal
+    for raw in paths:
+        if raw is None or str(raw) == "":
+            continue
+        for spelling in (Path(os.path.abspath(raw)), _real(Path(raw))):
+            out.setdefault(str(spelling), spelling)
+    return list(out.values())
+
+
+def font_dirs(directory: Path | None = None, home: Path | None = None) -> list[Path]:
     """The font folders a chat's Node may read: the engine's own list (engine_font_dirs) and the same folders known
     here (for an engine that cannot be asked), those that exist, each in the spelling the engine opens it by and as its
     real path. Node's permission model matches a path as written: on Windows %WINDIR% is often C:\\WINDOWS, whose real
@@ -490,13 +533,8 @@ def font_dirs(directory: Path | None = None) -> list[Path]:
         dirs += [local / "Microsoft" / "FontCache" / "4" / "CloudFonts"]
     else:
         dirs = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".local" / "share" / "fonts", home / ".fonts"]
-    dirs += [Path(d) for d in engine_font_dirs(directory)]
-    out: dict[str, Path] = {}           # by the path as written: Windows' Path compares C:\WINDOWS and C:\Windows equal
-    for d in dirs:
-        if _is_dir(d):
-            for spelling in (Path(os.path.abspath(d)), _real(d)):
-                out.setdefault(str(spelling), spelling)
-    return list(out.values())
+    dirs += [Path(d) for d in engine_font_dirs(directory, home)]
+    return _spellings(d for d in dirs if _is_dir(d))
 
 
 def node_options(reads, writes) -> str:
@@ -550,6 +588,25 @@ def _prepare_sandbox() -> Path:
     return base
 
 
+def guard_paths(directory: Path, folder: Path, base: Path, runtime: Path | None = None) -> tuple[list[Path], list[Path]]:
+    """(reads, writes) a chat's Node may use: the engine, the runtime, the asset packs, the chat's private home, the
+    deck's folder, the engine's cache and its store, and the font folders, each in every spelling (_spellings), from the
+    engine's own list (engine_paths) beside the client's. Its icons were refused once: the client allowed the cache's
+    real path, and the engine opened it as %LOCALAPPDATA% spells it (inside the Claude app's package another folder), so
+    no pack icon could be placed and `assets show --render` wrote no picture (Windows, 4 Dec 2026)."""
+    eng = engine_paths(directory, base)
+    caches = [cache_root(real=False), cache_root(), *([eng["cache"]] if eng.get("cache") else [])]
+    stores = [base / "work", *([eng["store"]] if eng.get("store") else [])]
+    for cache in caches:
+        with contextlib.suppress(OSError):
+            Path(cache).mkdir(parents=True, exist_ok=True)
+    packs = [core.home().packs, *[p for p in eng.get("packs") or [] if _is_dir(p)]]
+    reads = _spellings([directory, *packs, base, folder, *caches, *stores, *([runtime] if runtime else [])])
+    reads += font_dirs(directory, base)
+    writes = _spellings([base, folder, *caches, *stores])
+    return reads, writes
+
+
 def restricted_env(directory: Path, folder: Path) -> dict:
     """engine_env for a chat: the private THEODORE_HOME and TMPDIR, and NODE_OPTIONS with the permission model and the
     guard (any NODE_OPTIONS inherited is dropped)."""
@@ -561,13 +618,7 @@ def restricted_env(directory: Path, folder: Path) -> dict:
         env[name] = str(tmp)
     env.pop("THEODORE_ENTITLEMENT", None)
     runtime = _real(directory / "node_modules").parent if (directory / "node_modules").exists() else None
-    home = core.home()
-    reads = [_real(directory), _real(home.packs), base, folder, cache_root()]
-    if runtime:
-        reads.append(runtime)
-    writes = [base, folder, cache_root()]
-    cache_root().mkdir(parents=True, exist_ok=True)
-    reads += font_dirs(directory)
+    reads, writes = guard_paths(directory, folder, base, runtime)
     env["NODE_OPTIONS"] = node_options(reads, writes)
     env["THEODORE_NODE_ADDON_ROOTS"] = str(runtime / "node_modules") if runtime else ""
     env["THEODORE_NODE_SCRIPT_ROOT"] = str(_real(directory / "skills"))

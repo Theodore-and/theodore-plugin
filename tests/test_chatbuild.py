@@ -325,6 +325,76 @@ t("binding", () => process.binding("spawn_sync"));
         allowed = {str(d) for d in chatbuild.font_dirs(engine)}
         self.assertEqual([d for d in named if os.path.isdir(d) and d not in allowed], [])
 
+    def cache_probe(self, reads, writes, cache: Path) -> dict:
+        """As the engine's icons use its cache: is a preview there (existsSync), write one, read it back."""
+        script = self.work / "cache.js"
+        script.write_text("const fs = require('fs'), path = require('path'); const c = process.argv[2], r = {};"
+                          "const t = (k, f) => { try { r[k] = String(f()); } catch (e) { r[k] = e.code || 'error'; } };"
+                          "t('exists', () => fs.existsSync(path.join(c, 'icons', 'k.png')));"
+                          "t('write', () => { fs.mkdirSync(path.join(c, 'icons'), { recursive: true }); fs.writeFileSync(path.join(c, 'icons', 'k.png'), 'png'); return 'ok'; });"
+                          "t('read', () => fs.readFileSync(path.join(c, 'icons', 'k.png'), 'utf8'));"
+                          "fs.writeFileSync(__dirname + '/cache.json', JSON.stringify(r));")
+        env = {**os.environ, "NODE_OPTIONS": chatbuild.node_options([self.work, *reads], [self.work, *writes]),
+               "THEODORE_NODE_SCRIPT_ROOT": str(self.engine), "THEODORE_NODE_ADDON_ROOTS": str(self.engine)}
+        done = subprocess.run(["node", str(script), str(cache)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads((self.work / "cache.json").read_text())
+
+    def guard(self, cache_env: str) -> tuple[list, list]:
+        from unittest import mock
+        engine = self.tmp / "engine-none"           # an engine whose Node cannot be asked: the client's own list alone
+        engine.mkdir(exist_ok=True)
+        folder = self.tmp / "deck folder"
+        folder.mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": cache_env}):
+            return chatbuild.guard_paths(engine, folder, self.tmp / "chat-home")
+
+    @unittest.skipIf(IS_WINDOWS, "a symbolic link stands in for Windows' other spelling of a folder")
+    def test_a_chats_node_uses_the_engines_cache_as_the_engine_spells_it(self):
+        """Windows, 4 Dec 2026, the account plugin's route: no pack icon could be placed (safeIcon and iconToBase64Png
+        refused at fs.existsSync) and `assets show --render` wrote no picture. The client allowed the cache's real path;
+        the engine opens it as its variable spells it (%LOCALAPPDATA% inside the Claude app's package is another folder
+        on disk; a short 8.3 name or another case is another string), and Node's permission model matches the string."""
+        real = self.tmp / "Local" / "Theodore" / "Cache"
+        real.mkdir(parents=True)
+        (self.tmp / "Redirected").symlink_to(self.tmp / "Local", target_is_directory=True)
+        spelled = self.tmp / "Redirected" / "Theodore" / "Cache"    # what the engine opens; its real path is `real`
+        reads, writes = self.guard(str(spelled))
+        self.assertEqual(self.cache_probe(reads, writes, spelled), {"exists": "false", "write": "ok", "read": "png"})
+        self.assertEqual(self.cache_probe(reads, writes, real), {"exists": "true", "write": "ok", "read": "png"})
+        self.assertEqual(self.cache_probe([real], [real], spelled)["write"], "ERR_ACCESS_DENIED", "the check is real")
+
+    def test_a_differently_cased_home_still_reaches_the_cache(self):
+        """The same with another case of the home folder's name (Windows compares names without case, Node does not)."""
+        (self.tmp / "home" / "Theodore" / "Cache").mkdir(parents=True)
+        spelled = self.tmp / "HOME" / "Theodore" / "Cache"
+        if not spelled.is_dir():
+            self.skipTest("this disk tells names apart by case")
+        reads, writes = self.guard(str(spelled))
+        self.assertEqual(self.cache_probe(reads, writes, spelled)["write"], "ok")
+
+    def test_the_real_engines_cache_and_packs_are_asked_of_the_engine(self):
+        """With an engine checkout beside this one: the cache and pack folders its Node names are allowed as it names them."""
+        root = TaughtCommands.root()
+        if root is None or not (root / "skills" / "pptx" / "scripts" / "pptxgenjs_helpers" / "cache_root.js").is_file():
+            self.skipTest("no engine checkout with cache_root.js beside this one (set THEODORE_ENGINE_SRC)")
+        engine = self.tmp / "engine-real"
+        (engine / "skills").mkdir(parents=True)
+        (engine / "skills" / "pptx").symlink_to(root / "skills" / "pptx", target_is_directory=True)
+        (engine / ".runtime" / "bin").mkdir(parents=True)
+        (engine / ".runtime" / "bin" / "node").symlink_to(shutil.which("node"))
+        chatbuild._ENGINE_FONT_DIRS.clear()
+        self.addCleanup(chatbuild._ENGINE_FONT_DIRS.clear)
+        from unittest import mock
+        (self.tmp / "Cache Real").mkdir()
+        (self.tmp / "Cache Link").symlink_to(self.tmp / "Cache Real", target_is_directory=True)
+        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(self.tmp / "Cache Link")}):
+            found = chatbuild.engine_paths(engine, self.tmp / "chat-home")
+            reads, writes = chatbuild.guard_paths(engine, self.tmp, self.tmp / "chat-home")
+        self.assertEqual(found.get("cache"), str(self.tmp / "Cache Link"), found)
+        self.assertTrue(found.get("packs"), found)
+        self.assertEqual(self.cache_probe(reads, writes, self.tmp / "Cache Link")["write"], "ok")
+
     def test_the_engines_own_worker_threads_start_and_run_under_the_same_restriction(self):
         """The 2.0 build worker's threads and the renderer's drawing pool start threads on the engine's own scripts
         (lane F's finding: refused here, every chat build ran on one thread). Allowed for those scripts only, by their
