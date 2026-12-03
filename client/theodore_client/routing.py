@@ -41,10 +41,14 @@ TEXT = ("The user chose Theodore for every presentation, deck or set of slides, 
 # the method's ask is an ask for sub-agents, and that a designer starts from its message alone, as on Claude. Codex's
 # spawn_agent takes a reasoning effort for the new agent ("Omit to inherit the parent effort", and the parent runs at low
 # by default); the designers of the first run did inherit low. Theodore's designer on Claude runs at high (its agent
-# file's `effort: high`, Carl's 22 Nov decision), and the sentence names that effort.
+# file's `effort: high`, Carl's 22 Nov decision), and the sentence names that effort. With Codex's defaults a fourth
+# sub-agent started while three run is refused (measured in four proof runs; its config's
+# max_concurrent_threads_per_session), and nothing tells the model beforehand: on the 12-scene proof the lead got three
+# designers, a refused fourth, and built 8 of 12 parts itself. The last sentence says so.
 CODEX_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
               "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no earlier "
-              "turns passed on, and with reasoning effort high, the effort Theodore's designer runs at.")
+              "turns passed on, and with reasoning effort high, the effort Theodore's designer runs at. Codex runs a few "
+              "designers at once: start the next as one finishes.")
 
 
 def sentence(assistant: str = "claude") -> str:
