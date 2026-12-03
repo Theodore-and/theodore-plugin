@@ -130,8 +130,9 @@ class Service:
     # --- log ------------------------------------------------------------------------------------------------------
 
     def log(self, message: str) -> None:
+        from .. import core     # every line scrubbed, as the client's own log (core.log): a pass or a token never lands here
         path = self.home / "logs" / "service.log"
-        line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} [{self.pid}] {message.rstrip()}\n"
+        line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} [{self.pid}] {core.scrub_secrets(message.rstrip())}\n"
         # One open and one write a line under the lock, its size read from the open file (lane S2b's S2-20ab: a burst's
         # threads log side by side, and every stat before the write was time another waited for the lock).
         with self.log_lock, contextlib.suppress(OSError):
@@ -417,6 +418,7 @@ class Service:
 
     def internal_call(self, tool: str, args: list[str]) -> int:
         """A call the service makes for itself (the daily prune): run as a client's would, its frames discarded."""
+        from .. import core
         client = Client(self, None)
         client.alive = False                # nothing is sent anywhere
         client.role, client.session_id, client.host = "probe", f"service-{self.pid}", "unknown"
@@ -428,9 +430,9 @@ class Service:
         try:
             code, _pending = tools.run(self, call)
         except Exception as exc:  # noqa: BLE001
-            self.log(f"internal {tool} {args[:2]}: {exc.__class__.__name__}: {exc}")
+            self.log(f"internal {tool} {core.redact_args(args)[:2]}: {exc.__class__.__name__}: {exc}")
             return 78
-        self.log(f"internal {tool} {' '.join(args[:2])}: exit {code}")
+        self.log(f"internal {tool} {' '.join(core.redact_args(args)[:2])}: exit {code}")
         return code
 
     def broadcast(self, frame: dict) -> None:

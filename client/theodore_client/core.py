@@ -224,6 +224,54 @@ def scrub_secrets(text: str) -> str:
     return text
 
 
+# A secret given as a command's option: a cloud pass (`--pass`, any command) and an activation code (login's `--code`),
+# as `--pass X` or `--pass=X`, and by any abbreviation argparse takes for it. Such a value is registered as a secret first
+# thing (cli.main) and never logged: every log line that names a command's arguments takes them from redact_args.
+SECRET_OPTIONS = ("--pass",)
+LOGIN_SECRET_OPTIONS = ("--pass", "--code")
+
+
+def _secret_option(arg: str, login: bool) -> bool:
+    name = arg.split("=", 1)[0]
+    return len(name) >= 3 and name.startswith("--") and \
+        any(option.startswith(name) for option in (LOGIN_SECRET_OPTIONS if login else SECRET_OPTIONS))
+
+
+def secret_values(args) -> list[str]:
+    """The values of the secret options in a command's arguments."""
+    args = [str(a) for a in args]
+    login = args[:1] == ["login"]
+    found = []
+    for index, arg in enumerate(args):
+        if _secret_option(arg, login):
+            if "=" in arg:
+                found.append(arg.split("=", 1)[1])
+            elif index + 1 < len(args):
+                found.append(args[index + 1])
+    return [value for value in found if value]
+
+
+def redact_args(args) -> list[str]:
+    """A command's arguments as a log line may name them: each secret option's value is [redacted], and every argument
+    passes the scrubber (a pass or a token given where no option says so)."""
+    args = [str(a) for a in args]
+    login = args[:1] == ["login"]
+    out, hide = [], False
+    for arg in args:
+        if hide:
+            out.append("[redacted]")
+            hide = False
+        elif _secret_option(arg, login):
+            if "=" in arg:
+                out.append(arg.split("=", 1)[0] + "=[redacted]")
+            else:
+                out.append(arg)
+                hide = True
+        else:
+            out.append(scrub_secrets(arg))
+    return out
+
+
 def usage(summary: str, next_step: str = "") -> Status:
     return Status("USAGE", summary, next_step or f"run {quoted_launcher()} help for the commands.",
                   "I called Theodore with a wrong command; I am correcting it.")
