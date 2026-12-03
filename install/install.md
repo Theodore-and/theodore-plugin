@@ -8,16 +8,14 @@ This may run in a cloud sandbox session (a Claude chat's workspace, ChatGPT Work
 decks there too, and that workspace is the computer this page means.
 
 1. Run the installer: the line for the shell you have, exactly as written and on its own, with nothing added before
-   or after it. It needs no admin rights and puts everything into the user's own Theodore folder (~/.theodore;
-   Windows: %USERPROFILE%\.theodore). A copy of this page saved anywhere else needs no clean-up: its one-time code is
-   used up once the installer has run.
-   macOS/Linux:        ( d=$(mktemp -d) && for i in 1 2 3; do curl -q --proto '=https' -fsS --connect-timeout 10 -o "$d/install.sh" https://theodoreand.ai/install.sh && break; rm -f "$d/install.sh"; sleep 2; done; [ -s "$d/install.sh" ] && sh "$d/install.sh" --code {{ACTIVATION_CODE}}; rc=$?; rm -rf "$d"; exit $rc )
-   Windows: two separate commands, the download and then the installer (run the second only when the first
-   succeeded); the folder is %LOCALAPPDATA%\Theodore-install, which the installer removes when it ends.
-   Windows PowerShell: $f = "$env:LOCALAPPDATA\Theodore-install"; $null = New-Item -ItemType Directory -Force -Path $f; curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "$f\install.cmd" https://theodoreand.ai/install.cmd
-                  then: try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; & "$env:LOCALAPPDATA\Theodore-install\install.cmd" --code {{ACTIVATION_CODE}}
-   Windows cmd:        (if not exist "%LOCALAPPDATA%\Theodore-install" mkdir "%LOCALAPPDATA%\Theodore-install") & curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "%LOCALAPPDATA%\Theodore-install\install.cmd" https://theodoreand.ai/install.cmd
-                  then: "%LOCALAPPDATA%\Theodore-install\install.cmd" --code {{ACTIVATION_CODE}}
+   or after it: one command. It downloads the installer into a folder of its own, checks it against the SHA-256 written
+   in the line and runs it only when they match (on Windows the folder is %LOCALAPPDATA%\Theodore-install, which the
+   installer removes when it ends). It needs no admin rights and puts everything into the user's own Theodore folder
+   (~/.theodore; Windows: %USERPROFILE%\.theodore). A copy of this page saved anywhere else needs no clean-up: its
+   one-time code is used up once the installer has run.
+   macOS/Linux:        ( d=$(mktemp -d) && f="$d/install.sh" && curl -q --proto '=https' -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --retry-connrefused -o "$f" https://theodoreand.ai/install.sh && if echo "{{SHA256_INSTALL_SH}}  $f" | sha256sum -c --status 2>/dev/null || echo "{{SHA256_INSTALL_SH}}  $f" | shasum -a 256 -c --status 2>/dev/null; then sh "$f" --code {{ACTIVATION_CODE}}; else echo "theodore: install.sh did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead" >&2; false; fi; rc=$?; rm -f "$f"; rmdir "$d" 2>/dev/null; exit $rc )
+   Windows PowerShell: try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; $d = "$env:LOCALAPPDATA\Theodore-install"; $f = "$d\install.cmd"; $null = New-Item -ItemType Directory -Force -Path $d; curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o $f https://theodoreand.ai/install.cmd; if ($LASTEXITCODE -ne 0) { Write-Error 'theodore: the download failed, so nothing ran' } elseif ((Get-FileHash -Algorithm SHA256 $f).Hash -ne '{{SHA256_INSTALL_CMD}}') { Remove-Item -Force $f; Write-Error 'theodore: install.cmd did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead' } else { & $f --code {{ACTIVATION_CODE}} }
+   Windows cmd:        (if not exist "%LOCALAPPDATA%\Theodore-install" mkdir "%LOCALAPPDATA%\Theodore-install") & curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "%LOCALAPPDATA%\Theodore-install\install.cmd" https://theodoreand.ai/install.cmd && (certutil -hashfile "%LOCALAPPDATA%\Theodore-install\install.cmd" SHA256 | findstr /l /x /i "{{SHA256_INSTALL_CMD}}" >nul || (echo theodore: install.cmd did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead& del /q "%LOCALAPPDATA%\Theodore-install\install.cmd" & cmd /d /c exit 1)) && "%LOCALAPPDATA%\Theodore-install\install.cmd" --code {{ACTIVATION_CODE}}
    It takes a few minutes the first time (about 230 MB): give the command a timeout of at least 15 minutes, or run
    it in the background and wait for it.
    Each download is tried up to three times.
@@ -51,5 +49,8 @@ API key.
      `code` query parameter after normalising it and checking it against the contract's display form
      (^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$; a format check only, no existence oracle). With no code, or
      a code that fails the check, remove the " --code ..." text from every command and the "?code=..." text from the
-     first line's address; the installer then ends with a sign-in link for the agent to relay (it opens no browser).
+     addresses; the installer then ends with a sign-in link for the agent to relay (it opens no browser).
+     Replace {{SHA256_INSTALL_SH}} and {{SHA256_INSTALL_CMD}} with the SHA-256 (lowercase hex) of install.sh and
+     install.cmd exactly as this Worker serves them (the values /install.sha256 gives); when either is not known,
+     answer with an error rather than the page, so no line is ever served with a value that cannot match.
      Strip this comment when serving. -->

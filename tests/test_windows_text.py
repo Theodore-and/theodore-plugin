@@ -342,9 +342,9 @@ class PowerShellInstallLine(unittest.TestCase):
         and in anything PowerShell does with it. The documented line sets UTF-8 first; where no console is attached the
         setting throws and is skipped."""
         page = (support.ROOT / "install" / "install.md").read_text(encoding="utf-8")
-        lines = page.splitlines()
-        run = lines[next(n for n, l in enumerate(lines) if l.strip().startswith("Windows PowerShell: ")) + 1]
-        self.assertTrue(run.strip().startswith("then: try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; & "), run)
+        run = next(l for l in page.splitlines() if l.strip().startswith("Windows PowerShell: ")).strip()
+        self.assertTrue(run.startswith("Windows PowerShell: try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "), run)
+        self.assertIn("else { & $f --code ", run, "the installer runs in the same line, after the UTF-8 setting")
 
 
 class UninstallRecord(unittest.TestCase):

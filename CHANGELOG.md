@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased (0.5.14)
+
+- Setting Theodore up asks for one approval instead of five on Windows, and one instead of two on macOS and Linux
+  (with the sentence from your Theodore home page, which now carries your computer's install command). Each install
+  command is one line on every system: it downloads the installer, checks it against the SHA-256 written in the line
+  and runs it only when they match. Windows used two separate commands since 0.4.0, and assistants read the downloaded
+  installer between them.
+
 ## 0.5.13
 
 - Theodore's own tools no longer ask for permission after the first request of a conversation.
