@@ -2,6 +2,12 @@
 
 ## 0.5.14
 
+- In Codex, the slides of a deck can be designed one per sub-agent, as in Claude Code: Theodore's line in
+  `~/.codex/AGENTS.md` now says that its method's request for a designer per slide is a request for sub-agents, which
+  Codex starts only where its instructions ask for them. Codex is also told that a Theodore answer reaches it only as
+  far as its script returns it, that a designer starts at high reasoning effort, the effort Theodore's designer runs
+  at in Claude Code, and that Codex runs a few designers at once. Claude Code's line in `CLAUDE.md` is unchanged.
+
 - Setting Theodore up asks for one approval instead of five on Windows, and one instead of two on macOS and Linux
   (with the sentence from your Theodore home page, which now carries your computer's install command). Each install
   command is one line on every system: it downloads the installer, checks it against the SHA-256 written in the line
