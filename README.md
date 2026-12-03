@@ -12,15 +12,16 @@ Theodore is in beta. Accounts: https://theodoreand.ai
 The simplest way is the sentence on your Theodore home page at theodoreand.ai (after you log in), sent to your assistant.
 On Windows, Claude Code needs Git for Windows (it provides Git Bash) to load Theodore: install it from
 git-scm.com first. Without it Claude Code runs commands in PowerShell, and Theodore cannot load.
-By hand:
+By hand, in a terminal: the command for your system on https://theodoreand.ai/install (after you log in, your home
+page shows it with a one-time code in it). Each is one line that downloads the installer into a folder of its own,
+checks it against the SHA-256 written in the line (the installer as it is served today, so copy the line from the page
+rather than from an old note) and runs it only when they match. The same lines are in `install/install.md`, with the
+values the service fills in. The plugin alone:
 
 | Assistant | Command |
 | --- | --- |
-| Any, macOS or Linux | `( d=$(mktemp -d) && for i in 1 2 3; do curl -q --proto '=https' -fsS --connect-timeout 10 -o "$d/install.sh" https://theodoreand.ai/install.sh && break; rm -f "$d/install.sh"; sleep 2; done; [ -s "$d/install.sh" ] && sh "$d/install.sh"; rc=$?; rm -rf "$d"; exit $rc )` |
-| Any, Windows (PowerShell) | `$f = "$env:LOCALAPPDATA\Theodore-install"; $null = New-Item -ItemType Directory -Force -Path $f; curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "$f\install.cmd" https://theodoreand.ai/install.cmd` then, as a second command, `try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; & "$env:LOCALAPPDATA\Theodore-install\install.cmd"` |
-| Any, Windows (cmd) | `(if not exist "%LOCALAPPDATA%\Theodore-install" mkdir "%LOCALAPPDATA%\Theodore-install") & curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "%LOCALAPPDATA%\Theodore-install\install.cmd" https://theodoreand.ai/install.cmd` then, as a second command, `"%LOCALAPPDATA%\Theodore-install\install.cmd"` |
 | Claude Code only | `claude plugin install theodore --marketplace https://theodoreand.ai/marketplace.json` |
-| Codex only | `codex plugin marketplace add Theodore-and/theodore-plugin` then `codex plugin add theodore@theodore` (the installer above registers Codex from its own copy, the same as `codex plugin marketplace add ~/.theodore/plugin`) |
+| Codex only | `codex plugin marketplace add Theodore-and/theodore-plugin` then `codex plugin add theodore@theodore` (the installer registers Codex from its own copy, the same as `codex plugin marketplace add ~/.theodore/plugin`) |
 
 No admin rights, no Homebrew, winget, pip or npm. Supported: macOS 13.5 or later (Apple silicon and Intel),
 Windows 10 version 1803 or later (x64), Linux x64 and arm64 with glibc 2.28 or later.
@@ -203,7 +204,7 @@ when nothing else is in it). What is left afterwards:
 - `.pptx-state/theodore-engine.json` inside your deck workspaces (harmless; delete it if you like).
 - Claude Code's cached copy of the plugin under `~/.claude/plugins/cache/theodore/` (about 60 KB of text).
   Claude Code marks it as orphaned and deletes it itself after 14 days.
-- Nothing of the installer: the install commands above download it into a new private folder (Windows:
+- Nothing of the installer: the install commands download it into a new private folder (Windows:
   `%LOCALAPPDATA%\Theodore-install`, never the temporary folder) that the installer deletes when it ends.
 - In the system's temporary folder (`$TMPDIR`, `%TEMP%`): the profile an engine before 2.0 kept (`pptx-soffice-profile/`,
   `pptx-soffice-profile.warm-seed/`, `pptx-soffice-profile.lock`) and its empty lock files
