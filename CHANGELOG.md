@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.11
+
+- Shared requests: a request that loaded one of Theodore's skills is kept again. 0.5.10 judged a turn by every line
+  Claude Code wrote under it, and the skill's own text, written there too, made the request look like Claude Code's;
+  the first line that says who sent the turn now decides.
+- An uninstall made while a background job of Theodore's is starting leaves no folder behind: a job never makes
+  Theodore's folder, its state or its logs again once they are gone.
+
 ## 0.5.10
 
 - Shared requests keep only the messages you write. Claude Code also sends turns of its own into a conversation (an
