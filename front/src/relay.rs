@@ -1064,6 +1064,7 @@ mod tests {
         let chat = static_tools(true);
         assert_eq!(chat.len(), 1);
         assert_eq!(chat[0].get("name").and_then(Json::as_str), Some("theodore"));
+        assert_eq!(chat[0].get("_meta").and_then(|m| m.get("anthropic/alwaysLoad")), Some(&Json::Bool(true)));
     }
 
     #[test]

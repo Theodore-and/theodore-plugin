@@ -224,6 +224,7 @@
     "openWorldHint": false
    },
    "_meta": {
+    "anthropic/alwaysLoad": true,
     "anthropic/maxResultSizeChars": 400000
    }
   }

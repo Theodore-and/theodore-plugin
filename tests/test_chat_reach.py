@@ -266,6 +266,34 @@ class TheChoiceInTheAppsChats(AppCase):
         self.assertNotIn("instructions", self.start("claude-ai"))
 
 
+class TheChatToolLoadsUpfront(AppCase):
+    """Claude Code holds back every MCP tool not marked `_meta["anthropic/alwaysLoad"]` (tool search: only its name is in
+    the context until a search loads it; code.claude.com/docs/en/mcp, "Mark a tool to load upfront or stay deferred").
+    The plugin's tools a deck needs at once carry the mark (contracts/C1-mcp-tools.json); the chat's one tool carries it
+    too, in every place that serves it. A delivery fact: the tool's words are the same."""
+
+    def listed(self, client: str, args: tuple = ()) -> list[dict]:
+        server = Server(self, args=args)
+        self.addCleanup(lambda: server.proc.poll() is None and server.proc.kill())
+        server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": client, "version": "1"}})
+        tools = server.send("tools/list")["result"]["tools"]
+        server.close()
+        return tools
+
+    def test_the_chat_tool_is_marked_to_load_upfront_as_the_plugins_tools_are(self):
+        from theodore_client import mcp
+        plugin = {t["name"]: t for t in self.listed("claude-code")}
+        self.assertIs(plugin["guide"]["_meta"]["anthropic/alwaysLoad"], True)
+        for client, args in (("claude-ai", ()), ("local-agent-mode-plugin:theodore:theodore", ()),
+                             ("claude-ai", ("--for", "claude-desktop")), ("codex-mcp-client", ("--for", "codex"))):
+            with self.subTest(client=client, args=args):
+                tools = self.listed(client, args)
+                self.assertEqual([t["name"] for t in tools], ["theodore"])
+                self.assertEqual(tools[0]["_meta"], {"anthropic/alwaysLoad": True, "anthropic/maxResultSizeChars": mcp.GUIDE_MAX_RESULT_CHARS})
+                self.assertEqual(tools[0]["description"], mcp.DESKTOP_DESCRIPTION, "no word added")
+        self.assertEqual(mcp.desktop_tools(None)[0]["_meta"]["anthropic/alwaysLoad"], True, "the front's static list (front_assets.py)")
+
+
 class OneLink(unittest.TestCase):
     def test_the_link_is_the_services(self):
         """The same address as the service's chat answer (theodore apps/worker/src/routes/marketplace.ts)."""

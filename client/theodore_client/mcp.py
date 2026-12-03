@@ -173,7 +173,9 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
             "required": ["action"], "additionalProperties": False},
         # Not read-only: a report and a preference are written to the user's Theodore account.
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-        "_meta": {"anthropic/maxResultSizeChars": GUIDE_MAX_RESULT_CHARS}}]
+        # Loaded upfront, as the plugin's guide, pptx, specimen and search are (C1-mcp-tools.json): Claude Code holds back
+        # every MCP tool without the mark, its name alone in the context until a tool search loads it.
+        "_meta": {"anthropic/alwaysLoad": True, "anthropic/maxResultSizeChars": GUIDE_MAX_RESULT_CHARS}}]
 
 
 def desktop_text(text: str, begin: bool = False) -> str:
