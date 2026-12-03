@@ -1178,6 +1178,36 @@ class SessionStartHook(LauncherCase):
         self.assertNotIn("guide deck-design", result.stdout)
         self.assertEqual(self.feed(run(), {"session_id": "other", "source": "compact"}).stdout, "")
 
+    @unittest.skipIf(IS_WINDOWS, "the sh launcher's own check; Git Bash runs the same lines")
+    def test_a_session_the_note_does_not_hold_starts_no_python(self):
+        """A compaction or resume of a conversation that never loaded Theodore's instructions: the shell reads the note and
+        stops there. The client's cold start (12.3 s on a new user's Windows computer, 2 Dec 2026, past the hook's limit)
+        was paid each time to print nothing. A noted session still gets the client's paragraph."""
+        self.assertEqual(self.run_launcher("version").returncode, 0)
+        self.box.wait_jobs()
+        self.note("s1")
+        rt = (self.box.home / "runtime" / "current.txt").read_text().strip()
+        py = self.box.home / "runtime" / rt / "python" / "bin" / "python3"
+        real = py.with_name("python3.real")
+        marker = self.box.tmp / "python-started"
+        py.rename(real)
+        py.write_text(f'#!/bin/sh\necho started >> "{marker}"\nexec "{real}" "$@"\n')
+        py.chmod(0o755)
+
+        def restore() -> None:
+            py.unlink()
+            real.rename(py)
+        self.addCleanup(restore)
+        launcher = self.box.launcher.parent / "theodore"
+        for payload in ({"session_id": "other", "source": "compact"}, {"session_id": "s1", "source": "startup"},
+                        {"source": "compact"}, {"session_id": "a b", "source": "resume"}, {"session_id": "other", "source": "resume"}):
+            result = self.feed(["/bin/sh", str(launcher), "session-start"], payload)
+            self.assertEqual((result.returncode, result.stdout), (0, ""), payload)
+        self.assertFalse(marker.exists(), "no Python for a session the note does not hold")
+        result = self.feed(["/bin/sh", str(launcher), "session-start"], {"session_id": "s1", "source": "compact"})
+        self.assertIn("guide pptx` and read what it names", result.stdout)
+        self.assertTrue(marker.exists(), "the noted session still starts the client")
+
     @unittest.skipIf(IS_WINDOWS, "the hook's own command line in sh; Windows: test_the_hook_line_in_git_bash_and_powershell")
     def test_the_hook_line_as_claude_code_runs_it(self):
         empty = self.feed(["/bin/sh", "-c", self.hook_command()], {"session_id": "s1", "source": "compact"})

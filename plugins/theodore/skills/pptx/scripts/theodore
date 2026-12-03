@@ -142,18 +142,28 @@ fi
 # nothing: no status, no download, no set-up. It always exits 0.
 if [ "${1:-}" = session-start ]; then
   exec 2>/dev/null
+  # The hook's JSON, read once and judged by the shell: anything but a compaction or a resume, and a session this folder
+  # never noted (most: a conversation that did not load Theodore's instructions), end here with no Python started. The
+  # client cost a cold start each time (12.3 s on a new user's Windows computer, 2 Dec 2026, past the hook's limit) to
+  # print nothing. Session ids are plain (a UUID); anything else is left to the client, as before.
+  S_IN=$(head -c 65536)
+  case "$S_IN" in *'"source"'*'"compact"'*|*'"source"'*'"resume"'*) ;; *) exit 0 ;; esac
+  case "$S_IN" in *'"session_id"'*) ;; *) exit 0 ;; esac
+  S_SID=${S_IN#*'"session_id"'}; S_SID=${S_SID#*'"'}; S_SID=${S_SID%%'"'*}
+  case "$S_SID" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
   case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*)
       S_HOME=$(cygpath -u "$(win_home)") || exit 0
       S_PY=python/python.exe ;;
     *) S_HOME=${THEODORE_HOME:-${HOME:-/nonexistent}/.theodore} S_PY=python/bin/python3 ;;
   esac
+  grep -qF "\"$S_SID\"" "$S_HOME/state/sessions.json" || exit 0
   S_RT=$(tr -d '\r\n' < "$S_HOME/runtime/current.txt") && S_CV=$(tr -d '\r\n' < "$S_HOME/client/current.txt") &&
     [ -n "$S_RT" ] && [ -n "$S_CV" ] && [ -f "$S_HOME/runtime/$S_RT/$S_PY" ] && [ -f "$S_HOME/client/$S_CV/__main__.py" ] || exit 0
   S_EXE=$S_HOME/runtime/$S_RT/$S_PY S_CLIENT=$S_HOME/client/$S_CV
   case "$S_PY" in *.exe) S_HOME=$(cygpath -w "$S_HOME") S_CLIENT=$(cygpath -w "$S_CLIENT") ;; esac
   # The client names its command by the stable launcher in <home>/bin (or `theodore`): THEODORE_LAUNCHER is not set.
-  S_OUT=$(THEODORE_HOME=$S_HOME "$S_EXE" -I "$S_CLIENT" session-start) && [ -n "$S_OUT" ] && printf '%s\n' "$S_OUT"
+  S_OUT=$(printf '%s' "$S_IN" | THEODORE_HOME=$S_HOME "$S_EXE" -I "$S_CLIENT" session-start) && [ -n "$S_OUT" ] && printf '%s\n' "$S_OUT"
   exit 0
 fi
 
