@@ -375,7 +375,7 @@ class FakeApi:
                   "chan": self.channel_name, "min_ver": self.min_version, "iat": now, "nbf": now - 60,
                   "rfa": now + 12 * 3600, "exp": now + self.grace_seconds, "jti": uuid.uuid4().hex}
         if self.installations.get(installation_id, {}).get("meta", {}).get("kind") == "cloud":
-            claims.update(rfa=now + 3000, exp=now + 3600)          # a cloud workspace: one hour, online
+            claims.update(rfa=now + 2700, exp=now + 3600)          # a cloud workspace: one hour, online (licence.ts)
         claims.update(overrides)
         header = {"alg": "EdDSA", "typ": "theodore-ent+jwt", "kid": self.ENTITLEMENT_KID}
         signing_input = b64u(json.dumps(header, separators=(",", ":")).encode()) + "." + b64u(json.dumps(claims, separators=(",", ":")).encode())
