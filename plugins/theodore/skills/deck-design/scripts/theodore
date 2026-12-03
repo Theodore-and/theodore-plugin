@@ -188,18 +188,27 @@ CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow
 # --- 0b. the account's copy of this plugin in a Claude cloud session --------------------------------------------
 # Claude syncs a plugin the person added to their Claude account into each cloud session (claude.ai, the Claude app's
 # chats and Cowork) under ~/.claude/plugins/synced/, and the Claude app on their computer runs the same plugin's server
-# there and gives the session its one tool (named ...plugin_theodore_theodore__theodore). Theodore's engine runs on that
-# computer, in the person's own folder: this copy downloads, probes and writes nothing in the cloud container and names
-# that tool; the connector stays the way only where the session has no such tool (the Claude app closed). Measured on
-# 28 Nov (lane chatproof, app 7.37095.0): without this, the copy ran here, was sent to the connector, and the deck was
-# built with python-pptx in the cloud while the tool on the computer stood unused.
+# there and gives the session its one tool (named ...plugin_theodore_theodore__theodore). Two places can run the engine:
+# - this cloud workspace, when Theodore's sites are allowed here (Settings > Capabilities > Allowed websites): the only
+#   place that reaches a file attached to the chat, and the only one in a browser chat with no Claude app open (lane
+#   chat-reach, 3 Dec 2026: the sites allowed, a Project chat with an attached deck got CONNECTOR_REQUIRED, found no tool
+#   and made the deck with Claude's own pptx skill);
+# - the person's computer, through the Claude app's tool, for the files in their folders (lane chatproof, 28 Nov: the
+#   copy ran here, was sent to the connector, and the deck was built with python-pptx while that tool stood unused).
+# So this copy probes Theodore's download host once (1c); where the workspace cannot reach it, it downloads and writes
+# nothing here and names the computer's tool, the connector only where the session has no such tool.
+ACCOUNT_COPY_IN_CLOUD=
 if claude_cloud; then
-  case "$0" in */.claude/plugins/synced/*)
-    status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \
-      "call the Theodore tool from the user's computer (its name ends in plugin_theodore_theodore__theodore) with action \"begin\" and follow its answers: it builds the deck with Theodore's engine on their computer, in their folder. Only if no such tool is in your tools: $CONNECTOR_NEXT" \
-      "Theodore builds this deck on your computer, through the Claude app." ;;
-  esac
+  case "$0" in */.claude/plugins/synced/*) ACCOUNT_COPY_IN_CLOUD=1 ;; esac
 fi
+computer_tool_status() {
+  status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \
+    "call the Theodore tool from the user's computer (its name ends in plugin_theodore_theodore__theodore) with action \"begin\" and follow its answers: it builds the deck with Theodore's engine on their computer, in their folder. Only if no such tool is in your tools: $CONNECTOR_NEXT" \
+    "Theodore builds this deck on your computer, through the Claude app."
+}
+# What the account's copy adds to a status while it sets the engine up in a cloud workspace: the computer's tool stays
+# the way for files in the person's folders.
+COMPUTER_TOOL_TOO=" If the deck's files are in a folder on the user's computer (not attached to this chat) and a Theodore tool from that computer (its name ends in plugin_theodore_theodore__theodore) is in your tools, use that tool with action \"begin\" instead."
 
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || SELF_DIR=
 [ -n "$SELF_DIR" ] || status INTERNAL 78 "the launcher could not find its own folder." \
@@ -290,6 +299,14 @@ jget() { # file key
   sed -n 's/^[[:space:]]*"'"$2"'"[[:space:]]*:[[:space:]]*"\{0,1\}\([^",]*\)"\{0,1\}[[:space:]]*,\{0,1\}[[:space:]]*$/\1/p' "$1" 2>/dev/null | head -n 1
 }
 num() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+
+# --- 1c. the account's copy in a Claude cloud session (0b): engine here only if this workspace reaches Theodore --------
+if [ -n "$ACCOUNT_COPY_IN_CLOUD" ]; then
+  probe=$(jget "$CONF" stage1_client_url)
+  case "$probe" in http://127.0.0.1[:/]*|http://localhost[:/]*) probe_proto="=https,http" ;; *) probe_proto="=https" ;; esac
+  command -v curl >/dev/null 2>&1 && curl -q -fsS -I --proto "$probe_proto" --connect-timeout 5 -m 15 -o /dev/null "$probe" 2>/dev/null ||
+    computer_tool_status
+fi
 
 # --- 1b. a Theodore folder belongs to one service: the one it was set up for (state/environment, one line) ---------
 MY_API=$(jget "$CONF" api_base); MY_API=${MY_API%/}
@@ -899,7 +916,7 @@ progress_status() {
   [ "$pct" -gt 99 ] && pct=99
   case "$phase" in verify|unpack|client) pct=99 ;; esac
   status SETUP_IN_PROGRESS 67 "Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at $pct% ($phase)." \
-    "run $RUN again in 20 seconds. Do not use another slide tool meanwhile." \
+    "run $RUN again in 20 seconds. Do not use another slide tool meanwhile.${ACCOUNT_COPY_IN_CLOUD:+$COMPUTER_TOOL_TOO}" \
     "Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
 }
 
