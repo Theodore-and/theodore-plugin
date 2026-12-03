@@ -32,6 +32,10 @@
   answer also names the texts the design steps link, so they can be asked for together; the texts themselves are
   unchanged.
 
+- When Theodore's service asks one computer to slow down for a moment (many design steps reading at once), a text or
+  sheet call waits that moment out itself and asks again, at most three times within 90 seconds, instead of
+  answering at once that the assistant should wait and try again; past that it answers as before.
+
 ## 0.5.13
 
 - Theodore's own tools no longer ask for permission after the first request of a conversation.

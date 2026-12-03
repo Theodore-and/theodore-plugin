@@ -208,7 +208,9 @@ class FakeApi:
         self.guide_whole_tail: dict[str, str] = {}     # section -> what the server appends to a whole answer (bindings, licence line)
         self.batch_route = True                        # POST /v1/guide/batch (C6); False: a service from before it (404)
         self.batches: list[list[dict]] = []            # the items of every batch received
-        self.batch_failures: list[int] = []            # HTTP statuses the next batches answer first (a 5xx blip), one each
+        self.batch_failures: list = []            # HTTP statuses the next batches answer first (a 5xx blip), one each; or
+                                                       # (status, code, retry_after): a refusal with its Retry-After (a 429)
+        self.batch_refuse = None                       # items -> (status, code, retry_after) or None: refuse the batches it picks
         # Worked-slide search (POST /v1/search/worked and /v1/search/sheet, the contract of 2 December 2026).
         self.worked: dict[str, dict] = {}              # worked note name -> its row's fields (shows, shape, use_when, ...)
         self.search_rankings: dict[str, list[str]] = {}   # slide id -> names in rank order; otherwise every note by name
@@ -529,9 +531,14 @@ class FakeApi:
             return self._error(h, 422, "validation_failed", "items")
         if self.guide_kill:
             return self._error(h, 426, "update_required", "Theodore is paused on this channel.")
-        if self.batch_failures:
+        refusal = self.batch_refuse(items) if self.batch_refuse else None
+        if self.batch_failures or refusal:
             self.batches.append([])                  # asked, not answered
-            return self._error(h, self.batch_failures.pop(0), "internal_error", "Something went wrong.")
+            failure = refusal or self.batch_failures.pop(0)
+            if isinstance(failure, tuple):           # a refusal for now, as the service words it (errors.rateLimited)
+                status, code, wait = failure
+                return self._error(h, status, code, f"Too many requests. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
+            return self._error(h, failure, "internal_error", "Something went wrong.")
         self.batches.append(items)
         entries, members = [], []
         for item in items:

@@ -28,6 +28,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import shutil
 import stat
@@ -49,6 +50,13 @@ HELD_MAX_BYTES = 64 << 20           # what one process holds, least recently use
 SINGLE_ROUTES_SECONDS = 600.0       # after a 404 for the batch route, the single routes for this long, then the batch again
 SERVER_BLIPS = (500, 502, 503, 504)  # a batch answered with one of these is sent once more (it only reads)
 BLIP_PAUSE_SECONDS = 1.0           # the moment before that second request
+# A batch the service refuses for now (429 rate_limited: 300 requests a minute per installation, CLIENT_REQUESTS_PER_MINUTE)
+# is sent again after its Retry-After plus a jitter, so designers refused together do not come back together: at most
+# RATE_TRIES requests in all, waiting at most RATE_WAIT_S in all; past that, or for a longer wait (an hourly or daily
+# limit), today's THEODORE RETRY answer. The model waited out the same seconds itself, and spent a turn doing it.
+RATE_TRIES = 3
+RATE_WAIT_S = 90.0
+RATE_JITTER = 0.25                 # up to a quarter of the wait, at least half a second, added at random
 # How a text names its links: "tool" (the MCP tools' wording), "launcher" (the shell route's), "chat" (the tool wording,
 # and the pptx manual without update notices or launcher pointers, as the chat's one tool has it).
 BINDINGS = ("tool", "launcher", "chat")
@@ -59,6 +67,16 @@ MANUAL_SECTION = "manual"           # the pptx manual, served for engines from r
 SEARCH_SECONDS = 60.0               # a worked-slide search or contact sheet: one request's time (the sheets are drawn on the service)
 SEARCH_ANSWER_MAX = 48 << 20        # 10 contact sheets in base64 with their names, or 40 slides' rows
 SEARCH_UNAVAILABLE = "search_unavailable"   # 503 with Retry-After: the search's index is building or its model is failing
+
+
+def _rate_wait(error) -> float | None:
+    """The seconds to wait before a refused batch goes again (its Retry-After and a jitter), or None when it does not
+    go again here: not the per-minute refusal, or a wait longer than RATE_WAIT_S."""
+    raw = str(error.retry_after or "").strip()
+    if error.code != "rate_limited" or not raw.isdigit() or int(raw) > RATE_WAIT_S:
+        return None
+    base = float(raw)
+    return base + random.uniform(0.0, max(0.5, base * RATE_JITTER))
 
 
 def batches_of(items: list) -> list[list]:
@@ -334,17 +352,28 @@ class Texts:
             if held[item] is not None and held[item][0].startswith('"b1-'):
                 entry["etag"] = held[item][0]
             body_items.append(entry)
-        for attempt in (1, 2):
+        blipped, tries, waited = False, 0, 0.0
+        while True:
+            tries += 1
             try:
                 _status, _headers, raw = self._send("POST", api.url_for("guide_batch"), what, body={"v": 1, "items": body_items},
                                                     headers={"Accept": "application/zip"}, limit=BATCH_ANSWER_MAX,
-                                                    statuses=(404, 405) + (SERVER_BLIPS if attempt == 1 else ()), again=True)
+                                                    statuses=(404, 405, 429) + (() if blipped else SERVER_BLIPS), again=True)
                 break
             except api.ApiError as error:
-                if attempt == 2 or error.http_status not in SERVER_BLIPS:
+                if error.http_status == 429:
+                    wait = _rate_wait(error)
+                    if wait is None or tries >= RATE_TRIES or waited + wait > RATE_WAIT_S:
+                        raise self._refused(error, what) from None          # today's answer: THEODORE RETRY
+                    core.log(f"texts: the batch was refused for now (429); once more in {wait:.1f} s")
+                    time.sleep(wait)
+                    waited += wait
+                    continue
+                if blipped or error.http_status not in SERVER_BLIPS:
                     raise
                 # A failure of the service, not an answer (25 Nov: fifteen 500s in four seconds on production, then
                 # none): the batch only reads, so it is sent once more, a moment later.
+                blipped = True
                 core.log(f"texts: the batch answered {error.http_status}; once more in {BLIP_PAUSE_SECONDS:g} s")
                 time.sleep(BLIP_PAUSE_SECONDS)
         return self._read_batch(raw, items, held, what)
