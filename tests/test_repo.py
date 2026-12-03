@@ -879,13 +879,21 @@ class InstallPage(unittest.TestCase):
         self.assertIn("run it in the foreground, not in the background", text)
         self.assertNotIn("run\n   it in the background", text)
         self.assertIn("checks it against the SHA-256 written\n   in the line and runs it only when they match", text)
+        runs = 0
         for line in text.splitlines():
             for call in re.findall(r"curl(?:\.exe)? -q[^;|&)]*", line):
                 self.assertIn("--connect-timeout 10", call, call)
             if "curl" in line:                  # never a download into the temporary folder
                 self.assertFalse(("$env:TEMP" in line) or ("%TEMP%" in line), line[:120])
-            if re.search(r"install\.(sh|cmd)\"? --code", line):      # every line that runs an installer checks it first
-                self.assertRegex(line, r"sha256sum -c|Get-FileHash -Algorithm SHA256|certutil -hashfile", line[:120])
+            run = re.search(r"sh \"\$f\" --code|& \$f --code|install\.cmd\" --code", line)
+            if run:                             # every line that runs an installer checks its SHA-256 first, in the line
+                check = re.search(r"sha256sum -c|Get-FileHash -Algorithm SHA256|certutil -hashfile", line)
+                self.assertIsNotNone(check, line[:120])
+                self.assertLess(check.start(), run.start(), f"the check comes before the run: {line[:120]}")
+                # nothing recursive is removed (Claude Code asks about it, and a mistyped variable must never widen it)
+                self.assertNotRegex(line, r"rm -rf|Remove-Item -Recurse|rmdir /s", line[:120])
+                runs += 1
+        self.assertEqual(runs, 3, "the three installer lines were all checked")
         self.assertNotIn("--create-dirs", text)
         for path in (ROOT / "install" / "install.md", ROOT / "README.md"):
             page = path.read_text()
