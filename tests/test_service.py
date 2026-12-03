@@ -798,6 +798,42 @@ class RemovedHome(unittest.TestCase):
         self.assertFalse(service.home_present(), "a new folder by the same name is not the one it served")
 
 
+class SystemFolder(unittest.TestCase):
+    """The Claude app starts the local servers of its chats and Cowork in C:\\Windows\\System32: a session opened there
+    has no folder of the person's, so the service neither primes nor watches it."""
+
+    def test_windows_own_folder_and_nothing_else(self):
+        from unittest import mock
+
+        from theodore_client.service import server
+        with mock.patch.object(server.os, "name", "nt"), mock.patch.dict(os.environ, {"SystemRoot": "C:\\WINDOWS"}):
+            for folder in ("C:\\Windows\\System32", "c:/windows/system32/", "C:\\WINDOWS"):
+                self.assertTrue(server.system_folder(folder), folder)
+            for folder in ("C:\\Users\\someone\\Documents\\Decks", "C:\\WindowsApps", "D:\\Windows\\System32"):
+                self.assertFalse(server.system_folder(folder), folder)
+        with mock.patch.object(server.os, "name", "posix"):
+            self.assertFalse(server.system_folder("/Users/someone/Documents"))
+
+    def test_a_session_opened_in_system32_is_neither_primed_nor_watched(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from theodore_client.service import server
+        primed, watched, logged = [], [], []
+        fake = SimpleNamespace(log=logged.append, pool=SimpleNamespace(prime_folder=primed.append, warm_current=lambda: None),
+                               folders=SimpleNamespace(open=lambda sid, folder: watched.append(folder)),
+                               api_warm=threading.Event(), api_warm_at=time.monotonic(),
+                               texts=SimpleNamespace(session_open=lambda *a: None),
+                               timers=SimpleNamespace(session_opened=lambda s: None))
+        fake.api_warm.set()
+        with mock.patch.object(server.os, "name", "nt"), mock.patch.dict(os.environ, {"SystemRoot": "C:\\Windows"}):
+            server.Service._session_opened(fake, SimpleNamespace(host="claude-desktop", id="s1", cwd="C:\\Windows\\System32"))
+            server.Service._session_opened(fake, SimpleNamespace(host="claude-code", id="s2", cwd="C:\\Users\\someone\\Decks"))
+        time.sleep(0.2)                     # the prime runs on its own thread
+        self.assertEqual(watched, ["C:\\Users\\someone\\Decks"])
+        self.assertEqual(primed, ["C:\\Users\\someone\\Decks"])
+
+
 class ServiceLog(unittest.TestCase):
     def test_one_open_a_line_the_old_log_kept_once_full_and_a_removed_home_stays_removed(self):
         import tempfile

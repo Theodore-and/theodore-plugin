@@ -37,6 +37,21 @@ LOG_MAX = 1 << 20
 HANDOVER_ENV = "THEODORE_HANDOVER_FROM"      # set in the successor a hand-over starts: the old service's pid
 
 
+def system_folder(folder: str) -> bool:
+    """The folder is Windows' own (%SystemRoot% or inside it): where the Claude app starts the local servers of its chats
+    and Cowork, which have no folder of the person's. Seen on a user's computer (2 Dec 2026): both servers' sessions
+    opened in C:\\Windows\\System32, and the service primed it and watched it for decks all day."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if not root or os.name != "nt":
+        return False
+
+    def plain(path: str) -> str:
+        return path.replace("/", "\\").rstrip("\\").lower()
+
+    folder, root = plain(folder), plain(root)
+    return bool(root) and (folder == root or folder.startswith(root + "\\"))
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -339,7 +354,7 @@ class Service:
 
     def _session_opened(self, session) -> None:
         self.log(f"session opened ({session.host})")
-        if session.cwd:     # lane BIG's facts ahead start after an answered call: one cheap one there, before start
+        if session.cwd and not system_folder(session.cwd):     # lane BIG's facts ahead start after an answered call: one cheap one there, before start
             threading.Thread(target=self.pool.prime_folder, args=(session.cwd,), name="service-prime",
                              daemon=True).start()
             with contextlib.suppress(Exception):
