@@ -317,6 +317,8 @@ def _utf8_streams() -> None:
 def main(argv: list[str] | None = None) -> int:
     _utf8_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
+    for value in core.secret_values(argv):      # a pass or a code on the command line: in no line printed or logged
+        core.register_secret(value)
     if os.environ.get(core.JOB_ENV):
         core.keep_removed_home()        # a detached job: an uninstall that removed the folder meanwhile is final
     if argv[:1] in (["--version"], ["-V"]):

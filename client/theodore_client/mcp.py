@@ -671,7 +671,7 @@ class Relay:
         else:
             frame.update(tool=name, params={k: v for k, v in arguments.items() if k in ("skill", "section", "role", "file", "sheet", "slides")})
             many = name == "specimen" and isinstance(arguments.get("file"), list)
-        label = " ".join(str(a) for a in (frame.get("args") or [])[:2])[:120] if frame.get("args") else ""
+        label = " ".join(core.redact_args(frame.get("args") or [])[:2])[:120] if frame.get("args") else ""
         self._send(frame, _Pending(ident, frame["tool"], token, many, label))
 
     def close(self) -> None:

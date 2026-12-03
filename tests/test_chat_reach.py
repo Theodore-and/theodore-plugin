@@ -352,6 +352,52 @@ class CloudPass(ClientCase):
         self.box.wait_jobs()
 
 
+class PassNeverLogged(unittest.TestCase):
+    """The release session's review: the service's log lines named a call's first two arguments as given (router.py), so
+    `login --pass=tcp_...` would have landed in service.log. Every log line that names arguments takes them redacted, and
+    the service's log is scrubbed as the client's is."""
+
+    PASS = "tcp_" + "C" * 43
+
+    def test_secret_options_are_redacted_in_every_form(self):
+        from theodore_client import core
+        cases = {
+            ("login", "--pass", self.PASS): ["login", "--pass", "[redacted]"],
+            ("login", f"--pass={self.PASS}"): ["login", "--pass=[redacted]"],
+            ("login", "--pas", "tcp_short"): ["login", "--pas", "[redacted]"],          # an abbreviation argparse takes
+            ("login", "--code", "ABCD-1234"): ["login", "--code", "[redacted]"],
+            ("login", self.PASS): ["login", "[redacted]"],                                # where no option says so
+            ("report", "--code", "E_RENDER"): ["report", "--code", "E_RENDER"],          # not a secret there
+            ("pptx", "render", "deck"): ["pptx", "render", "deck"],
+        }
+        for args, want in cases.items():
+            with self.subTest(args=args):
+                self.assertEqual(core.redact_args(list(args)), want)
+        self.assertEqual(core.secret_values(["login", "--pass", self.PASS]), [self.PASS])
+        self.assertEqual(core.secret_values(["login", "--pas=x1234567"]), ["x1234567"])
+        self.assertEqual(core.secret_values(["report", "--code", "E_RENDER"]), [])
+
+    def test_the_services_log_lines_carry_no_pass(self):
+        import tempfile
+        import threading
+        import types
+        from theodore_client import core
+        from theodore_client.service import server
+        folder = Path(tempfile.mkdtemp(prefix="theodore-test-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "logs").mkdir()
+        service = types.SimpleNamespace(home=folder, pid=1, log_lock=threading.Lock())
+        server.Service.log(service, f"slow call theodore {' '.join(core.redact_args(['login', f'--pass={self.PASS}'])[:2])} (c1): 31 s")
+        server.Service.log(service, f"a line that names {self.PASS} as it is")
+        text = (folder / "logs" / "service.log").read_text()
+        self.assertNotIn(self.PASS, text)
+        self.assertIn("login --pass=[redacted]", text)
+        # the three log lines of the router that name a call's arguments take them redacted
+        source = (Path(server.__file__).parent / "router.py").read_text()
+        self.assertEqual(source.count("' '.join(core.redact_args(call.args)[:2])"), 3)
+        self.assertNotIn("' '.join(call.args[:2])", source)
+
+
 class OneLink(unittest.TestCase):
     def test_the_link_is_the_services(self):
         """The same address as the service's chat answer (theodore apps/worker/src/routes/marketplace.ts)."""
