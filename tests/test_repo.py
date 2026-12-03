@@ -1001,9 +1001,14 @@ class InstallPage(unittest.TestCase):
                     done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", line], capture_output=True, text=True, timeout=180)
                 else:
                     done = subprocess.run(line, shell=True, capture_output=True, text=True, timeout=180)
-                self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
-                self.assertNotIn("THEODORE", done.stdout, done.stdout + done.stderr)
-                self.assertNotIn("SHA-256", done.stdout + done.stderr, "a failed download is not reported as a mismatch")
+                out = done.stdout + done.stderr
+                self.assertNotEqual(done.returncode, 0, out)
+                self.assertNotIn("THEODORE", done.stdout, out)
+                self.assertIn("theodore: the download failed, so nothing ran", out)
+                # Windows PowerShell 5.1 prints the line it ran before a Write-Error's message (wrapped at the console's
+                # width), and the line holds the mismatch's message too: what was reported is what is left without it.
+                said = re.sub(r"\s+", "", out).replace(re.sub(r"\s+", "", line), "")
+                self.assertNotIn("SHA-256", said, "a failed download is not reported as a mismatch")
 
 
 if __name__ == "__main__":
