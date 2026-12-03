@@ -30,9 +30,11 @@ GUIDE_MAX_RESULT_CHARS = 400_000
 PPTX_MAX_RESULT_CHARS = 500_000
 # Sheets one specimen call returns. Claude Code passes an MCP answer whole up to 25,000 tokens (MAX_MCP_OUTPUT_TOKENS)
 # and counts a picture as about 1,600 (a page) or 1,100 (a close-up): 12 pages, 13 pages and 14 close-ups came whole, 15
-# pages were cut and marked truncated (2.1.292, 3 Dec), whatever the tool's maxResultSizeChars. Twelve keeps a margin.
+# pages were cut and marked truncated (2.1.292, 3 Dec), whatever the tool's maxResultSizeChars. Eight is also what one
+# request of the service takes (GUIDE_BATCH_MAX_SHEETS): a call is one request, never fanned out. On staging, 15
+# designers' 45 sheets each came as fast in calls of 8 as in calls of 6, and 40% slower in calls of 12 (8 + 4 at once).
 # The chat's one tool takes the same list (the Claude app's and Codex's own limits on pictures are not measured).
-SPECIMEN_MAX_PER_CALL = 12
+SPECIMEN_MAX_PER_CALL = 8
 GUIDE_MAX_PER_CALL = 16            # sections one guide call returns in one answer (C1-mcp-tools.json; the chat's guide action)
 PLUGIN_TOOLS = ("pptx", "theodore", "guide", "specimen", "search", "list")     # contracts/C1-mcp-tools.json
 
@@ -45,7 +47,7 @@ WORKED_PATTERN = "^(specimens/)?worked-[a-z0-9-]+\\.jpg$"
 DESCRIPTIONS = {
     "list": "Lists the files of a Theodore skill.",
     "guide": "Returns one file of a Theodore skill, whole.",
-    "specimen": "Returns specimen sheets as images: one file, or a list of up to 12 (each image after its file name), or with sheet "
+    "specimen": "Returns specimen sheets as images: one file, or a list of up to 8 (each image after its file name), or with sheet "
                 "one contact sheet of worked slides per slide (after a line naming its cells).",
     "search": "Ranks Theodore's worked slides against each slide described, up to 20 slides a call, and returns, per slide, the "
               "ranked rows as text, best first.",

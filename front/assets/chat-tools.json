@@ -55,7 +55,7 @@
          "type": "string"
         },
         "minItems": 1,
-        "maxItems": 12
+        "maxItems": 8
        }
       ]
      },

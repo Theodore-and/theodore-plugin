@@ -489,7 +489,7 @@ def tool_guide(service, call) -> int:
     return 0
 
 
-SPECIMEN_MAX = 12          # mcp.SPECIMEN_MAX_PER_CALL: a specimen call's list, on both tool sets
+SPECIMEN_MAX = 8          # mcp.SPECIMEN_MAX_PER_CALL: a specimen call's list, on both tool sets
 GUIDE_MAX = 16             # mcp.GUIDE_MAX_PER_CALL: a guide call's list
 
 

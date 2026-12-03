@@ -135,13 +135,13 @@ class Listing(McpCase):
         worked = {"type": "string", "pattern": "^(specimens/)?worked-[a-z0-9-]+\\.jpg$"}   # never listed (0.4.32)
         self.assertEqual(one["anyOf"], [{"type": "string", "enum": ["cover-01.jpg", "rules-and-ledgers.jpg"]}, code, worked])
         self.assertEqual((many["type"], many["items"]["anyOf"][0]["enum"], many["items"]["anyOf"][1], many["minItems"], many["maxItems"]),
-                         ("array", ["cover-01.jpg", "rules-and-ledgers.jpg"], code, 1, 12))
+                         ("array", ["cover-01.jpg", "rules-and-ledgers.jpg"], code, 1, 8))
         self.assertEqual(many["items"]["anyOf"][2], worked)
         self.assertEqual(tools["guide"]["inputSchema"]["properties"]["role"],
                          {"type": "string", "enum": ["slide"], "description": '"slide" for an agent given one slide.'})
         self.assertEqual([tools[n]["description"] for n in ("list", "guide", "specimen")],
                          ["Lists the files of a Theodore skill.", "Returns one file of a Theodore skill, whole, or several files in one answer.",
-                          "Returns specimen sheets as images: one file, or a list of up to 12 (each image after its file name), or with "
+                          "Returns specimen sheets as images: one file, or a list of up to 8 (each image after its file name), or with "
                           "sheet one contact sheet of worked slides per slide (after a line naming its cells)."])
         listing = server.call("list", skill="deck-design")["content"][0]["text"]
         self.assertEqual(listing, "SKILL.md\nreferences/craft.md\nreferences/forms.md\nspecimens/cover-01.jpg\nspecimens/rules-and-ledgers.jpg\n")
@@ -474,7 +474,7 @@ class ClaudeDesktop(McpCase):
         self.assertEqual(props["section"]["anyOf"][0]["enum"], ["craft", "forms"])
         many = props["section"]["anyOf"][-1]
         self.assertEqual((many["type"], many["minItems"], many["maxItems"]), ("array", 1, 16))
-        self.assertEqual(props["file"]["anyOf"][1]["maxItems"], 12)
+        self.assertEqual(props["file"]["anyOf"][1]["maxItems"], 8)
         before = len(self.api.batches)
         text = server.call("theodore", action="guide", section=["forms", "craft"])["content"][0]["text"]
         self.assertLess(text.index("FORMS TEXT"), text.index("CRAFT TEXT"))
@@ -590,16 +590,16 @@ class Specimen(McpCase):
         self.assertEqual([b["type"] for b in server.call("specimen", file=names[0])["content"]], ["image"])
         # a list of one is the list form
         self.assertEqual([b["type"] for b in server.call("specimen", file=[names[0]])["content"]], ["text", "image"])
-        # more than twelve, or none: refused, naming the limit, nothing fetched
+        # more than eight, or none: refused, naming the limit, nothing fetched
         # the session's own opening request for the index (service.texts.session_open, a background thread that can land
         # at any moment of the test) is not a fetch of the call: only sheets and sections count
         def fetched() -> int:
             return sum(1 for items in self.api.batches for item in items if item["type"] != "index")
         before = fetched()
-        for bad in (names + [f"s{i}.jpg" for i in range(6, 13)], []):
+        for bad in (names + [f"s{i}.jpg" for i in range(6, 9)], []):
             text = server.call("specimen", file=bad)["content"][0]["text"]
             self.assertTrue(text.startswith("THEODORE USAGE: "), text)
-            self.assertIn("1 to 12 files", text)
+            self.assertIn("1 to 8 files", text)
         self.assertEqual(fetched(), before)
         # one bad name in a list: refused before any fetch
         self.assertTrue(server.call("specimen", file=[names[0], "../x"])["content"][0]["text"].startswith("THEODORE USAGE: "))
