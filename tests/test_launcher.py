@@ -483,7 +483,7 @@ class Failures(LauncherCase):
         launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
         cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
         before = len(self.api.requests)
-        for args in (("guide", "pptx"), ("version",), ("mcp",)):
+        for args in (("guide", "pptx"), ("pptx", "doctor"), ("mcp",)):
             with self.subTest(args=args):
                 result = self.run_launcher(*args, env=cloud, launcher=launcher)
                 self._record("Claude cloud session, the account's copy", result)
@@ -517,8 +517,8 @@ class Failures(LauncherCase):
         shutil.copytree(self.box.plugin, synced)
         launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
         cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
-        ready = self.run_launcher("version", env=cloud, launcher=launcher)
-        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        ready = self.run_launcher("setup", env=cloud, launcher=launcher)          # a deck command (status and the like: below)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
         self.assertNotIn("CONNECTOR_REQUIRED", ready.stdout)
         self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded here")
         self.box.wait_jobs()
@@ -526,7 +526,7 @@ class Failures(LauncherCase):
         shutil.rmtree(self.box.home / "runtime")
         (self.box.home / "state" / "bootstrap").mkdir(parents=True, exist_ok=True)
         (self.box.home / "state" / "bootstrap" / "pid").write_text(str(os.getpid()))
-        _first, nxt, _tell = self.assertStatus(self.run_launcher("version", env=cloud, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+        _first, nxt, _tell = self.assertStatus(self.run_launcher("guide", "pptx", env=cloud, launcher=launcher), "SETUP_IN_PROGRESS", 67)
         self.assertIn("run the same command again in 20 seconds", nxt)
         self.assertIn("not attached to this chat", nxt)
         self.assertIn("plugin_theodore_theodore__theodore", nxt)
@@ -583,8 +583,8 @@ class Failures(LauncherCase):
     def test_the_accounts_copy_probes_the_download_host_once(self):
         # Two probes (15 s and 30 s at most) and the 23 s wait made a first answer of up to 68 s.
         launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
-        ready = self.run_launcher("version", env=self.CLOUD, launcher=launcher)
-        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        ready = self.run_launcher("setup", env=self.CLOUD, launcher=launcher)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
         heads = [r for r in self.api.requests if r["method"] == "HEAD" and r["path"].startswith("/dl/client/")]
         self.assertEqual(len(heads), 1, heads)
         self.box.wait_jobs()
@@ -604,8 +604,27 @@ class Failures(LauncherCase):
                 self.assertEqual(self.api.requests, [], "nothing probed or downloaded")
                 self.assertFalse(self.box.home.exists(), "nothing written")
         # the first deck command sets the engine up
-        ready = self.run_launcher("version", env=self.CLOUD, launcher=launcher)
-        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        ready = self.run_launcher("setup", env=self.CLOUD, launcher=launcher)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded now")
+        self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_downloads_nothing_for_a_command_that_is_not_deck_work(self):
+        # The release session's review (3 Dec 2026): `status`, `doctor` or any command but the MCP server's started the
+        # 100 to 130 MB download in a chat's workspace. Only deck work sets Theodore up there.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        for args in (("status",), ("doctor",), ("version",), ("whoami",), ("prefs", "list"), ("hosts", "register"), ()):
+            with self.subTest(args=" ".join(args) or "(none)"):
+                first, nxt, tell = self.assertStatus(self.run_launcher(*args, env=self.CLOUD, launcher=launcher), "OK", 0)
+                self.assertIn("not set up in this chat's workspace yet, and nothing was downloaded", first)
+                self.assertIn("When the user asks for a deck or slides, load the Theodore skill", nxt)
+                self.assertIn("plugin_theodore_theodore__theodore", nxt)
+                self.assertIn("as soon as you ask for a deck", tell)
+                self.assertEqual(self.api.requests, [], "nothing probed or downloaded")
+                self.assertFalse(self.box.home.exists(), "nothing written")
+        loaded = self.run_launcher("skill", "pptx", env=self.CLOUD, launcher=launcher)      # the skill's own load: deck work
+        self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
         self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded now")
         self.box.wait_jobs()
 
