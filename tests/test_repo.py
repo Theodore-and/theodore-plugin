@@ -772,7 +772,8 @@ class StampedSite(unittest.TestCase):
         self.assertEqual(page.count("https://staging.theodoreand.ai/install.cmd"), 2)     # the PowerShell and the cmd download
         self.assertIn("claude plugin install theodore --marketplace https://staging.theodoreand.ai/marketplace.json", page)
         self.assertIn("the same value is shown on https://staging.theodoreand.ai/install.", page)
-        self.assertEqual(page.count("{{ACTIVATION_CODE}}"), 7)
+        self.assertEqual(page.count("{{ACTIVATION_CODE}}"), 10)       # three in the first line, two per installer line, one in the note
+        self.assertEqual(page.count("{{SHA256_INSTALL_SH}}") + page.count("{{SHA256_INSTALL_CMD}}"), 6, "the Worker fills them per environment")
         self.assertIn("(compare with https://staging.theodoreand.ai/install)", tree["install/install.sh"].decode("utf-8"))
         cmd = tree["install/install.cmd"]
         self.assertIn(b"(compare with https://staging.theodoreand.ai/install)", cmd)
