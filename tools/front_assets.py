@@ -4,8 +4,12 @@
   front/assets/mcp-tools.json    the plugin's tools: contract C1's C1-mcp-tools.json (the architect's), copied byte for byte
   front/assets/chat-tools.json   the chat's one tool (`mcp --for codex|claude-desktop`): the client's own
                                  mcp.desktop_tools(), so the relay shows exactly what the client's server shows
+  front/assets/chat-instructions.json
+                                 what the client's server tells a Claude app chat in `initialize` while the person's
+                                 choice stands (mcp.chat_instructions): routing.CHAT_TEXT, and where routing.chosen()
+                                 looks for the choice (its record in host-settings.json and the block's two markers)
 
-The relay serves these until the service answers with its filled list (C1 "The relay's mapping", tools/list).
+The relay serves the tool lists until the service answers with its filled list (C1 "The relay's mapping", tools/list).
 
 Usage: python3 tools/front_assets.py [--check]
 """
@@ -33,9 +37,20 @@ def chat_tools() -> str:
     return out.stdout
 
 
+def chat_instructions() -> str:
+    """routing.CHAT_TEXT and what routing.chosen() reads, from a clean interpreter."""
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from theodore_client import routing; "
+            "print(json.dumps({'instructions': routing.CHAT_TEXT, 'record': routing.RECORD_KEY, 'assistant': 'claude', "
+            "'begin': routing.BEGIN, 'end': routing.END}, indent=1, ensure_ascii=False))")
+    out = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT / "client")], capture_output=True, text=True,
+                         encoding="utf-8", check=True)
+    return out.stdout
+
+
 def main(argv: list[str]) -> int:
     check = "--check" in argv
-    want = {"chat-tools.json": chat_tools(), "mcp-tools.json": C1_TOOLS.read_text(encoding="utf-8")}
+    want = {"chat-tools.json": chat_tools(), "mcp-tools.json": C1_TOOLS.read_text(encoding="utf-8"),
+            "chat-instructions.json": chat_instructions()}
     stale = []
     for name, text in want.items():
         path = ASSETS / name

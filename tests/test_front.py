@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS = Path(__file__).resolve().parent
 IS_WINDOWS = os.name == "nt"
 _BINARY: list[Path | None] = []
+sys.path.insert(0, str(ROOT / "client"))
+from theodore_client import routing  # noqa: E402
 
 
 def front_binary() -> Path | None:
@@ -634,6 +636,46 @@ class RelayTests(FrontCase):
         methods = [e["method"] for e in self.events("client-mcp-message")]
         self.assertEqual(methods[:2], ["initialize", "notifications/initialized"])
         self.assertEqual(relay.close(), 0)
+
+    def choose(self) -> Path:
+        """What the set-up leaves when the person chose Theodore (routing.chosen): Theodore's block in Claude's
+        instructions file, and the record of it in the home's host-settings.json."""
+        claude_md = self.tmp / "user" / ".claude" / "CLAUDE.md"
+        claude_md.parent.mkdir(parents=True, exist_ok=True)
+        claude_md.write_text(f"# mine\n\n{routing.BEGIN}\n{routing.TEXT}\n{routing.END}\n", encoding="utf-8")
+        state = self.home / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "host-settings.json").write_text(json.dumps(
+            {routing.RECORD_KEY: {"claude": {"path": str(claude_md), "version": routing.VERSION, "file_created": False}}}), encoding="utf-8")
+        return claude_md
+
+    def initialize_answer(self, client: str, *args: str) -> dict:
+        relay = self.relay(*args)
+        answer = relay.initialize(client)["result"]
+        self.assertEqual(relay.close(), 0)
+        return answer
+
+    def test_the_apps_chats_hear_the_persons_choice_in_the_clients_words(self):
+        """The client's server tells a Claude app client (its chat, Cowork) the person's choice in `initialize` while it
+        stands (mcp.chat_instructions, tests/test_chat_reach.py). The front answers `initialize` itself, wherever the
+        plugin's server runs through it (macOS, Linux): until 0.5.14 it said nothing there."""
+        self.start_service()
+        self.assertNotIn("instructions", self.initialize_answer("claude-ai"), "no set-up, no choice")
+        claude_md = self.choose()
+        for args, client, said in (((), "claude-ai", True), ((), "local-agent-mode-plugin:theodore:theodore", True),
+                                   (("--for", "claude-desktop"), "claude-ai", True), ((), "claude-code", False),
+                                   (("--for", "codex"), "codex-mcp-client", False), ((), "zed", False)):
+            with self.subTest(client=client, args=args):
+                answer = self.initialize_answer(client, *args)
+                if said:
+                    self.assertEqual(answer.get("instructions"), routing.CHAT_TEXT, "the client's words, byte for byte")
+                else:
+                    self.assertNotIn("instructions", answer, "Claude Code and Codex read the choice from their own files")
+                self.assertEqual(sorted(answer), sorted(["protocolVersion", "capabilities", "serverInfo"] + (["instructions"] if said else [])))
+        claude_md.write_text("# mine\n", encoding="utf-8")                  # the person took the line out: no choice
+        self.assertNotIn("instructions", self.initialize_answer("claude-ai"))
+        claude_md.write_text(f"{routing.END}\n{routing.BEGIN}\n", encoding="utf-8")     # a marker without its pair after it
+        self.assertNotIn("instructions", self.initialize_answer("claude-ai"))
 
     def test_the_chat_tool_for_codex(self):
         self.start_service()

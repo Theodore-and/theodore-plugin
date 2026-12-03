@@ -1,0 +1,7 @@
+{
+ "instructions": "The user chose Theodore for every presentation, deck or set of slides, in any format, and for work on any .pptx file: use Theodore for it (its skills theodore:pptx and theodore:deck-design where this chat lists them, and this server's tool theodore, action \"begin\" first), unless the user names another tool for it.",
+ "record": "instructions",
+ "assistant": "claude",
+ "begin": "<!-- theodore:begin -->",
+ "end": "<!-- theodore:end -->"
+}
