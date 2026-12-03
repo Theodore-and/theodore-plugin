@@ -295,6 +295,17 @@ def _client_mode(info) -> None:
     FOR = DESKTOP
 
 
+def chat_instructions() -> str | None:
+    """What this server tells the Claude app's chats and Cowork when it starts (the MCP `instructions` of `initialize`):
+    the person's choice of Theodore for every presentation, while it stands on this computer (routing.chosen). Only for
+    a Claude app client that gets a tool: Claude Code and Codex read the same choice from their instructions files, and a
+    silent entry (the account's plugin serves) or a blocked server says nothing."""
+    if not chatbuild.APP_CLIENT or SILENT or BLOCKED is not None:
+        return None
+    from . import routing
+    return routing.CHAT_TEXT if routing.chosen() else None
+
+
 def _text(text: str, error: bool = False) -> dict:
     result = {"content": [{"type": "text", "text": text}]}
     if error:
@@ -574,10 +585,13 @@ class Relay:
             params = message.get("params") or {}
             _client_mode(params.get("clientInfo"))
             asked = str(params.get("protocolVersion") or "")
-            self.write({"jsonrpc": "2.0", "id": ident, "result": {
-                "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                "capabilities": {"tools": {"listChanged": True}},
-                "serverInfo": {"name": "theodore", "version": __version__}}})
+            result = {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+                      "capabilities": {"tools": {"listChanged": True}},
+                      "serverInfo": {"name": "theodore", "version": __version__}}
+            instructions = chat_instructions()
+            if instructions:
+                result["instructions"] = instructions
+            self.write({"jsonrpc": "2.0", "id": ident, "result": result})
             if BLOCKED is None and not SILENT:
                 self.warm()
             else:

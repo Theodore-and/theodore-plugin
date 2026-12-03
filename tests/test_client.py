@@ -2129,37 +2129,32 @@ class Hosts(ClientCase):
         self.assertEqual(json.loads(path.read_text()), {"preferences": {}})
 
     @unittest.skipIf(sys.platform.startswith("linux"), "Claude Desktop is published for macOS and Windows")
-    def test_the_last_words_say_to_reopen_the_claude_app_only_when_it_started_before_the_entry(self):
-        # The app reads its configuration only when it starts, and nothing makes it read it again: the user is told,
-        # once, to quit and reopen it; Theodore never quits it (it may be the app running this install, its Code tab).
+    def test_the_apps_chats_get_the_plugin_link_never_a_reopen(self):
+        """The app reads its configuration file only when it starts, so its entry reaches the chats only after a reopen;
+        Theodore's plugin on the Claude account reaches them at once. Asked about the app's chats, doctor gives the link
+        (lane chat-reach, 3 Dec 2026), whenever the app started, and never the quit-and-reopen step (lane L3)."""
+        from theodore_client import desktop
         self.desktop_config({"preferences": {}})
         self.ready()
         self.assertStatus(self.client("hosts", "register"), "OK", 0)
-        reopen = "To use Theodore in the Claude app's chats, quit the app and open it again once."
-        from theodore_client import chatbuild
-        self.box.env["THEODORE_TEST_CLAUDE_APP_STARTED"] = str(time.time() - 3600)
-        _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
-        self.assertIn("Only if they ask about the Claude app's chats: the app needs quitting and opening again once", nxt)
-        self.assertIn(chatbuild.USE_THEODORE_SENTENCE, nxt, "and the sentence to say once it is reopened (lanes CHATASK, L3)")
-        self.assertNotIn(reopen, tell)
-        self.box.env["THEODORE_TEST_CLAUDE_APP_STARTED"] = str(time.time() + 60)       # opened after the entry
-        _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
-        self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, nxt + tell)
-        self.box.env["THEODORE_TEST_CLAUDE_APP_STARTED"] = ""                          # not running: it loads at its next start
-        _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
-        self.assertNotIn("Claude app's chats", nxt)
+        for started in (str(time.time() - 3600), str(time.time() + 60), ""):     # before the entry, after it, not running
+            self.box.env["THEODORE_TEST_CLAUDE_APP_STARTED"] = started
+            _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
+            self.assertIn("Only if they ask about the Claude app's chats or Projects, tell them:", nxt, started)
+            self.assertIn(desktop.PLUGIN_LINK, nxt, started)
+            self.assertNotIn(desktop.PLUGIN_LINK, tell, "said only when asked")
+            self.assertNotIn("quitting and opening again", nxt)
 
     @unittest.skipIf(sys.platform.startswith("linux"), "Claude Desktop is published for macOS and Windows")
-    def test_registering_the_claude_app_tells_the_person_the_sentence_to_say_once(self):
-        """Installed from the Code tab, a person never pastes the set-up sentence into a chat: `hosts register` tells
-        them, only when Theodore's entry in the Claude app was written or was already there (lane CHATASK)."""
-        from theodore_client import chatbuild
-        told = "TELL THE USER: Theodore is registered in the assistants found on this computer. " + chatbuild.INSTALL_TIP
-        self.assertEqual(chatbuild.INSTALL_TIP, "In the Claude app's chat, after reopening the app, say once: \"From now on, use "
-                         "Theodore for any presentation, deck or slide request. Please remember that.\" and it uses Theodore "
-                         "for every presentation.")
+    def test_registering_the_claude_app_tells_the_person_what_its_chats_need(self):
+        """Installed from the Code tab, a person never pastes the set-up sentence into a chat: `hosts register` gives the
+        link that brings Theodore to the app's chats, only when Theodore registered itself in the app (lanes CHATASK,
+        chat-reach)."""
+        from theodore_client import desktop
+        told = ("TELL THE USER: Theodore is registered in the assistants found on this computer. To use it in the Claude app's chats "
+                f"and Projects too, add it to your Claude account once: {desktop.PLUGIN_LINK}")
         _first, _n, tell = self.assertStatus(self.client("hosts", "register"), "OK", 0)
-        self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, tell, "no Claude app on this computer")
+        self.assertNotIn(desktop.PLUGIN_LINK, tell, "no Claude app on this computer")
         path = self.desktop_config({"preferences": {}})
         result = self.client("hosts", "register")
         self.assertIn("claude-desktop: registered", result.stdout)
@@ -2172,7 +2167,7 @@ class Hosts(ClientCase):
         path.write_text(json.dumps({"mcpServers": {"theodore": {"command": "/opt/my/theodore", "args": []}}}))
         theirs = self.client("hosts", "register")
         self.assertIn("did not write", theirs.stdout)
-        self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, theirs.stdout, "an entry that is not Theodore's: nothing to say")
+        self.assertNotIn(desktop.PLUGIN_LINK, theirs.stdout, "an entry that is not Theodore's: nothing to say")
 
     def test_claude_desktop_not_on_this_computer_is_said_and_nothing_is_written(self):
         first, _n, _t = self.assertStatus(self.client("hosts", "register"), "OK", 0)

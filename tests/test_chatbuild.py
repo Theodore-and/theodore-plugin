@@ -784,7 +784,7 @@ class UseTheodoreTip(unittest.TestCase):
                 self.assertIsNone(re.search(r"prefer|remember|memory|from now on", text, re.I), text)
         self.assertEqual(sum(chatbuild.USE_THEODORE_SENTENCE in t for t in literals), 1, "one constant for the sentence")
         chatbuild.APP_CLIENT = True
-        answers = [self.finish(), mcp._check_status().render(), "TELL THE USER: x. " + chatbuild.INSTALL_TIP]
+        answers = [self.finish(), mcp._check_status().render()]
         for answer in answers:
             for line in answer.splitlines():
                 if chatbuild.USE_THEODORE_SENTENCE in line:

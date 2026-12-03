@@ -1571,15 +1571,16 @@ def _doctor_verdict(checks: list, snap: dict, home) -> Status:
     if "rasteriser" in warned or "launcher" in warned:
         notes.append("See the check list above for details.")
     note = (" " + " ".join(notes)) if notes else ""
-    from . import chatbuild
     # "Start a new session" only in Codex here: doctor also runs in conversations that have Theodore (the welcome sends
-    # Claude Code's first deck to a new session, welcome._new_session_needed); the Claude app's chats only when asked.
+    # Claude Code's first deck to a new session, welcome._new_session_needed); the Claude app's chats only when asked,
+    # and then what the set-up said about them (desktop.chats_sentence: the link that adds Theodore's plugin to the
+    # Claude account, which reaches them with no restart, where the app's signed-in account does not have it yet).
     new_session = welcome._new_session_needed(welcome._host(), first_deck=False)
+    chats = desktop.chats_sentence()
     return (Status("OK", f"Theodore is ready: engine {snap['engine']}, plan {snap['plan']}.{note}",
                    ("tell the user the line below; it is the whole answer about Theodore's state. "
                     + ("They start a new session, then ask for a deck there." if new_session else "Then go on with what they asked for.")
-                    + (" Only if they ask about the Claude app's chats: the app needs quitting and opening again once, then "
-                       f"in a chat: \"{chatbuild.USE_THEODORE_SENTENCE}\"" if desktop.reopen_needed(_host_record()) else "")),
+                    + (f" Only if they ask about the Claude app's chats or Projects, tell them: {chats}" if chats else "")),
                    f"Theodore is ready (engine {snap['engine']}).{note}" + (" Start a new session and ask for a deck." if new_session else "")))
 
 
@@ -2981,9 +2982,13 @@ def hosts(action: str, apply: bool, remove: bool = False) -> int:
     if not_added:
         names = " and ".join(_ASSISTANT_NAMES.get(n, n) for n in not_added)
         tell = f"Theodore is set up in the assistant you are using. It could not be added to {names} on this computer, which changes nothing here."
-    if action == "register" and any(l.startswith("claude-desktop: registered") or l == "claude-desktop: already registered" for l in lines):
-        from .chatbuild import INSTALL_TIP
-        tell += " " + INSTALL_TIP
+    # The Claude app's chats and Projects: what they need, when Theodore registered itself there (its entry, written or
+    # already there, or the account's plugin as the app's one route); never beside an entry the person wrote themselves.
+    if action == "register" and any(l.startswith(("claude-desktop: registered", "claude-desktop: Theodore's plugin on the Claude account"))
+                                    or l == "claude-desktop: already registered" for l in lines):
+        chats = desktop.chats_sentence()
+        if chats:
+            tell += " " + chats
     return core.emit(Status("OK", "; ".join(lines) or "nothing to do.", "continue.", tell))
 
 

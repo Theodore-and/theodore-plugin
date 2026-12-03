@@ -42,6 +42,10 @@ PLUGIN_NAME = "theodore"
 PLUGIN_LIST_DIR = "plugin-list"         # <the app's data folder>/plugin-list/<account>/<organisation>/plugins.json
 APP_CONFIG = "config.json"              # the app's own settings: lastKnownAccountUuid, the signed-in account
 PLUGIN_LIST_ENV = "CLAUDE_PLUGIN_LIST_FILE"
+# The claude.ai address that opens "add a plugin" with Theodore's public marketplace (GitHub) and plugin filled in (the
+# app takes it too, as claude://claude.ai/...): the same link the service gives a chat asked to set Theodore up
+# (theodore apps/worker/src/routes/marketplace.ts, CLAUDE_PLUGIN_LINK).
+PLUGIN_LINK = "https://claude.ai/customize/plugins/new?marketplace=Theodore-and%2Ftheodore-plugin&plugin=theodore"
 
 
 LEFT_MARKER = ".user-data-left."
@@ -193,6 +197,25 @@ def account_plugin_present() -> bool:
             if any(_lists_theodore(path) for path in lists):
                 return True
     return False
+
+
+def chats_sentence() -> str | None:
+    """What the set-up tells the person about the Claude app's chats and Projects, or None when the app is not on this
+    computer. Those chats run in Anthropic's cloud, never on this computer, and Theodore's entry in the app's file reaches
+    them only after the app is opened again; Theodore's plugin on the person's Claude account reaches them from the app's
+    next plugin sync, with no restart: its skills join each chat's own and the app runs its server here for them. So the
+    set-up gives the one link that adds the plugin, until the app's signed-in account has it (lane chat-reach, 3 Dec
+    2026: the first outside user set up Theodore in the Code tab, made his deck two hours later in a Project chat, and
+    that chat had no Theodore at all). Never raises: a sentence of the welcome, not the welcome."""
+    try:
+        if not config_dirs():
+            return None
+        if account_plugin_present():
+            return "It works in the Claude app's chats and Projects too."
+    except Exception as exc:  # noqa: BLE001
+        core.log(f"desktop: the Claude app's chats not read ({exc.__class__.__name__})")
+        return None
+    return f"To use it in the Claude app's chats and Projects too, add it to your Claude account once: {PLUGIN_LINK}"
 
 
 def _yield_to_plugin(record: dict, folders: list[Path]) -> list[str]:

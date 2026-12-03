@@ -187,25 +187,44 @@ WELCOME = ("Welcome to Theodore: it is set up and signed in on this computer, an
 TO_START = "To start, share a document or your notes, say who the deck is for, and attach your template if you have one."
 
 
+def _in_code_tab() -> bool:
+    """Claude Code run by the Claude app's Code tab (its entrypoint), not a terminal or an editor."""
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "claude-desktop"
+
+
+def new_session_line() -> str:
+    """Where the first deck is asked for. In the Claude app, "a new session" reads as any new conversation, and its chats
+    have none of what the set-up gave the Code tab (lane chat-reach, 3 Dec 2026): the Code tab is named."""
+    if _in_code_tab():
+        return "Start a new session in the Code tab, then ask for your first deck."
+    return "Start a new session, then ask for your first deck."
+
+
 def _welcome_status(name: str, summary: str, engine_downloading: bool, download_done: bool = False) -> Status:
     """The welcome as a status. `download_done`: given by the first `status` that says OK after the installer left it
-    owed, so no line says a download is still going on."""
+    owed, so no line says a download is still going on. Where the Claude app is on this computer, its last sentence says
+    what its chats and Projects need (desktop.chats_sentence)."""
+    from . import desktop
     host = _host()
     new_session = _new_session_needed(host)
     studio_ = studio_state()
     launcher = quoted_launcher()
+    chats = desktop.chats_sentence()
 
     lines = [WELCOME] + [line for line in (studio_sentence(studio_), packs_sentence()) if line] + [TO_START]
     last = []
     if not download_done and (engine_downloading or _downloading()):
         last.append("A last download finishes by itself in the next few minutes.")
     if new_session:
-        last.append("Start a new session, then ask for your first deck.")
+        last.append(new_session_line())
     if last:
         lines.append(" ".join(last))
+    if chats:
+        lines.append(chats)
 
     give = ("give the user this welcome now, in this conversation, in at most five short lines, as written or in your "
-            "own words without adding to it; ask nothing else")
+            "own words without adding to it" + ("; give the link in it exactly as written" if desktop.PLUGIN_LINK in (chats or "") else "")
+            + "; ask nothing else")
     studio_next = (f"; if they say they want Studio off, run {launcher} studio off ({launcher} studio on turns it back "
                    "on); otherwise do nothing about it") if studio_ in ("on", "off") else ""
     after = (". Apart from that, run no Theodore command in this session: Codex loads Theodore's tool and permissions "
@@ -223,8 +242,12 @@ def _for_a_person(engine_downloading: bool) -> int:
     welcome stays owed, so the assistant the person goes back to gives it (status, doctor, or its first instructions)."""
     first = ("Theodore is installed on this computer and finishes a download by itself in the next few minutes."
              if engine_downloading or _downloading() else "Theodore is set up and signed in on this computer.")
+    from . import desktop
     said = [first] + [line for line in (studio_sentence(studio_state()), packs_sentence()) if line]
     said.append("Go back to your assistant (Claude or Codex) and ask for your presentation there.")
+    chats = desktop.chats_sentence()
+    if chats:
+        said.append(chats)
     _remember({"owed": True})
     print("\n".join(said), flush=True)
     return 0

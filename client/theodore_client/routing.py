@@ -195,6 +195,27 @@ def ensure(record: dict, register: bool = False) -> tuple[dict, list[str]]:
     return record, lines
 
 
+# The same choice, said to the Claude app's chats and Cowork by Theodore's server on this computer (its `initialize`
+# instructions, mcp.py). Those chats read no instructions file of this computer: the person said "use it for all my
+# presentations" in the Code tab, and a Project chat two hours later took Claude's own pptx skill (lane chat-reach,
+# 3 Dec 2026). In a chat Theodore is its skills, where the account's plugin brings them, and the server's one tool.
+CHAT_TEXT = ("The user chose Theodore for every presentation, deck or set of slides, in any format, and for work on any "
+             ".pptx file: use Theodore for it (its skills theodore:pptx and theodore:deck-design where this chat lists them, "
+             "and this server's tool theodore, action \"begin\" first), unless the user names another tool for it.")
+
+
+def chosen() -> bool:
+    """The person's choice stands on this computer: the block Theodore wrote in Claude's instructions file is still there
+    (deleting it withdrew the choice, and `hosts register` writes it again only on their word). Never raises."""
+    try:
+        record = core.read_json(core.home().state / "host-settings.json")
+        entry = ((record if isinstance(record, dict) else {}).get(RECORD_KEY) or {}).get("claude") or {}
+        text = _read(Path(entry["path"])) if entry.get("path") else None
+        return bool(text) and isinstance(_span(text), tuple)
+    except Exception:  # noqa: BLE001  a chat's instructions, never the reason a server does not start
+        return False
+
+
 def take_back(record: dict, left: list[str]) -> dict:
     """Remove each recorded block. Problems go to `left`; the record keeps only the entries not taken back."""
     entries = dict(record.get(RECORD_KEY) or {})

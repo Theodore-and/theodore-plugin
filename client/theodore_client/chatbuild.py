@@ -130,10 +130,6 @@ def call_progress():
 # clients only (APP_CLIENT, set by the server from the client's name at initialize); never Claude Code or Codex.
 USE_THEODORE_SENTENCE = "From now on, use Theodore for any presentation, deck or slide request. Please remember that."
 USE_THEODORE_TIP = f'To have it used for every presentation without naming it, say: "{USE_THEODORE_SENTENCE}"'
-# Installed from Claude's Code tab, a person never pastes the set-up sentence into a chat: the set-up tells them, when
-# the Claude app's entry is there (commands.hosts register, and doctor while the app still has to be reopened).
-INSTALL_TIP = (f'In the Claude app\'s chat, after reopening the app, say once: "{USE_THEODORE_SENTENCE}" and it uses Theodore '
-               f'for every presentation.')
 APP_CLIENT = False
 # The tip also goes with the first decks delivered on this computer through the chat route, then never again.
 TIP_DECKS = 2

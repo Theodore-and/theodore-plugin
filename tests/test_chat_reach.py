@@ -1,0 +1,201 @@
+"""Lane chat-reach (3 Dec 2026): the set-up reaches the chat a person actually works in.
+
+The first outside user set Theodore up from the Claude app's Code tab (every step passed, the app's entry and the
+instructions line were written) and made his deck two hours later in a Project chat. That chat runs in Anthropic's
+cloud: it reads no instructions file of the computer, the app's entry loads only once the app is opened again, and his
+account had no Theodore plugin. The chat took Claude's own pptx skill.
+
+- Where the Claude app is on the computer, the set-up's last words give the one link that adds Theodore's plugin to the
+  Claude account (no restart: the app runs an account plugin's server from its next sync), until the app's signed-in
+  account has it; then they say the app's chats and Projects work too. `hosts register` and doctor say the same.
+- "Start a new session" names the Code tab when the set-up ran there.
+- Theodore's server tells the Claude app's chats the person's choice (MCP `initialize` instructions) while it stands on
+  the computer: the block in Claude's instructions file.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+
+from support import IS_WINDOWS, ClientCase
+from test_mcp import Server
+
+from theodore_client import desktop, routing  # noqa: E402
+
+LINK = "https://claude.ai/customize/plugins/new?marketplace=Theodore-and%2Ftheodore-plugin&plugin=theodore"
+ACCOUNT = "4428af27-0000-4000-8000-000000000001"
+ORG = "698d7e55-0000-4000-8000-000000000002"
+ASSISTANT = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-loaded"}
+CODE_TAB = {**ASSISTANT, "CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
+CHATS_LINK = f"To use it in the Claude app's chats and Projects too, add it to your Claude account once: {LINK}"
+CHATS_OK = "It works in the Claude app's chats and Projects too."
+MECHANISM = re.compile(r"designer|agent|\blead\b|parallel|sub-?agent|skills|!", re.IGNORECASE)
+APP_ONLY = unittest.skipIf(sys.platform.startswith("linux"), "the Claude app is published for macOS and Windows")
+
+
+class AppCase(ClientCase):
+    def app(self, signed_in: bool = True, plugin: bool = False) -> Path:
+        """The Claude app's folder as the app leaves it: its own config.json (the signed-in account) and the plugin list
+        it writes at each plugin sync."""
+        folder = (Path(self.box.env["APPDATA"]) / "Claude") if IS_WINDOWS else (self.box.user_home / "Library" / "Application Support" / "Claude")
+        folder.mkdir(parents=True, exist_ok=True)
+        if signed_in:
+            (folder / "config.json").write_text(json.dumps({"lastKnownAccountUuid": ACCOUNT}), encoding="utf-8")
+            listed = folder / "plugin-list" / ACCOUNT / ORG / "plugins.json"
+            listed.parent.mkdir(parents=True, exist_ok=True)
+            rows = [{"id": "theodore@theodore-plugin", "name": "theodore", "enabled": True, "installPath": "/x"}] if plugin else []
+            listed.write_text(json.dumps({"plugins": rows}), encoding="utf-8")
+        return folder
+
+
+class TheSetUpsLastWords(AppCase):
+    def setUp(self):
+        super().setUp()
+        self.ready()
+        state = self.box.home / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "sessions.json").write_text(json.dumps(
+            {"sessions": {"s-loaded": {"at": 4102444800, "loaded": {"pptx": {"version": "1.0.0", "at": 4102444800}}}}}))
+
+    def welcome(self, env=CODE_TAB):
+        return self.assertStatus(self.client("welcome", env=env), "OK", 0)
+
+    @APP_ONLY
+    def test_in_the_code_tab_the_welcome_gives_the_link_for_the_apps_chats(self):
+        self.app()
+        _first, nxt, tell = self.welcome()
+        text = tell.removeprefix("TELL THE USER: ")
+        self.assertIn("Start a new session in the Code tab, then ask for your first deck.", text,
+                      "'a new session' read as a new chat (3 Dec): the place is named")
+        self.assertTrue(text.endswith(CHATS_LINK), text)
+        self.assertEqual(text.count(LINK), 1)
+        self.assertIn("give the link in it exactly as written", nxt)
+        self.assertNotRegex(text.replace(LINK, ""), MECHANISM)
+        self.assertNotIn("quit", text.lower(), "the plugin needs no restart of the app")
+        self.assertNotIn("?", text.replace(LINK, ""))
+        self.assertLessEqual(len(text.replace(LINK, "")), 600, "five short lines; the link is the one addition")
+
+    @APP_ONLY
+    def test_an_app_nobody_signed_in_to_yet_gets_the_link_too(self):
+        self.app(signed_in=False)
+        _f, _n, tell = self.welcome()
+        self.assertIn(CHATS_LINK, tell)
+
+    @APP_ONLY
+    def test_once_the_account_has_the_plugin_the_welcome_says_the_chats_work(self):
+        self.app(plugin=True)
+        _f, nxt, tell = self.welcome()
+        self.assertTrue(tell.endswith(CHATS_OK), tell)
+        self.assertNotIn(LINK, tell + nxt)
+        self.assertNotIn("exactly as written", nxt)
+
+    def test_no_claude_app_no_word_about_its_chats(self):
+        _f, nxt, tell = self.welcome(env=ASSISTANT)
+        self.assertNotIn("Claude app", tell)
+        self.assertNotIn(LINK, tell + nxt)
+        self.assertTrue(tell.endswith("Start a new session, then ask for your first deck."), "a terminal: as before")
+
+    @APP_ONLY
+    def test_a_person_who_ran_the_installer_gets_the_link_in_plain_words(self):
+        self.app()
+        result = self.client("welcome", env={})
+        self.assertEqual(result.returncode, 0)
+        lines = result.stdout.strip().splitlines()
+        self.assertEqual(lines[-2], "Go back to your assistant (Claude or Codex) and ask for your presentation there.")
+        self.assertEqual(lines[-1], CHATS_LINK)
+
+
+class WhenAsked(AppCase):
+    @APP_ONLY
+    def test_doctor_gives_the_link_when_asked_about_the_apps_chats_and_never_says_to_reopen(self):
+        self.ready()
+        self.app()
+        _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
+        self.assertIn(f"Only if they ask about the Claude app's chats or Projects, tell them: {CHATS_LINK}", nxt)
+        self.assertNotIn(LINK, tell, "said only when asked")
+        self.assertNotIn("quitting and opening again", nxt)
+        self.app(plugin=True)
+        _first, nxt, _tell = self.assertStatus(self.client("doctor"), "OK", 0)
+        self.assertNotIn(LINK, nxt)
+        self.assertIn(CHATS_OK, nxt)
+
+    @APP_ONLY
+    def test_registering_in_the_app_tells_what_its_chats_need(self):
+        self.ready()
+        self.app()
+        self.box.user_home.joinpath(".claude").mkdir(exist_ok=True)
+        result = self.client("hosts", "register")
+        self.assertIn("claude-desktop: registered", result.stdout)
+        self.assertIn(f"TELL THE USER: Theodore is registered in the assistants found on this computer. {CHATS_LINK}", result.stdout)
+        self.app(plugin=True)
+        again = self.client("hosts", "register")
+        self.assertIn("Theodore's plugin on the Claude account serves the app's chats", again.stdout)
+        self.assertIn(CHATS_OK, again.stdout)
+        self.assertNotIn(LINK, again.stdout)
+
+
+class TheChoiceInTheAppsChats(AppCase):
+    """The plugin's server, started by the Claude app for its chats, says the person's choice in `initialize`."""
+
+    def start(self, client: str, args: tuple = (), plugin: bool = True) -> dict:
+        self.app(plugin=plugin)
+        server = Server(self, args=args)
+        self.addCleanup(lambda: server.proc.poll() is None and server.proc.kill())
+        answer = server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                            "clientInfo": {"name": client, "version": "1"}})["result"]
+        server.close()
+        return answer
+
+    def choose(self) -> Path:
+        """What the set-up leaves: the block in Claude's instructions file, recorded."""
+        claude_md = self.box.user_home / ".claude" / "CLAUDE.md"
+        claude_md.parent.mkdir(parents=True, exist_ok=True)
+        claude_md.write_text("# mine\n\n" + routing.block(), encoding="utf-8")
+        state = self.box.home / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "host-settings.json").write_text(json.dumps(
+            {"instructions": {"claude": {"path": str(claude_md), "version": routing.VERSION, "file_created": False}}}), encoding="utf-8")
+        return claude_md
+
+    @APP_ONLY
+    def test_the_apps_chat_and_cowork_hear_the_choice_while_it_stands(self):
+        self.sign_in()
+        claude_md = self.choose()
+        for client in ("claude-ai", "local-agent-mode-plugin:theodore:theodore"):
+            with self.subTest(client=client):
+                self.assertEqual(self.start(client).get("instructions"), routing.CHAT_TEXT)
+        self.assertIn("any .pptx file", routing.CHAT_TEXT)
+        self.assertIn('action "begin"', routing.CHAT_TEXT)
+        claude_md.write_text("# mine\n", encoding="utf-8")                  # the person took the line out: no choice
+        self.assertNotIn("instructions", self.start("claude-ai"))
+
+    @APP_ONLY
+    def test_coding_hosts_and_a_silent_entry_say_nothing(self):
+        self.sign_in()
+        self.choose()
+        self.assertNotIn("instructions", self.start("claude-code"), "Claude Code reads the same choice from CLAUDE.md")
+        self.assertNotIn("instructions", self.start("codex-mcp-client"))
+        self.assertNotIn("instructions", self.start("claude-ai", args=("--for", "claude-desktop")),
+                         "the entry gives no tool while the account has the plugin: its server speaks")
+        self.assertEqual(self.start("claude-ai", args=("--for", "claude-desktop"), plugin=False).get("instructions"), routing.CHAT_TEXT,
+                         "no plugin on the account: the entry is the route, and it says the choice")
+
+    @APP_ONLY
+    def test_no_set_up_no_choice(self):
+        self.sign_in()
+        self.assertNotIn("instructions", self.start("claude-ai"))
+
+
+class OneLink(unittest.TestCase):
+    def test_the_link_is_the_services(self):
+        """The same address as the service's chat answer (theodore apps/worker/src/routes/marketplace.ts)."""
+        self.assertEqual(desktop.PLUGIN_LINK, LINK)
+
+
+if __name__ == "__main__":
+    unittest.main()
