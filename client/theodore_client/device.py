@@ -269,7 +269,9 @@ def forget() -> None:
 
 
 def _unsupported() -> bool:
-    return core.now() < float(_binding().get("unsupported_until") or 0)
+    """No binding is tried: the service did not know the route lately, or this is a cloud workspace's installation, which
+    the service refuses a device key (403 forbidden, which would delete the licence)."""
+    return core.cloud_installation() or core.now() < float(_binding().get("unsupported_until") or 0)
 
 
 def ensure_key(cred: dict) -> dict:
@@ -293,7 +295,7 @@ def bind(cred: dict, timeout: float = 8.0) -> bool:
     the server does not know the route (it is tried again a day later) or anything else fails."""
     from . import api, credentials
     d = decode_key(cred.get("device_key"))
-    if d is None:
+    if d is None or core.cloud_installation():
         return False
     key = jwk(d)
     jkt = thumbprint(key)

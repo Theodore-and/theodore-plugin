@@ -1141,6 +1141,14 @@ def prefs(action: str, value: str | None) -> int:
                                 f"You have {len(items)} saved Theodore preference(s)."))
     if not value:
         raise core.usage(f"prefs {action} needs {'the preference text' if action == 'add' else 'the id shown by prefs list'}.")
+    if core.cloud_installation():
+        # A chat's workspace reads the account's preferences and changes none (the service refuses it: 403 forbidden,
+        # which would delete its licence). The Theodore connector in the same chat changes them.
+        tool = "theodore_preference_add" if action == "add" else "theodore_preference_remove"
+        return core.emit(Status("OK", f"preferences are not changed from a chat's workspace; nothing was {'saved' if action == 'add' else 'removed'}.",
+                                f"use the Theodore connector's {tool} tool for it. If no Theodore connector is in your tools, tell "
+                                f"the user they can change their preferences at {core.site_name('/app/preferences')}.",
+                                "nothing yet; I am changing that Theodore preference through the Theodore connector."))
     if action == "add":
         text = " ".join(value.split())
         if len(text) > PREFERENCE_MAX_CHARS:

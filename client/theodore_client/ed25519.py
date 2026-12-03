@@ -1,4 +1,4 @@
-"""Ed25519 signature verification in pure Python (RFC 8032, section 5.1.7).
+"""Ed25519 signature verification in pure Python (RFC 8032, section 5.1.7), and one signature of a cloud workspace's own.
 
 Used for the signed manifests and for reading the entitlement token. Verification handles public data only,
 so constant-time arithmetic is not needed. `cryptography` is used instead when it is importable.
@@ -109,6 +109,54 @@ def verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
         return False
     h = int.from_bytes(hashlib.sha512(signature[:32] + public_key + message).digest(), "little") % L
     return point_equal(point_mul(s, G), point_add(R, point_mul(h, A)))
+
+
+# --- signing: a cloud workspace's own key (lane chat-reach, the cloud pass v2) -----------------------------------------
+# A cloud chat's workspace proves that the pass it redeems was made for its key: it signs one short message, once, with a
+# key that never leaves the workspace (account.login_pass). `cryptography` signs when it is importable; the pure Python
+# below is RFC 8032 section 5.1.6 and not constant-time, which is acceptable for one signature made inside the
+# workspace, by a key used for that signature only.
+
+def _expand(seed: bytes) -> tuple[int, bytes]:
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return a, h[32:]
+
+
+def public_key(seed: bytes) -> bytes:
+    """The 32-byte public key of a 32-byte private key (its seed)."""
+    if len(seed) != 32:
+        raise ValueError("an Ed25519 private key is 32 bytes")
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    except Exception:
+        pass
+    else:
+        return Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(serialization.Encoding.Raw,
+                                                                                    serialization.PublicFormat.Raw)
+    a, _ = _expand(seed)
+    return point_compress(point_mul(a, G))
+
+
+def sign(seed: bytes, message: bytes) -> bytes:
+    """The 64-byte Ed25519 signature of `message` with the private key `seed` (32 bytes)."""
+    if len(seed) != 32:
+        raise ValueError("an Ed25519 private key is 32 bytes")
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    except Exception:
+        pass
+    else:
+        return Ed25519PrivateKey.from_private_bytes(seed).sign(message)
+    a, prefix = _expand(seed)
+    pub = point_compress(point_mul(a, G))
+    r = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % L
+    big_r = point_compress(point_mul(r, G))
+    h = int.from_bytes(hashlib.sha512(big_r + pub + message).digest(), "little") % L
+    return big_r + int.to_bytes((r + h * a) % L, 32, "little")
 
 
 def b64url_decode(text: str) -> bytes:
