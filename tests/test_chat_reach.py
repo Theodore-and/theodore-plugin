@@ -16,13 +16,14 @@ account had no Theodore plugin. The chat took Claude's own pptx skill.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import sys
 import unittest
 from pathlib import Path
 
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 from support import IS_WINDOWS, ClientCase
 from test_mcp import Server
 
