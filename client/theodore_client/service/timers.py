@@ -33,6 +33,7 @@ POOL_EVERY_S = 10.0
 MARKERS_EVERY_S = 86400.0
 PRUNE_EVERY_S = 86400.0            # the engine's store and caches (`pptx cache prune`; lane E's store.prune), daily
 MOST_WAIT_S = 10.0                 # the clock's longest sleep (the shortest job's period)
+HOME_GONE_WAIT_S = 1.0          # while the home is missing (an uninstall: the service is stopping): once a second
 
 
 class Timers:
@@ -79,7 +80,8 @@ class Timers:
         """Seconds until the next job is due (10 s at most): the clock sleeps until then or until a call wakes it, not
         a second at a time (3 Dec CPU matrix: its shortest job runs every 10 s)."""
         now = time.monotonic()
-        return max(0.05, min(MOST_WAIT_S, min(job[2] for job in self._jobs) - now))
+        wait = max(0.05, min(MOST_WAIT_S, min(job[2] for job in self._jobs) - now))
+        return max(wait, HOME_GONE_WAIT_S) if getattr(self, "_home_gone", False) else wait
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -92,7 +94,9 @@ class Timers:
             if self._stop.is_set():
                 break
             if not self.service.home_present():
-                continue                # removed (an uninstall): the service is stopping, and nothing writes it again
+                self._home_gone = True  # removed (an uninstall): the service is stopping, and nothing writes it again;
+                continue                # its jobs stay due, so the clock looks again once a second, not at once
+            self._home_gone = False
             now = time.monotonic()
             woken = getattr(self, "_due", None)
             if woken is not None and woken.is_set():

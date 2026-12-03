@@ -442,8 +442,9 @@ class Service:
     # --- the clock: progress, lifetime, updates -------------------------------------------------------------------------
 
     def _tick_wait(self) -> float:
-        """Seconds to the next tick: TICK_S while a call runs, else IDLE_TICK_S, never past the idle end."""
-        if self.router.running:
+        """Seconds to the next tick: TICK_S while a call runs or a hand-over drains (the idle end is not looked at
+        then), else IDLE_TICK_S, never past the idle end."""
+        if self.router.running or getattr(self, "draining", False):
             return TICK_S
         deadline = self.idle_deadline()
         if deadline is None:
