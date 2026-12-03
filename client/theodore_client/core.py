@@ -904,6 +904,33 @@ def plugin_version() -> str:
     return version if _SEMVER.match(version) else "0.0.0"
 
 
+# Claude's plugin directory, by the name claude.ai gives it to Claude Code (plugins/synced/<bucket>/.marketplaces.json on
+# the owner's Mac, 4 Dec 2026: "anthropic-plugin-directory", shown as "Anthropic Directory"). A plugin synced from the
+# person's Claude account sits in plugins/synced/<bucket>/<name>/, and the bucket's manifest.json records, per plugin,
+# the marketplace it came from (marketplaceName; "theodore-plugin" for the copy added from Theodore's GitHub link).
+DIRECTORY_MARKETPLACE = "anthropic-plugin-directory"
+
+
+def synced_from_directory(bucket: Path, name: str = "theodore") -> bool:
+    """The synced-plugins bucket lists `name` as a copy from Claude's plugin directory. Never raises."""
+    manifest = read_json(bucket / "manifest.json")
+    plugins = manifest.get("plugins") if isinstance(manifest, dict) else None
+    return isinstance(plugins, list) and any(isinstance(p, dict) and p.get("name") == name
+                                             and p.get("marketplaceName") == DIRECTORY_MARKETPLACE for p in plugins)
+
+
+def directory_copy() -> bool:
+    """The plugin running this command is a copy Claude synced from its plugin directory: Claude brings that copy up to
+    date by itself once a version is published there, and the person has no update to make. Read from the plugin's own
+    folder (THEODORE_SKILL_DIR is <plugin>/skills/<skill>; CLAUDE_PLUGIN_ROOT is <plugin> for its tool server)."""
+    roots = []
+    if os.environ.get("THEODORE_SKILL_DIR"):
+        roots.append(Path(os.environ["THEODORE_SKILL_DIR"]).parent.parent)
+    if os.environ.get("CLAUDE_PLUGIN_ROOT"):
+        roots.append(Path(os.environ["CLAUDE_PLUGIN_ROOT"]))
+    return any(root.parent.parent.name == "synced" and synced_from_directory(root.parent, root.name) for root in roots)
+
+
 def config() -> dict:
     """launcher.json: API and download bases, stage-1 pins, manifest keys. Read from <home>/bin, else beside us."""
     global _CONFIG

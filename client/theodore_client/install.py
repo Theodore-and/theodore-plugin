@@ -1212,6 +1212,8 @@ def plugin_notice(daily: bool) -> str | None:
     cannot reach, like claude.ai's account-level plugin, or its command failed): one line with that assistant's action,
     once per release (`daily` False: every time, for doctor). None when the update succeeded (it is announced instead)."""
     try:
+        if core.directory_copy():
+            return None                   # Claude updates a copy from its plugin directory itself, once Anthropic publishes it
         state = update_state()
         latest, mine = str(state.get("plugin_latest") or ""), core.plugin_version()
         if not latest or mine == "0.0.0" or core.version_key(mine) >= core.version_key(latest):
@@ -1239,6 +1241,13 @@ def plugin_notice(daily: bool) -> str | None:
 
 def plugin_too_old(shim_min) -> Status:
     shim = core.plugin_version()
+    if core.directory_copy():           # the person cannot update it: Claude does, once Anthropic publishes the version
+        return Status("UPDATE_REQUIRED", f"the Theodore plugin {shim} is older than the minimum {shim_min}; this copy comes from "
+                                         "Claude's plugin directory, which updates it by itself.",
+                      "do not try to update the plugin or install another copy. Tell the user, and run the same command again in "
+                      "a new session once Claude has updated the plugin.",
+                      "Theodore's plugin needs an update, which Claude installs by itself. Please try again in a new session a "
+                      "little later.")
     return Status("UPDATE_REQUIRED", f"the Theodore plugin {shim} is older than the minimum {shim_min}.",
                   "update the plugin in the assistant (Claude Code: claude plugin update theodore@theodore; Codex: codex plugin marketplace upgrade theodore), start a new session, then run the same command again.",
                   "The Theodore plugin needs an update. I am updating it; a new session may be needed.")

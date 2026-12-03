@@ -379,15 +379,24 @@ class HostLimits(unittest.TestCase):
             data = json.loads(manifest.read_text())
             self.assertNotIn("hooks", data, "the one hook is hooks/hooks.json, which Claude Code loads by itself")
             self.assertNotIn("userConfig", data)
-        # claude.ai syncs the Claude manifest with its plugin SDK, which strips keys it does not know and shows the
+        # claude.ai syncs the Claude manifest with its plugin SDK, which strips keys it does not know and showed the
         # marketplace "Synced with warnings" (lane chatproof, 28 Nov: 'icon'). Codex's own manifest keeps the icon.
+        # Claude's plugin directory reads five listing fields from this manifest and nowhere else (manifest reference,
+        # "Directory listing fields", read 4 Dec 2026; `claude plugin validate` accepts them from 2.1.281), so they are
+        # known keys now. Each is an image inside the plugin or an https address.
         claude = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+        listing = {"icon", "documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl"}
         known = {"$schema", "name", "displayName", "version", "description", "author", "homepage", "repository", "license",
-                 "keywords", "commands", "agents", "skills", "hooks", "mcpServers", "lspServers", "outputStyles"}
+                 "keywords", "commands", "agents", "skills", "hooks", "mcpServers", "lspServers", "outputStyles"} | listing
         self.assertEqual(set(claude) - known, set(), "keys claude.ai's sync would strip with a warning")
+        self.assertEqual(set(claude) & listing, listing, "the directory listing's icon and four links")
+        self.assertTrue((PLUGIN / claude["icon"]).is_file())
+        for key in listing - {"icon"}:
+            self.assertTrue(claude[key].startswith("https://"), key)
+        self.assertNotIn("skill", claude["description"].lower(), "the listing's short description is public copy")
 
     def test_the_one_hook_runs_session_start_after_a_compaction_or_a_resume_only(self):
-        self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json"])
+        self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json", "shared-requests"])
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"])
         # The prompt hook (metrics v2, shared requests): every prompt of every session runs it, so off it is the shell's
@@ -397,10 +406,16 @@ class HostLimits(unittest.TestCase):
         self.assertEqual(len(prompt), 1)
         self.assertNotIn("matcher", prompt[0])
         line = prompt[0]["hooks"][0]["command"]
-        self.assertTrue(line.startswith("sh -c '") and line.endswith('"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore"; exit 0'), line)
-        self.assertIn("state/share-conversations", line)
-        self.assertIn('exec sh "$0" prompt-submit >/dev/null 2>&1', line)
-        self.assertNotIn("python", line.lower())
+        # Claude's directory (pre-submission checklist): a hook's command names each path in full from
+        # ${CLAUDE_PLUGIN_ROOT}, with no other variable, substitution, wildcard or inline program (`sh -c`), else it blocks.
+        self.assertEqual(line, 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/shared-requests" "${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore" '
+                               'prompt-submit; exit 0')
+        self.assertEqual(line.replace("${CLAUDE_PLUGIN_ROOT}", "").count("$"), 0)
+        script = (PLUGIN / "hooks" / "shared-requests").read_text()
+        self.assertIn("state/share-conversations", script)
+        self.assertIn('exec sh "$1" "$2" >/dev/null 2>&1', script)
+        self.assertNotIn("..", script, "nothing outside the plugin, and nothing a directory check reads as climbing out")
+        self.assertNotIn("python", script.lower())
         # The turn-end hook (0.5.10): the same shell test, then the launcher's turn-end, which looks up in Claude Code's
         # transcript who sent the turns waiting.
         stop = hooks["Stop"]

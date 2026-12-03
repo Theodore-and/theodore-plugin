@@ -437,6 +437,8 @@ class TheHookLine(unittest.TestCase):
         self.root = self.tmp / "plugin"
         scripts = self.root / "skills" / "pptx" / "scripts"
         scripts.mkdir(parents=True)
+        (self.root / "hooks").mkdir()
+        shutil.copyfile(PLUGIN / "hooks" / "shared-requests", self.root / "hooks" / "shared-requests")
         self.started = self.tmp / "started"
         (scripts / "theodore").write_text(f'#!/bin/sh\necho "printed by the launcher"\nprintf "%s|" "$@" > "{self.started.as_posix()}"\n'
                                           f'cat >> "{self.started.as_posix()}"\n')

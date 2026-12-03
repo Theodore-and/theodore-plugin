@@ -212,6 +212,13 @@ def account_plugin_version() -> str | None:
     return max(found, key=core.version_key) if found else None
 
 
+def account_plugin_from_directory() -> bool:
+    """The app's signed-in account has the copy of Theodore's plugin from Claude's plugin directory (its row's id is
+    theodore@<the directory's marketplace>, core.DIRECTORY_MARKETPLACE). Claude brings that copy up to date by itself."""
+    return any(str(row.get("id") or "") == f"{PLUGIN_NAME}@{core.DIRECTORY_MARKETPLACE}"
+               for path in _signed_in_lists() for row in _theodore_rows(path))
+
+
 # What an account's copy follows: claude.ai syncs it from Theodore's public GitHub repository, so the version it can
 # reach is the plugin manifest on that repository's main, whatever service this client is for (a staging or beta
 # client would otherwise call every copy out of date), and a staging build names no production host for it.
@@ -298,6 +305,8 @@ def chats_sentence() -> str | None:
             return None
         if not account_plugin_present():
             return CHATS_REACH.format(update=f", once you add it to your Claude account: {PLUGIN_LINK}").replace(f"{PLUGIN_LINK}. A file", f"{PLUGIN_LINK} A file")
+        if account_plugin_from_directory():
+            return CHATS_REACH.format(update="")      # Claude keeps a directory copy up to date: no step for the person
         copy, public = account_plugin_version(), None
         if copy:
             public = public_plugin_version()

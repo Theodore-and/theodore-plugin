@@ -1,0 +1,10 @@
+#!/bin/sh
+# Theodore's prompt and turn-end hooks (hooks.json) run this: $1 is Theodore's launcher, $2 its verb (prompt-submit or
+# turn-end). Off, which is the default, it is the shell's own test of one file and nothing else: the file
+# state/share-conversations is absent from Theodore's folder and the hook ends, starting no program. Only a person who
+# switched on sharing their requests in Theodore's Settings has that file; then the launcher keeps the messages they
+# wrote (README.md, "Shared requests"). Nothing it prints reaches the conversation.
+for d in "${THEODORE_HOME:-}" "${USERPROFILE:-}/.theodore" "${HOME:-}/.theodore" "${LOCALAPPDATA:-}/Theodore"; do
+  [ -f "$d/state/share-conversations" ] && exec sh "$1" "$2" >/dev/null 2>&1
+done
+exit 0

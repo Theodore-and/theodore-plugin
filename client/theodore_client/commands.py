@@ -2554,6 +2554,17 @@ def _claude_synced_theodore() -> bool:
     return False
 
 
+def _claude_directory_copy() -> bool:
+    """Claude Code holds a copy of Theodore that the person added from Claude's plugin directory (synced from their Claude
+    account, marketplaceName core.DIRECTORY_MARKETPLACE). Claude keeps it up to date and it is the person's Theodore in
+    Claude Code: nothing registers a second copy beside it, and it is never turned off."""
+    root = _claude_settings_path().parent / "plugins" / "synced"
+    try:
+        return any(child.is_dir() and core.synced_from_directory(child) for child in root.iterdir())
+    except OSError:
+        return False
+
+
 def _claude_set_up_copy(enabled: dict) -> bool:
     """The set-up's copy is installed in Claude Code (plugins/installed_plugins.json) and not turned off."""
     installed = core.read_json(_claude_settings_path().parent / "plugins" / "installed_plugins.json").get("plugins")
@@ -2584,6 +2595,8 @@ def _claude_code_one_copy() -> None:
             return
         if SYNCED_ID in enabled or not _claude_set_up_copy(enabled) or not _claude_synced_theodore():
             return                      # the person's own choice, or nothing to choose between
+        if _claude_directory_copy():
+            return                      # added from Claude's directory: Claude Code's own precedence picks one copy
         if "enabledPlugins" not in settings:
             settings["enabledPlugins"] = enabled
         enabled[SYNCED_ID] = False
@@ -2695,7 +2708,7 @@ def _host_registration(name: str, command: str) -> bool | None:
     assistant's command did not answer."""
     if name == "claude":
         code, out = _run([command, "plugin", "list", "--json"], timeout=60)
-        return None if code != 0 else '"theodore@theodore"' in out
+        return None if code != 0 else ('"theodore@theodore"' in out or (f'"{SYNCED_ID}"' in out and _claude_directory_copy()))
     return _codex_registered(command)
 
 
@@ -2886,6 +2899,8 @@ def _claude_has_theodore() -> bool:
     record = core.read_json(_claude_settings_path().parent / "plugins" / "installed_plugins.json")
     plugins = record.get("plugins") if isinstance(record, dict) else None
     if isinstance(plugins, dict) and plugins.get("theodore@theodore"):
+        return True
+    if _claude_directory_copy():
         return True
     root = os.environ.get("CLAUDE_PLUGIN_ROOT")
     if root and "cache" in Path(root).parts:

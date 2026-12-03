@@ -2,9 +2,15 @@
   "name": "theodore",
   "displayName": "Theodore",
   "version": "0.5.14",
-  "description": "Build, edit and translate PowerPoint decks in the assistant you already use, with a consultant's design method. This plugin is a small loader: it sets up Theodore's runtime in your user folder, signs this computer in, and prints the skill instructions.",
+  "description": "Your AI assistant, trained to work like a consultant: Theodore plans, designs and builds real, editable PowerPoint decks on your computer, in your own template.",
   "author": { "name": "Theodore&", "url": "https://theodoreand.ai" },
   "homepage": "https://theodoreand.ai",
+  "repository": "https://github.com/Theodore-and/theodore-plugin",
   "license": "SEE LICENSE IN LICENSE",
-  "keywords": ["pptx", "powerpoint", "slides", "presentations", "deck-design"]
+  "keywords": ["pptx", "powerpoint", "slides", "presentations", "deck-design"],
+  "icon": "./logo.png",
+  "documentationUrl": "https://theodoreand.ai/install",
+  "supportUrl": "https://theodoreand.ai/support",
+  "privacyPolicyUrl": "https://theodoreand.ai/privacy",
+  "termsOfServiceUrl": "https://theodoreand.ai/terms"
 }
