@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import re
 import threading
 
 from .. import account, chatbuild, commands, core, mcp
@@ -213,6 +214,40 @@ def _guide(service, skill: str, section: str | None, role) -> dict:
     return _text(text)
 
 
+# begin's reader and the text of steps its entry sends that reader to (deck-design's SKILL.md: the-deck for a lead,
+# in-a-part for a slide's designer); that text's links and the build skill's texts it names are the reader's reading set.
+STEPS_TEXT = {"lead": "the-deck", "slide": "in-a-part"}
+_LINKED = re.compile(r"\]\((?:references/)?([a-z0-9][a-z0-9-]{0,63})\.md\)")
+_BUILD_TEXT = re.compile(r"(?:the build skill's|its) text ([a-z][a-z0-9-]{0,63})")
+
+
+def reading_set(steps: str, text: str) -> list[str]:
+    """The steps text's own name, then every section it links and every text of the build skill it names, in the order
+    they first appear: what that reader is asked to read, by name."""
+    names = [steps]
+    for match in sorted([*_LINKED.finditer(text), *_BUILD_TEXT.finditer(text)], key=lambda m: m.start()):
+        if match.group(1) not in names:
+            names.append(match.group(1))
+    return names
+
+
+def _begin(service, role) -> dict:
+    """begin: the deck-design entry, and in the same request the text of steps the entry sends this reader to, whose
+    reading set begin's answer names (a delivery fact: the same texts, read in fewer guide calls). The steps text itself
+    is not part of the answer. A guide without that text answers begin as before."""
+    steps = STEPS_TEXT["slide" if commands._role(role) == "slide" else "lead"]           # noqa: SLF001
+    try:
+        entry, steps_text = service.texts.guide("deck-design", [None, steps], role, bindings="chat")
+    except Status as refusal:
+        if refusal.name != "USAGE" or "has no section" not in refusal.summary:
+            raise
+        return _guide(service, "deck-design", None, role)
+    names = reading_set(steps, steps_text)
+    line = (f'Section names of {steps} and the texts it links, for action "guide" with section as a list (up to '
+            f'{mcp.GUIDE_MAX_PER_CALL} in one answer): {", ".join(names)}.')
+    return _text(entry.rstrip("\n") + "\n\n" + line + "\n")
+
+
 def _specimen(service, asked) -> dict:
     names, many = tools.specimen_names(asked)
     results = service.texts.specimens(names, session=(context.current() or context.CallContext()).session)
@@ -289,9 +324,49 @@ def texts():
 _OWN_TEXTS = None
 
 
+def _desktop_guides(service, sections: list[str], role) -> dict:
+    """A list of sections in one answer, in the order asked, each as one call of the guide action gives it: deck-design's
+    in one request, the build instructions' in another (the index says which is which), the manual as `manual` gives it.
+    A name the index does not hold is asked of the guide action alone, as before."""
+    index = None
+    with contextlib.suppress(Status):
+        index = service.texts.index("deck-design", role, held_only=True) or service.texts.index("deck-design", role)
+    design_names = set((index or {}).get("sections") or [])
+    plan: list[tuple[str, object]] = []
+    for section in sections:
+        name = commands._section_name(section)                                   # noqa: SLF001
+        if name.lower() == "deck-design":
+            plan.append(("deck-design", None))
+        elif name.lower() in commands.MANUAL_NAMES or name.lower() == "pptx":
+            plan.append(("manual", None))
+        elif name in design_names:
+            plan.append(("deck-design", name))
+        elif index is not None:
+            plan.append(("pptx", name))
+        else:
+            plan.append(("alone", section))
+    got: dict = {}
+    for skill in ("deck-design", "pptx"):
+        wanted = list(dict.fromkeys(name for kind, name in plan if kind == skill))
+        if wanted:
+            got.update({(skill, name): text for name, text in
+                        zip(wanted, service.texts.guide(skill, wanted, role, bindings="chat"))})
+    texts = []
+    for kind, name in plan:
+        if kind in ("deck-design", "pptx"):
+            texts.append(got[kind, name])
+        else:
+            answer = chatbuild.manual(role) if kind == "manual" else _desktop_guide(service, {"section": name, "role": role})
+            texts.append("\n".join(b.get("text", "") for b in answer.get("content") or [] if b.get("type") == "text"))
+    return _text("\n\n".join(text.rstrip("\n") for text in texts) + "\n")
+
+
 def _desktop_guide(service, params: dict) -> dict:
-    """A section of the design guidance, or else of the build instructions (mcp._desktop_guide)."""
+    """A section of the design guidance, or else of the build instructions (mcp._desktop_guide); a list of them in one
+    answer (_desktop_guides)."""
     section, role = params["section"], params.get("role")
+    if isinstance(section, list):
+        return _desktop_guides(service, section, role)
     name = commands._section_name(section).lower()                          # noqa: SLF001
     # A skill's own name is its entry text, as `theodore guide <skill> [--role slide]` gives it: what the studio agent's
     # text names first (lane chatproof, 28 Nov: in a chat its first five calls asked for sections "deck-design" and
@@ -323,15 +398,18 @@ def desktop_call(service, params: dict) -> dict:
     with contextlib.suppress(Exception):
         account.finish_pending(CHAT_SIGN_IN_WAIT_S)
     if action == "begin":
-        result = _guide(service, "deck-design", None, params.get("role"))
+        result = _begin(service, params.get("role"))
     elif action == "guide":
-        if not isinstance(params.get("section"), str) or not params["section"]:
-            raise core.usage('action "guide" needs section, the name a link references/<name>.md gives.')
+        section = params.get("section")
+        if not (isinstance(section, str) and section) and not (
+                isinstance(section, list) and 1 <= len(section) <= mcp.GUIDE_MAX_PER_CALL and all(isinstance(s, str) and s for s in section)):
+            raise core.usage(f'action "guide" needs section, the name a link references/<name>.md gives, or a list of up to '
+                             f'{mcp.GUIDE_MAX_PER_CALL} such names.')
         result = _desktop_guide(service, params)
     elif action == "specimen":
         if (params.get("file") is None) == (params.get("sheet") is None):
-            raise core.usage('action "specimen" takes file (one sheet, or a list of 1 to 6) or sheet (worked slides per slide id), '
-                             'one of the two.', f'call {mcp.DESKTOP_TOOL} again with one of them.')
+            raise core.usage(f'action "specimen" takes file (one sheet, or a list of 1 to {tools.SPECIMEN_MAX}) or sheet (worked '
+                             'slides per slide id), one of the two.', f'call {mcp.DESKTOP_TOOL} again with one of them.')
         result = _sheet(service, params) if params.get("sheet") is not None else _specimen(service, params.get("file"))
     elif action == "search":
         result = _search(service, params)

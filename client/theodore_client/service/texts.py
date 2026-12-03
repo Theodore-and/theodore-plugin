@@ -6,8 +6,9 @@ and nothing is served unless that request succeeded. What makes it fast:
 - the request goes on a kept-alive connection (api.KEPT, opened at session start), so no call pays a TCP and TLS set-up;
 - when this process already holds a body, the request is conditional: the service answers 304 without composing or
   sending anything, and the body comes from memory; a 200 replaces it;
-- a call's items (several sections, up to 8 sheets, a skill's two texts) go in ONE request, POST /v1/guide/batch,
-  answered by a zip whose first member is index.json (C6-batch-index) and whose other members are the bodies sent.
+- a call's items (several sections, sheets, a skill's two texts) go in ONE request, POST /v1/guide/batch, answered by
+  a zip whose first member is index.json (C6-batch-index) and whose other members are the bodies sent; a call larger
+  than one batch takes (16 items, 8 of them sheets) goes in as few batches as hold it, sent at once (`fetch`).
 A service without the batch route (before lane D's backend is deployed) is asked item by item on the single routes,
 concurrently on the pool: still one request per item per call, still conditional.
 
@@ -27,6 +28,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import shutil
 import stat
@@ -40,15 +42,21 @@ from .. import account, api, commands, core, credentials, install, specimens
 from ..contract import HEADER_GUIDE_PARTS, HEADER_GUIDE_VERSION, SKILLS
 from ..core import Status
 
-SPECIMEN_MAX_PER_CALL = 6           # the specimen tool's list (its schema says so)
-BATCH_MAX_ITEMS = 16                # C6-batch-request
-BATCH_MAX_SHEETS = 8
+BATCH_MAX_ITEMS = 16                # C6-batch-request: what the service takes in one batch (GUIDE_BATCH_MAX_ITEMS)
+BATCH_MAX_SHEETS = 8                # ... of which sheets (GUIDE_BATCH_MAX_SHEETS); a call may hold more: `fetch` splits it
 BATCH_ANSWER_MAX = 24 << 20         # 8 sheets of at most 1 MiB, 16 texts of at most 400,000 bytes, the index
 TEXT_MAX_BYTES = 400_000            # a whole section (GUIDE_WHOLE_MAX_BYTES)
 HELD_MAX_BYTES = 64 << 20           # what one process holds, least recently used first
 SINGLE_ROUTES_SECONDS = 600.0       # after a 404 for the batch route, the single routes for this long, then the batch again
 SERVER_BLIPS = (500, 502, 503, 504)  # a batch answered with one of these is sent once more (it only reads)
 BLIP_PAUSE_SECONDS = 1.0           # the moment before that second request
+# A batch the service refuses for now (429 rate_limited: 300 requests a minute per installation, CLIENT_REQUESTS_PER_MINUTE)
+# is sent again after its Retry-After plus a jitter, so designers refused together do not come back together: at most
+# RATE_TRIES requests in all, waiting at most RATE_WAIT_S in all; past that, or for a longer wait (an hourly or daily
+# limit), today's THEODORE RETRY answer. The model waited out the same seconds itself, and spent a turn doing it.
+RATE_TRIES = 3
+RATE_WAIT_S = 90.0
+RATE_JITTER = 0.25                 # up to a quarter of the wait, at least half a second, added at random
 # How a text names its links: "tool" (the MCP tools' wording), "launcher" (the shell route's), "chat" (the tool wording,
 # and the pptx manual without update notices or launcher pointers, as the chat's one tool has it).
 BINDINGS = ("tool", "launcher", "chat")
@@ -59,6 +67,28 @@ MANUAL_SECTION = "manual"           # the pptx manual, served for engines from r
 SEARCH_SECONDS = 60.0               # a worked-slide search or contact sheet: one request's time (the sheets are drawn on the service)
 SEARCH_ANSWER_MAX = 48 << 20        # 10 contact sheets in base64 with their names, or 40 slides' rows
 SEARCH_UNAVAILABLE = "search_unavailable"   # 503 with Retry-After: the search's index is building or its model is failing
+
+
+def _rate_wait(error) -> float | None:
+    """The seconds to wait before a refused batch goes again (its Retry-After and a jitter), or None when it does not
+    go again here: not the per-minute refusal, or a wait longer than RATE_WAIT_S."""
+    raw = str(error.retry_after or "").strip()
+    if error.code != "rate_limited" or not raw.isdigit() or int(raw) > RATE_WAIT_S:
+        return None
+    base = float(raw)
+    return base + random.uniform(0.0, max(0.5, base * RATE_JITTER))
+
+
+def batches_of(items: list) -> list[list]:
+    """The items of one call in the order asked, cut into batches the service takes (BATCH_MAX_ITEMS items, at most
+    BATCH_MAX_SHEETS of them sheets), a new batch where one is full."""
+    out: list[list] = [[]]
+    for item in items:
+        sheets = sum(one.kind == "sheet" for one in out[-1])
+        if len(out[-1]) >= BATCH_MAX_ITEMS or (item.kind == "sheet" and sheets >= BATCH_MAX_SHEETS):
+            out.append([])
+        out[-1].append(item)
+    return out
 
 
 def _default_credential() -> str:
@@ -221,6 +251,7 @@ class Texts:
         self._last_request = 0.0                   # time.monotonic() of the last request sent (keep_warm)
         self._closed = False
         self.requests = 0                          # requests sent (tests, doctor)
+        self._counting = threading.Lock()
 
     # --- one request ---------------------------------------------------------------------------------------------------
 
@@ -242,7 +273,8 @@ class Texts:
         """One authenticated request on the pool. A network failure is today's OFFLINE status; a refusal its status
         (after which nothing held is served); an error whose code is in `passing`, or whose HTTP status is in
         `statuses`, is raised as ApiError for the caller."""
-        self.requests += 1
+        with self._counting:                       # a call's batches go at once (fetch)
+            self.requests += 1
         self._last_request = time.monotonic()
         try:
             return self.pool.request(method, url, bearer=self._credential(), body=body, headers=headers, limit=limit,
@@ -258,11 +290,33 @@ class Texts:
 
     def fetch(self, items: list[Item], what: str) -> list[Got]:
         """Every item in ONE request (or, from a service without the batch route, one request per item, concurrently),
-        conditional where a body is held. Answers in the order asked."""
+        conditional where a body is held. Answers in the order asked. A call holding more than one batch takes (a
+        specimen list of 12 is 8 sheets and 4, a guide list with the pptx manual can pass 16 items) goes in as few
+        batches as hold it, all sent at once: its time is one request's, not one per batch."""
         if not items:
             return []
-        if len(items) > BATCH_MAX_ITEMS or sum(item.kind == "sheet" for item in items) > BATCH_MAX_SHEETS:
-            raise core.usage(f"at most {BATCH_MAX_ITEMS} texts and {BATCH_MAX_SHEETS} sheets in one call.")
+        chunks = batches_of(items)
+        if len(chunks) == 1:
+            return self._fetch_batch(items, what)
+        results: list = [None] * len(chunks)
+
+        def run(number: int) -> None:
+            try:
+                results[number] = self._fetch_batch(chunks[number], what)
+            except BaseException as exc:            # noqa: BLE001  raised in the caller's thread below
+                results[number] = exc
+        threads = [threading.Thread(target=run, args=(number,), daemon=True) for number in range(len(chunks))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        return [got for result in results for got in result]
+
+    def _fetch_batch(self, items: list[Item], what: str) -> list[Got]:
+        """Items one batch holds: one request, conditional where a body is held (see fetch)."""
         held = {item: self._held.get(item.key) for item in items}
         if time.monotonic() >= self._single_until:
             try:
@@ -298,17 +352,28 @@ class Texts:
             if held[item] is not None and held[item][0].startswith('"b1-'):
                 entry["etag"] = held[item][0]
             body_items.append(entry)
-        for attempt in (1, 2):
+        blipped, tries, waited = False, 0, 0.0
+        while True:
+            tries += 1
             try:
                 _status, _headers, raw = self._send("POST", api.url_for("guide_batch"), what, body={"v": 1, "items": body_items},
                                                     headers={"Accept": "application/zip"}, limit=BATCH_ANSWER_MAX,
-                                                    statuses=(404, 405) + (SERVER_BLIPS if attempt == 1 else ()), again=True)
+                                                    statuses=(404, 405, 429) + (() if blipped else SERVER_BLIPS), again=True)
                 break
             except api.ApiError as error:
-                if attempt == 2 or error.http_status not in SERVER_BLIPS:
+                if error.http_status == 429:
+                    wait = _rate_wait(error)
+                    if wait is None or tries >= RATE_TRIES or waited + wait > RATE_WAIT_S:
+                        raise self._refused(error, what) from None          # today's answer: THEODORE RETRY
+                    core.log(f"texts: the batch was refused for now (429); once more in {wait:.1f} s")
+                    time.sleep(wait)
+                    waited += wait
+                    continue
+                if blipped or error.http_status not in SERVER_BLIPS:
                     raise
                 # A failure of the service, not an answer (25 Nov: fifteen 500s in four seconds on production, then
                 # none): the batch only reads, so it is sent once more, a moment later.
+                blipped = True
                 core.log(f"texts: the batch answered {error.http_status}; once more in {BLIP_PAUSE_SECONDS:g} s")
                 time.sleep(BLIP_PAUSE_SECONDS)
         return self._read_batch(raw, items, held, what)
