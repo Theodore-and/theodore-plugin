@@ -212,10 +212,11 @@ def account_plugin_version() -> str | None:
     return max(found, key=core.version_key) if found else None
 
 
-# The public marketplace an account's copy follows (claude.ai syncs it from Theodore's GitHub repository, whose main is
-# what production publishes there), whatever service this client is for: a staging or beta client would otherwise
-# call every copy out of date. THEODORE_PUBLIC_MARKETPLACE_URL replaces it for tests.
-PUBLIC_MARKETPLACE = "https://theodoreand.ai/marketplace.json"
+# What an account's copy follows: claude.ai syncs it from Theodore's public GitHub repository, so the version it can
+# reach is the plugin manifest on that repository's main, whatever service this client is for (a staging or beta
+# client would otherwise call every copy out of date), and a staging build names no production host for it.
+# THEODORE_PUBLIC_MARKETPLACE_URL replaces it for tests (a marketplace or a plugin manifest).
+PUBLIC_MARKETPLACE = "https://raw.githubusercontent.com/Theodore-and/theodore-plugin/main/plugins/theodore/.claude-plugin/plugin.json"
 PUBLIC_VERSION_FILE = "public-plugin.json"
 PUBLIC_VERSION_TTL_S = 6 * 3600
 
@@ -231,8 +232,9 @@ def public_plugin_version(timeout: float = 4.0) -> str | None:
         from . import api
         url = os.environ.get("THEODORE_PUBLIC_MARKETPLACE_URL") or PUBLIC_MARKETPLACE
         _status, _headers, raw = api.request("GET", url, timeout=timeout, redirects=False)
-        plugins = json.loads(raw.decode("utf-8")).get("plugins") or []
-        version = str((plugins[0] if plugins else {}).get("version") or "")
+        doc = json.loads(raw.decode("utf-8"))
+        plugins = doc.get("plugins") if isinstance(doc, dict) else None
+        version = str(((plugins[0] if plugins else {}) if isinstance(plugins, list) else doc).get("version") or "")
         if not core._SEMVER.match(version):
             return None
         core.home().ensure()
