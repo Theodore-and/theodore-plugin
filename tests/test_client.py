@@ -2151,8 +2151,8 @@ class Hosts(ClientCase):
         link that brings Theodore to the app's chats, only when Theodore registered itself in the app (lanes CHATASK,
         chat-reach)."""
         from theodore_client import desktop
-        told = ("TELL THE USER: Theodore is registered in the assistants found on this computer. To use it in the Claude app's chats "
-                f"and Projects too, add it to your Claude account once: {desktop.PLUGIN_LINK}")
+        told = ("TELL THE USER: Theodore is registered in the assistants found on this computer. In the Claude app's chats and "
+                f"Projects it works while the app is open on this computer, once you add it to your Claude account: {desktop.PLUGIN_LINK}")
         _first, _n, tell = self.assertStatus(self.client("hosts", "register"), "OK", 0)
         self.assertNotIn(desktop.PLUGIN_LINK, tell, "no Claude app on this computer")
         path = self.desktop_config({"preferences": {}})

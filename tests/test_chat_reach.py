@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import sys
 import unittest
 from pathlib import Path
@@ -32,27 +33,31 @@ ACCOUNT = "4428af27-0000-4000-8000-000000000001"
 ORG = "698d7e55-0000-4000-8000-000000000002"
 ASSISTANT = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-loaded"}
 CODE_TAB = {**ASSISTANT, "CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
-CHATS_LINK = f"To use it in the Claude app's chats and Projects too, add it to your Claude account once: {LINK}"
-CHATS_OK = "It works in the Claude app's chats and Projects too."
+CHATS_LINK = (f"In the Claude app's chats and Projects it works while the app is open on this computer, once you add it to your Claude "
+              f"account: {LINK} A file attached to a chat is not reachable yet: name the folder it is in.")
+CHATS_OK = ("In the Claude app's chats and Projects it works while the app is open on this computer. A file attached to a chat is "
+            "not reachable yet: name the folder it is in.")
+STALE = "once its copy on your Claude account is up to date (in Claude, Plugins > Add > Manage marketplaces, then turn on Sync automatically for theodore-plugin)"
 MECHANISM = re.compile(r"designer|agent|\blead\b|parallel|sub-?agent|skills|!", re.IGNORECASE)
 APP_ONLY = unittest.skipIf(sys.platform.startswith("linux"), "the Claude app is published for macOS and Windows")
 
 
 class AppCase(ClientCase):
-    def app(self, signed_in: bool = True, plugin: bool = False, copy_version: str | None = None) -> Path:
+    def app(self, signed_in: bool = True, plugin: bool = False, copy_version: str | None = None, org: str = ORG,
+            enabled: bool = True) -> Path:
         """The Claude app's folder as the app leaves it: its own config.json (the signed-in account), the plugin list
         it writes at each plugin sync, and the account's copy of the plugin where the row's installPath says."""
         folder = (Path(self.box.env["APPDATA"]) / "Claude") if IS_WINDOWS else (self.box.user_home / "Library" / "Application Support" / "Claude")
         folder.mkdir(parents=True, exist_ok=True)
         if signed_in:
             (folder / "config.json").write_text(json.dumps({"lastKnownAccountUuid": ACCOUNT}), encoding="utf-8")
-            listed = folder / "plugin-list" / ACCOUNT / ORG / "plugins.json"
+            listed = folder / "plugin-list" / ACCOUNT / org / "plugins.json"
             listed.parent.mkdir(parents=True, exist_ok=True)
-            copy = folder / "local-agent-mode-sessions" / ACCOUNT / ORG / "rpm" / "plugin_1"
+            copy = folder / "local-agent-mode-sessions" / ACCOUNT / org / "rpm" / "plugin_1"
             if copy_version:
                 (copy / ".claude-plugin").mkdir(parents=True, exist_ok=True)
                 (copy / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "theodore", "version": copy_version}), encoding="utf-8")
-            rows = [{"id": "theodore@theodore-plugin", "name": "theodore", "enabled": True, "installPath": str(copy)}] if plugin else []
+            rows = [{"id": "theodore@theodore-plugin", "name": "theodore", "enabled": enabled, "installPath": str(copy)}] if plugin else []
             listed.write_text(json.dumps({"plugins": rows}), encoding="utf-8")
         return folder
 
@@ -77,12 +82,13 @@ class TheSetUpsLastWords(AppCase):
         self.assertIn("Start a new session in the Code tab, then ask for your first deck.", text,
                       "'a new session' read as a new chat (3 Dec): the place is named")
         self.assertTrue(text.endswith(CHATS_LINK), text)
+        self.assertNotIn(LINK + ".", text, "no full stop glued to the link")
         self.assertEqual(text.count(LINK), 1)
         self.assertIn("give the link in it exactly as written", nxt)
         self.assertNotRegex(text.replace(LINK, ""), MECHANISM)
         self.assertNotIn("quit", text.lower(), "the plugin needs no restart of the app")
         self.assertNotIn("?", text.replace(LINK, ""))
-        self.assertLessEqual(len(text.replace(LINK, "")), 600, "five short lines; the link is the one addition")
+        self.assertLessEqual(len(text.replace(LINK, "")), 700, "five short lines; the chats' sentence is the one addition")
 
     @APP_ONLY
     def test_an_app_nobody_signed_in_to_yet_gets_the_link_too(self):
@@ -146,21 +152,66 @@ class WhenAsked(AppCase):
 class AnOldCopyOnTheAccount(AppCase):
     """claude.ai brings an account's copy of the plugin up to date only when its marketplace syncs ("Sync automatically",
     on when the plugin is added through the link, or "Check for updates"): on 3 Dec 2026 the owner's accounts held 0.3.4
-    and 0.3.8 while 0.5.13 was current."""
+    and 0.3.8 while 0.5.13 was current. The copy is compared with the public marketplace's version, never this client's
+    own (a staging or beta client is ahead of it); the copies counted are the ones account_plugin_present counts."""
+
+    OTHER_ORG = "9a1b2c3d-0000-4000-8000-000000000004"
+
+    def public(self, version: str | None) -> None:
+        """The public marketplace's version as noted in state (what public_plugin_version reads before the network)."""
+        state = self.box.home / "state"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "public-plugin.json").write_text(json.dumps({"version": version, "at": int(time.time())} if version else {}), encoding="utf-8")
+
+    def doctor_next(self, env=None) -> str:
+        _first, nxt, _tell = self.assertStatus(self.client("doctor", env=env or {}), "OK", 0)
+        return nxt
 
     @APP_ONLY
     def test_doctor_says_how_to_bring_an_old_copy_up_to_date(self):
-        from theodore_client import __version__
         self.ready()
+        self.public("0.5.13")
         self.app(plugin=True, copy_version="0.3.4")
-        _first, nxt, _tell = self.assertStatus(self.client("doctor"), "OK", 0)
-        self.assertIn("once the copy on your Claude account is up to date", nxt)
-        self.assertIn("turn on Sync automatically for theodore-plugin", nxt)
+        nxt = self.doctor_next()
+        self.assertIn(STALE, nxt)
         self.assertNotIn(LINK, nxt, "the plugin is there: no link")
-        self.app(plugin=True, copy_version=__version__)
-        _first, nxt, _tell = self.assertStatus(self.client("doctor"), "OK", 0)
+        self.app(plugin=True, copy_version="0.5.13")
+        self.assertIn(CHATS_OK, self.doctor_next())
+
+    @APP_ONLY
+    def test_the_public_marketplace_decides_not_this_clients_version(self):
+        self.ready()
+        self.public("0.5.12")                         # this client (0.5.13) is ahead of the public marketplace: a beta
+        self.app(plugin=True, copy_version="0.5.12")
+        nxt = self.doctor_next()
         self.assertIn(CHATS_OK, nxt)
         self.assertNotIn("Sync automatically", nxt)
+
+    @APP_ONLY
+    def test_an_unreadable_public_version_calls_no_copy_old(self):
+        self.ready()
+        self.public(None)
+        self.app(plugin=True, copy_version="0.3.4")
+        closed = "http://127.0.0.1:9/marketplace.json"
+        self.assertNotIn("Sync automatically", self.doctor_next(env={"THEODORE_PUBLIC_MARKETPLACE_URL": closed}))
+
+    @APP_ONLY
+    def test_several_organisations_the_newest_copy_counts(self):
+        self.ready()
+        self.public("0.5.13")
+        self.app(plugin=True, copy_version="0.3.4", org=self.OTHER_ORG)
+        self.app(plugin=True, copy_version="0.5.13")
+        self.assertNotIn("Sync automatically", self.doctor_next())
+
+    @APP_ONLY
+    def test_a_turned_off_copy_is_not_the_accounts_plugin(self):
+        self.ready()
+        self.public("0.5.13")
+        self.app(plugin=True, copy_version="0.5.13", enabled=False)
+        nxt = self.doctor_next()
+        self.assertIn(LINK, nxt, "a copy turned off serves no chat: the link again")
+        self.app(plugin=True, copy_version="0.3.4", org=self.OTHER_ORG)        # another organisation's copy, on and old
+        self.assertIn(STALE, self.doctor_next())
 
 
 class TheChoiceInTheAppsChats(AppCase):
