@@ -874,6 +874,10 @@ class InstallPage(unittest.TestCase):
         self.assertIn("   Windows PowerShell: " + self.POWERSHELL, lines)
         self.assertIn("   Windows cmd:        " + self.CMD, lines)
         self.assertNotIn("then: ", text, "no second command: each line downloads, checks and runs")
+        # In the foreground (lane onetap, 3 Dec 2026): Claude Code 2.1.330 on Windows never reported the end of the line
+        # run as a background task, and the set-up conversation waited for it until it was cut off.
+        self.assertIn("run it in the foreground, not in the background", text)
+        self.assertNotIn("run\n   it in the background", text)
         self.assertIn("checks it against the SHA-256 written\n   in the line and runs it only when they match", text)
         for line in text.splitlines():
             for call in re.findall(r"curl(?:\.exe)? -q[^;|&)]*", line):
