@@ -118,6 +118,8 @@ def emit(status: Status) -> int:
     elif getattr(status, "auto_report", False):
         from . import commands         # imported here: commands imports this module
         status = commands.report_internal(status)      # sent before the status is printed; never raises
+    if status.name in ("SETUP_IN_PROGRESS", "SETUP_FAILED"):
+        status = with_computer_tool(status)
     if refused() or (status.name in SHEET_REFUSALS and not getattr(status, "keeps_sheets", False)):
         from . import specimens        # imported here: specimens imports this module
         specimens.sweep(everything=True)        # a device that is refused keeps no specimen sheet (never raises)
@@ -434,6 +436,40 @@ def cloud_sandbox() -> bool:
     and any environment that says so with THEODORE_EPHEMERAL). The same test as the launcher's."""
     return bool(os.environ.get("THEODORE_EPHEMERAL")) or _claude_cloud() or _chatgpt_cloud() \
         or any(Path(p).is_dir() for p in ("/mnt/skills", "/mnt/user-data", "/home/oai"))
+
+
+# A Claude cloud session that holds the account's copy of Theodore's plugin (the launcher's ACCOUNT_COPY_IN_CLOUD, by
+# the same test): Claude syncs it under <Claude folder>/plugins/synced/<bucket>/theodore, and the Claude app on the
+# person's computer runs the same plugin's server there and gives the session its tool. The engine set up in this
+# workspace is the one way to a file attached to the chat; that tool stays the way for files in the person's folders, so
+# every set-up answer here names it (the launcher's own answers do, and the client's once stage 1 is in: lane
+# chat-reach, the release session's review of 17ddca1).
+COMPUTER_TOOL_TOO = (" If the deck's files are in a folder on the user's computer (not attached to this chat) and a Theodore "
+                     "tool from that computer (its name ends in plugin_theodore_theodore__theodore) is in your tools, use that "
+                     "tool with action \"begin\" instead.")
+
+
+def account_copy_in_cloud() -> bool:
+    if not _claude_cloud():
+        return False
+    for name in ("THEODORE_SKILL_DIR", "CLAUDE_PLUGIN_ROOT"):
+        if "/.claude/plugins/synced/" in (os.environ.get(name) or "").replace("\\", "/"):
+            return True
+    synced = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "plugins" / "synced"
+    try:
+        return any((bucket / "theodore").is_dir() for bucket in synced.iterdir())
+    except OSError:
+        return False
+
+
+def with_computer_tool(status: Status) -> Status:
+    """A set-up status with the computer's tool named, where the session holds the account's copy (above)."""
+    try:
+        if COMPUTER_TOOL_TOO not in status.next_step and account_copy_in_cloud():
+            status.next_step = status.next_step.rstrip() + COMPUTER_TOOL_TOO
+    except Exception:  # noqa: BLE001  a hint is never the reason a status is not printed
+        pass
+    return status
 
 
 # A cloud sandbox that cannot reach Theodore's sites: the engine cannot run there, the Theodore connector can still
