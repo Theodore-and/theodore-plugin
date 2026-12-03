@@ -1004,7 +1004,8 @@ class InstallPage(unittest.TestCase):
                 out = done.stdout + done.stderr
                 self.assertNotEqual(done.returncode, 0, out)
                 self.assertNotIn("THEODORE", done.stdout, out)
-                self.assertIn("theodore: the download failed, so nothing ran", out)
+                if command:     # the cmd line stops at curl's own message (&&); the PowerShell line says its own
+                    self.assertIn("theodore: the download failed, so nothing ran", out)
                 # Windows PowerShell 5.1 prints the line it ran before a Write-Error's message (wrapped at the console's
                 # width), and the line holds the mismatch's message too: what was reported is what is left without it.
                 said = re.sub(r"\s+", "", out).replace(re.sub(r"\s+", "", line), "")
