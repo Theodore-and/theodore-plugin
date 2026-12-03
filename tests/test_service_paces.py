@@ -19,9 +19,13 @@ from theodore_client.service import ahead, server, timers  # noqa: E402
 
 
 class TheServiceTick(unittest.TestCase):
-    def service(self, running: int, deadline: float | None):
-        svc = SimpleNamespace(router=SimpleNamespace(running=running), idle_deadline=lambda: deadline)
+    def service(self, running: int, deadline: float | None, draining: bool = False):
+        svc = SimpleNamespace(router=SimpleNamespace(running=running), idle_deadline=lambda: deadline, draining=draining)
         return svc
+
+    def test_a_hand_over_past_the_idle_end_ticks_at_its_pace_not_twenty_times_a_second(self):
+        wait = server.Service._tick_wait
+        self.assertEqual(wait(self.service(0, time.monotonic() - 5, draining=True)), server.TICK_S)
 
     def test_it_ticks_fast_while_a_call_runs_slowly_otherwise_and_never_past_the_idle_end(self):
         wait = server.Service._tick_wait
@@ -63,6 +67,24 @@ class TheTimers(unittest.TestCase):
                 self.assertTrue(ran.wait(5.0), "woken by the call, not after its 10 s sleep")
             finally:
                 clock.stop()
+
+
+class TheTimersWithoutAHome(unittest.TestCase):
+    def test_while_the_home_is_missing_it_looks_once_a_second_not_twenty_times(self):
+        service = mock.Mock()
+        looks = []
+        service.home_present.side_effect = lambda: looks.append(time.monotonic()) or False
+        clock = timers.Timers(service)
+        now = time.monotonic()
+        for job in clock._jobs:
+            job[2] = now - 1.0          # every job overdue: what an absent home leaves them
+        with mock.patch("theodore_client.install.set_update_hook"):
+            clock.start()
+            try:
+                time.sleep(1.6)
+            finally:
+                clock.stop()
+        self.assertLessEqual(len(looks), 3, f"{len(looks)} looks in 1.6 s")
 
 
 class TheStudioPartWatch(unittest.TestCase):
