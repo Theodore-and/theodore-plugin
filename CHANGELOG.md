@@ -22,6 +22,10 @@
 - On Windows, slide pictures made from Codex and the Claude app have their text again: these routes could not read
   the system's and Office's font folders. Decks made there are labelled with the assistant that made them.
 
+- In the Claude app's chats, Codex and Cowork, Theodore no longer adds its own short step list to its answers: the
+  design guidance alone sets the method (parts, the review), as in Claude Code. A Windows chat's previews show their
+  text again: the fonts folder is allowed in every spelling, and Office's cloud fonts too.
+
 ## 0.5.13
 
 - Theodore's own tools no longer ask for permission after the first request of a conversation.
