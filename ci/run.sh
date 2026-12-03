@@ -146,8 +146,21 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 || { say "docker is not running"; return 1; }
   mkdir -p "$OUT/$name" "$CACHE"
   image=$(linux_image "$dplat" "$OUT/$name/image.log") || return 3
-  docker run --rm --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 \
-    -e CI_NAME="$name" -e PYTHONDONTWRITEBYTECODE=1 -w /repo "$image" sh -c "$script"
+  # The container's own deadline (CI_CONTAINER_SECONDS, default 1800; a Linux suite takes 6 to 7 minutes on its
+  # standing machine): a container that goes past it is killed by name, never another job's (CI of 0.5.10, 3 Dec: an
+  # emulated linux/amd64 container ran 88 minutes to the lane's 5400 s deadline, holding the shared lock).
+  secs=${CI_CONTAINER_SECONDS:-1800}; cname="theodore-ci-$$-$name-$(date +%s)"
+  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 \
+    -e CI_NAME="$name" -e PYTHONDONTWRITEBYTECODE=1 -w /repo "$image" sh -c "$script" &
+  dpid=$!
+  ( sleep "$secs"; docker kill "$cname" >/dev/null 2>&1 && say "$name: its container was killed at its deadline ($secs s)" ) &
+  tpid=$!
+  wait "$dpid"; rc=$?
+  kill "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
+  return $rc
+}
+emulated() { # docker-platform: true when this Mac would run that platform's containers emulated
+  case "$(uname -m):$1" in arm64:linux/amd64|x86_64:linux/arm64) return 0 ;; *) return 1 ;; esac
 }
 SETUP='set -e'
 
@@ -187,6 +200,13 @@ run_linux_standing() { # name docker-platform platform-key machine
   export BUILD_MACHINE_LEASE_PID=$$
   if ! rhost=$(bash "$ROOT/ci/build-machine.sh" start "$m" 2>>"$dir/standing.log"); then
     bash "$ROOT/ci/build-machine.sh" stop "$m" >>"$dir/standing.log" 2>&1
+    if emulated "$dplat" && [ -z "${CI_LINUX_EMULATED:-}" ]; then
+      # Emulated, the suite takes far longer than the lane's deadline (CI of 0.5.10: 88 minutes, then killed): not run
+      # now, so the run ends with its other jobs and the shared lock goes. CI_LINUX_EMULATED=1 runs it anyway.
+      say "$name: the standing machine $m is in use or did not start ($dir/standing.log), and this Mac would run $dplat emulated: not run; run ci/run.sh $name --azure once $m is free"
+      for job in shim runtime; do echo not-run > "$dir/$job.result"; done
+      return
+    fi
     say "$name: the standing machine $m is in use or did not start ($dir/standing.log): this Mac's container instead"
     run_linux "$name" "$dplat" "$key"; return
   fi
@@ -487,7 +507,8 @@ record() {
   dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no)
   note_parts
   if [ -n "$dirty" ]; then line="checks NOT green at $sha: the tree has uncommitted changes (no stamp)"
-  elif stamp_from_parts; then line="checks green at $sha"
+  elif [ -f "$LOGS/green/plugin-plans/$sha" ] && stamp_from_plan "$dest"; then line="checks green at $sha (plan $(sed -n 1p "$LOGS/green/plugin-plans/$sha"))"
+  elif [ ! -f "$LOGS/green/plugin-plans/$sha" ] && stamp_from_parts; then line="checks green at $sha"
   else line="checks NOT green at $sha: ${bad:-a target without a green record at this commit} (rerun a target that failed for an outside reason alone: ci/run.sh <target>)"; fi
   echo "$line" | tee "$dest/result.txt"
   say "record: $dest"
@@ -515,7 +536,7 @@ note_parts() { # record this run's results as per-target records for the commit
   sha=$(commit); dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no)
   [ -z "$dirty" ] || { say "parts: the tree has uncommitted changes; no records"; return 0; }
   parts="$LOGS/green/plugin-parts/$sha"; mkdir -p "$parts"
-  for part in $REQUIRED_PARTS; do
+  for part in $REQUIRED_PARTS shipped-check; do       # shipped: a text plan's own check (not in the full matrix)
     job=${part##*-}; name=${part%-*}
     [ "$(cat "$OUT/$name/commit" 2>/dev/null)" = "$sha" ] || continue       # a result of another commit never counts
     res=$(tr -d '\r' 2>/dev/null < "$OUT/$name/$job.result")
@@ -544,6 +565,35 @@ stamp_from_parts() {
   mkdir -p "$LOGS/green/plugin"
   printf 'checks green at %s\n%s\n%s\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$parts" > "$LOGS/green/plugin/$sha"
   say "checks green at $sha (every target has a green record: $parts)"
+}
+# A `selected` run leaves its plan at its commit ($LOGS/green/plugin-plans/<sha>: class, ancestor, deciding file). A target
+# of that plan that failed for an outside reason is then rerun alone (ci/run.sh <target>), and `record` judges the
+# commit by that plan, from the per-target records, as record_selected does: before, it judged the full matrix, which a
+# plan that is not `runtime` never runs (CI of 0.5.10 at 4c77c87f, 3 Dec: linux-x64 rerun alone, passed, no stamp).
+parts_of() { # target: its per-target records
+  case "$1" in
+    secrets) echo secrets-scan ;; archives) echo archives-build ;; network) echo network-job ;; shipped) echo shipped-check ;;
+    windows-x64) echo windows-x64-shim windows-x64-runtime ;;
+    *:shim) echo "${1%:shim}-shim" ;;
+  esac
+}
+stamp_from_plan() { # dest: true when the commit's recorded plan is complete (then the stamp is written)
+  sha=$(commit); file="$LOGS/green/plugin-plans/$sha"; parts="$LOGS/green/plugin-parts/$sha"
+  [ -f "$file" ] || return 1
+  class=$(sed -n 1p "$file"); from=$(sed -n 2p "$file"); decided=$(sed -n 3p "$file")
+  missing=; marked=
+  for t in $(targets_of "$class"); do
+    for part in $(parts_of "$t"); do
+      [ -f "$parts/$part.testfail" ] && marked="$marked $part"
+      [ -f "$parts/$part" ] || missing="$missing $part"
+    done
+  done
+  if [ -n "$marked" ]; then say "no stamp: test failures at this commit (${marked# }): fix them in a new commit"; return 1; fi
+  if [ -n "$missing" ]; then say "no stamp yet (plan $class): no green record at this commit for${missing}"; return 1; fi
+  mkdir -p "$LOGS/green/plugin"
+  printf 'checks green at %s\n%s\n%s\ninherited from %s for every row but: %s (plan %s, decided by %s)\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$1" "$from" "$(targets_of "$class")" "$class" "${decided:-none}" > "$LOGS/green/plugin/$sha"
+  say "checks green at $sha (plan $class from its per-target records; the rest inherited from $(printf %.12s "$from"))"
 }
 require() {
   sha=$(git -C "$ROOT" rev-parse "${REQUIRE:-HEAD}") || exit 2
@@ -639,6 +689,12 @@ plan() { # sets PLAN_CLASS PLAN_FROM PLAN_FILE PLAN_ALLOWED; prints the verdict
 }
 record_selected() { # after `selected`: the targets it ran must pass; the stamp names the ancestor for the rest
   sha=$(commit); short=$(printf %.12s "$sha")
+  # its plan and per-target records stay at this commit, so a target rerun alone is judged by the same plan (record)
+  if [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
+    mkdir -p "$LOGS/green/plugin-plans"
+    printf '%s\n%s\n%s\n' "$PLAN_CLASS" "$PLAN_FROM" "${PLAN_FILE:-}" > "$LOGS/green/plugin-plans/$sha"
+    note_parts
+  fi
   dest="$LOGS/$(date +%Y-%m-%d)/plugin-$short-selected-$(date +%H%M%S)"; mkdir -p "$dest"
   cp "$OUT/summary.txt" "$dest/table.txt" 2>/dev/null
   bad=
