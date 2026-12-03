@@ -407,7 +407,7 @@ class HostLimits(unittest.TestCase):
         self.assertEqual(len(stop), 1)
         self.assertNotIn("matcher", stop[0])
         self.assertEqual(stop[0]["hooks"][0]["command"], line.replace("prompt-submit", "turn-end"))
-        self.assertEqual(len(hooks["SessionStart"]), 1)
+        self.assertEqual(len(hooks["SessionStart"]), 2)
         entry = hooks["SessionStart"][0]
         self.assertEqual(sorted(entry["matcher"].split("|")), ["compact", "resume"])
         self.assertEqual(len(entry["hooks"]), 1)
@@ -416,6 +416,10 @@ class HostLimits(unittest.TestCase):
         self.assertEqual(hook["command"], 'sh "${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore" session-start; exit 0')
         self.assertNotIn("args", hook)
         self.assertNotIn("shell", hook)
+        # A new session's start: the launcher's session-choice, which prints only from the account's copy in a Claude cloud
+        # session and costs one sh start elsewhere (tests/test_launcher.py SessionChoice).
+        self.assertEqual(hooks["SessionStart"][1], {"matcher": "startup", "hooks": [{
+            "type": "command", "command": 'sh "${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore" session-choice; exit 0', "timeout": 5}]})
 
     def test_the_pre_tool_hook_allows_theodores_own_tools_and_nothing_else(self):
         """0.5.13: Claude Code keeps a skill's allowed-tools only for the turn that loaded it; in a later turn (a background

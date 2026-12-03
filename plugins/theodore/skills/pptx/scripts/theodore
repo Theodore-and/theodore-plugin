@@ -64,7 +64,7 @@ hot_unix() { # a Windows path (X:\... or X:/...) in MSYS's own form (/x/...), in
   hot_value=/$hot_rest$hot_value
 }
 hot() {
-  case "${1:-}" in session-start|__bootstrap|uninstall) return 1 ;; esac
+  case "${1:-}" in session-start|session-choice|__bootstrap|uninstall) return 1 ;; esac
   case "$0" in */*) ;; *) return 1 ;; esac
   case "${OSTYPE:-}" in
     msys*|cygwin*)
@@ -194,6 +194,15 @@ CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow
 # that tool; the connector stays the way only where the session has no such tool (the Claude app closed). Measured on
 # 28 Nov (lane chatproof, app 7.37095.0): without this, the copy ran here, was sent to the connector, and the deck was
 # built with python-pptx in the cloud while the tool on the computer stood unused.
+# `session-choice` is the plugin's hook at a new session's start (hooks/hooks.json). A chat in Claude's cloud reads no
+# instructions file of the computer, where CLAUDE.md says the person's choice; the account's copy says it there, in the
+# same words with the chats' .pptx clause (routing.TEXT, CHAT_TEXT). Anywhere else it prints nothing (one sh start).
+if [ "${1:-}" = session-choice ]; then
+  claude_cloud && case "$0" in */.claude/plugins/synced/*)
+    printf '%s\n' "The user chose Theodore for every presentation, deck or set of slides, in any format, and for work on any .pptx file: use the Theodore skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it." ;;
+  esac
+  exit 0
+fi
 if claude_cloud; then
   case "$0" in */.claude/plugins/synced/*)
     status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \

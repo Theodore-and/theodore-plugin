@@ -1277,6 +1277,68 @@ class SessionStartHook(LauncherCase):
         self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
 
 
+@unittest.skipIf(IS_WINDOWS, "the sh launcher: no cloud session runs Windows, and on a computer the hook prints nothing")
+class SessionChoice(LauncherCase):
+    """Contingency B2 of lane chat-choice (3-4 Dec): a chat in Claude's cloud reads no instructions file of the computer,
+    where CLAUDE.md says the person chose Theodore. At a session's start the account's copy of the plugin says that
+    choice there, in the words Claude Code reads on the computer, with CHAT_TEXT's .pptx clause. Anywhere else it says
+    nothing and starts nothing."""
+
+    def hook_command(self, plugin: Path) -> str:
+        entries = json.loads((plugin / "hooks" / "hooks.json").read_text())["hooks"]["SessionStart"]
+        hook = [e for e in entries if e.get("matcher") == "startup"][0]["hooks"][0]["command"]
+        return hook.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))
+
+    def synced(self) -> Path:
+        """The account's copy as Claude syncs it into a cloud session: ~/.claude/plugins/synced/<org>_<account>/<plugin>/."""
+        synced = self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore"
+        shutil.copytree(self.box.plugin, synced)
+        return synced
+
+    def run_hook(self, plugin: Path, env: dict):
+        import subprocess
+        return subprocess.run(["/bin/sh", "-c", self.hook_command(plugin)], input=json.dumps({"session_id": "s1", "source": "startup"}),
+                              env={**self.box.env, **env}, capture_output=True, text=True, timeout=60, cwd=str(self.box.tmp))
+
+    def test_the_accounts_copy_says_the_choice_at_the_start_of_a_cloud_session(self):
+        from theodore_client import routing
+        sentence = routing.TEXT.replace("in any format:", "in any format, and for work on any .pptx file:")
+        self.assertIn(".pptx file", sentence)
+        synced = self.synced()
+        before = len(self.api.requests)
+        for cloud in ({"CLAUDE_CODE_REMOTE": "true"}, {"CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}, {"CLAUDE_CODE_ENTRYPOINT": "remote_mobile"}):
+            with self.subTest(cloud=cloud):
+                done = self.run_hook(synced, cloud)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, sentence + "\n", ""))
+        self.assertEqual(len(self.api.requests), before, "nothing probed or downloaded")
+        self.assertFalse(self.box.home.exists(), "no Theodore folder is made in the cloud container")
+        # The plugin installed on a computer, and a copy that is not the account's (a cloud session's own install): nothing.
+        self.assertEqual(self.run_hook(synced, {"CLAUDE_CODE_REMOTE": ""}).stdout, "")
+        self.assertEqual(self.run_hook(self.box.plugin, {"CLAUDE_CODE_REMOTE": "true"}).stdout, "")
+
+    def test_on_a_computer_with_theodore_set_up_it_prints_nothing_and_starts_no_python(self):
+        """Every new Claude Code session on a computer runs the hook. The launcher's hot path would hand any command to the
+        client (a usage status in the session's context); this one never reaches it."""
+        self.assertEqual(self.run_launcher("version").returncode, 0)
+        self.box.wait_jobs()
+        rt = (self.box.home / "runtime" / "current.txt").read_text().strip()
+        py = self.box.home / "runtime" / rt / "python" / "bin" / "python3"
+        real = py.with_name("python3.real")
+        marker = self.box.tmp / "python-started"
+        py.rename(real)
+        py.write_text(f'#!/bin/sh\necho started >> "{marker}"\nexec "{real}" "$@"\n')
+        py.chmod(0o755)
+
+        def restore() -> None:
+            py.unlink()
+            real.rename(py)
+        self.addCleanup(restore)
+        for plugin in (self.box.plugin, self.synced()):
+            done = self.run_hook(plugin, {"CLAUDECODE": "1"})
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), plugin)
+        self.assertFalse(marker.exists(), "no Python for the session's start")
+
+
 class Generations(LauncherCase):
     def _stable(self, generation: int, marker: str) -> None:
         stable = self.box.home / "bin"
