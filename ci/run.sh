@@ -146,8 +146,21 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 || { say "docker is not running"; return 1; }
   mkdir -p "$OUT/$name" "$CACHE"
   image=$(linux_image "$dplat" "$OUT/$name/image.log") || return 3
-  docker run --rm --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 \
-    -e CI_NAME="$name" -e PYTHONDONTWRITEBYTECODE=1 -w /repo "$image" sh -c "$script"
+  # The container's own deadline (CI_CONTAINER_SECONDS, default 1800; a Linux suite takes 6 to 7 minutes on its
+  # standing machine): a container that goes past it is killed by name, never another job's (CI of 0.5.10, 3 Dec: an
+  # emulated linux/amd64 container ran 88 minutes to the lane's 5400 s deadline, holding the shared lock).
+  secs=${CI_CONTAINER_SECONDS:-1800}; cname="theodore-ci-$$-$name-$(date +%s)"
+  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 \
+    -e CI_NAME="$name" -e PYTHONDONTWRITEBYTECODE=1 -w /repo "$image" sh -c "$script" &
+  dpid=$!
+  ( sleep "$secs"; docker kill "$cname" >/dev/null 2>&1 && say "$name: its container was killed at its deadline ($secs s)" ) &
+  tpid=$!
+  wait "$dpid"; rc=$?
+  kill "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
+  return $rc
+}
+emulated() { # docker-platform: true when this Mac would run that platform's containers emulated
+  case "$(uname -m):$1" in arm64:linux/amd64|x86_64:linux/arm64) return 0 ;; *) return 1 ;; esac
 }
 SETUP='set -e'
 
@@ -187,6 +200,13 @@ run_linux_standing() { # name docker-platform platform-key machine
   export BUILD_MACHINE_LEASE_PID=$$
   if ! rhost=$(bash "$ROOT/ci/build-machine.sh" start "$m" 2>>"$dir/standing.log"); then
     bash "$ROOT/ci/build-machine.sh" stop "$m" >>"$dir/standing.log" 2>&1
+    if emulated "$dplat" && [ -z "${CI_LINUX_EMULATED:-}" ]; then
+      # Emulated, the suite takes far longer than the lane's deadline (CI of 0.5.10: 88 minutes, then killed): not run
+      # now, so the run ends with its other jobs and the shared lock goes. CI_LINUX_EMULATED=1 runs it anyway.
+      say "$name: the standing machine $m is in use or did not start ($dir/standing.log), and this Mac would run $dplat emulated: not run; run ci/run.sh $name --azure once $m is free"
+      for job in shim runtime; do echo not-run > "$dir/$job.result"; done
+      return
+    fi
     say "$name: the standing machine $m is in use or did not start ($dir/standing.log): this Mac's container instead"
     run_linux "$name" "$dplat" "$key"; return
   fi
