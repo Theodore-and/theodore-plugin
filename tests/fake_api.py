@@ -248,12 +248,17 @@ class FakeApi:
         # 409 conflict with details {reason: computer_limit, limit}, as the service does; the code or approval stays unspent.
         self.computer_limit: int | None = None
         self.activation_failure: tuple[int, str] | None = None   # (HTTP status, error code) /v1/device/activate answers (W-17)
-        # Cloud passes (lane chat-reach): POST /v1/cloud/redeem as the service answers it (backend fix/chat-cloud-pass
-        # 07191b85): one use, five minutes, cloud hosts only (one invalid_grant for all of these), 403 for an account that
-        # is refused (the pass not spent), 429 with Retry-After for its limits. The installation is of kind cloud.
-        self.cloud_passes: dict[str, dict] = {}       # pass -> {used, expires}
-        self.cloud_redeems: list[dict] = []           # /v1/cloud/redeem bodies, without the pass
+        # Cloud passes (lane chat-reach, contract v2): POST /v1/cloud/redeem as the service answers it. A pass is made for
+        # one workspace key (theodore_begin's workspace_key), works once, for five minutes, on cloud hosts only, with a
+        # signature by that key over "theodore-cloud-pass.v1\n<pass>\n<iat>" and iat within 300 s: one invalid_grant for
+        # every miss. 403 for an account that is refused and 409 conflict cloud_limit (the pass not spent), 429 with
+        # Retry-After for its limits. The installation is of kind cloud: a licence of one hour, and 403 forbidden on
+        # preferences' changes, Studio's switch, shared requests and device binding.
+        self.cloud_passes: dict[str, dict] = {}       # pass -> {used, expires, key}
+        self.cloud_redeems: list[dict] = []           # /v1/cloud/redeem bodies, without the pass and the signature
         self.cloud_rate_limited: int | None = None    # seconds: /v1/cloud/redeem answers 429 rate_limited
+        self.cloud_full = False                       # True: /v1/cloud/redeem answers 409 conflict, reason cloud_limit
+        self.cloud_refused: list[str] = []            # "METHOD /path" a cloud installation asked for and was refused
         self.refreshes = 0
         api = self
 
@@ -313,10 +318,12 @@ class FakeApi:
         self.activation_codes[normalize_code(code)] = {"used": False}
         return code
 
-    def issue_cloud_pass(self, ttl: float = 300) -> str:
+    def issue_cloud_pass(self, workspace_key: str, ttl: float = 300) -> str:
+        """theodore_begin with workspace_key: a pass bound to that key (32 bytes, base64url)."""
         import secrets
+        assert re.fullmatch(r"[A-Za-z0-9_-]{43}", workspace_key), workspace_key
         value = "tcp_" + secrets.token_urlsafe(32)      # 43 base64url characters
-        self.cloud_passes[value] = {"used": False, "expires": self.now() + ttl}
+        self.cloud_passes[value] = {"used": False, "expires": self.now() + ttl, "key": workspace_key}
         return value
 
     def approve_device(self, deny: bool = False) -> None:
@@ -365,6 +372,8 @@ class FakeApi:
                   "gen": self.installations.get(installation_id, {}).get("gen", 1), "plan": self.plan, "feat": list(self.features),
                   "chan": self.channel_name, "min_ver": self.min_version, "iat": now, "nbf": now - 60,
                   "rfa": now + 12 * 3600, "exp": now + self.grace_seconds, "jti": uuid.uuid4().hex}
+        if self.installations.get(installation_id, {}).get("meta", {}).get("kind") == "cloud":
+            claims.update(rfa=now + 3000, exp=now + 3600)          # a cloud workspace: one hour, online
         claims.update(overrides)
         header = {"alg": "EdDSA", "typ": "theodore-ent+jwt", "kid": self.ENTITLEMENT_KID}
         signing_input = b64u(json.dumps(header, separators=(",", ":")).encode()) + "." + b64u(json.dumps(claims, separators=(",", ":")).encode())
@@ -765,18 +774,26 @@ class FakeApi:
             if self.cloud_rate_limited is not None:          # the pass is not spent
                 wait = self.cloud_rate_limited
                 return self._error(h, 429, "rate_limited", f"Too many requests. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
-            problem = _check(body, {**DEVICE_METADATA, "pass": lambda v: isinstance(v, str) and re.fullmatch(r"tcp_[A-Za-z0-9_-]{43}", v)},
+            problem = _check(body, {**DEVICE_METADATA, "pass": lambda v: isinstance(v, str) and re.fullmatch(r"tcp_[A-Za-z0-9_-]{43}", v),
+                                    "iat": lambda v: isinstance(v, int) and not isinstance(v, bool),
+                                    "signature": lambda v: isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{86}", v)},
                              {"engine_version": _semver})
             if problem:
                 return self._send(h, 400, {"error": "invalid_request", "error_description": problem})
             entry = self.cloud_passes.get(body["pass"])
-            if not entry or entry["used"] or self.now() >= entry["expires"] or body.get("host") not in ("claude-web", "chatgpt"):
+            message = f"theodore-cloud-pass.v1\n{body['pass']}\n{body['iat']}".encode("utf-8")
+            if not entry or entry["used"] or self.now() >= entry["expires"] or body.get("host") not in ("claude-web", "chatgpt") \
+                    or abs(body["iat"] - self.now()) > 300 \
+                    or not ed25519.verify(ed25519.b64url_decode(entry["key"]), message, ed25519.b64url_decode(body["signature"])):
                 return self._device_error(h, "invalid_grant")
             if self.account_state in ("suspended", "inactive"):
                 code = "account_suspended" if self.account_state == "suspended" else "entitlement_inactive"
                 return self._error(h, 403, code)
+            if self.cloud_full:
+                return self._error(h, 409, "conflict", "This account has 20 chat workspaces signed in, the most it can have at once.",
+                                   details={"reason": "cloud_limit", "limit": 20})
             entry["used"] = True
-            meta = {k: v for k, v in body.items() if k != "pass"}
+            meta = {k: v for k, v in body.items() if k not in ("pass", "signature")}
             self.cloud_redeems.append(meta)
             bundle = self._bundle({**meta, "kind": "cloud"})
             return self._send(h, 200, bundle)
@@ -784,6 +801,12 @@ class FakeApi:
         installation_id = self._installation(h)
         if installation_id is None:
             return None
+        if self.installations[installation_id].get("meta", {}).get("kind") == "cloud" and \
+                ((route == ["preferences"] and method == "POST") or (route[:1] == ["preferences"] and method == "DELETE")
+                 or (route == ["studio"] and method == "PUT") or (route == ["conversations"] and method == "POST")
+                 or (route == ["installation", "bind"] and method == "POST")):
+            self.cloud_refused.append(f"{method} {path}")
+            return self._error(h, 403, "forbidden", "not for a cloud workspace")
         if route == ["installation", "release"] and method == "POST":
             if not self.release_route:      # a service from before the route
                 return self._error(h, 404, "not_found", "no such route")

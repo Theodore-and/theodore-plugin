@@ -47,6 +47,15 @@ def studio(action: str | None) -> int:
                                 f"nothing to do; {quoted_launcher()} studio {'off' if on else 'on'} changes it only if the user asks.",
                                 f"Studio is on: {STUDIO_ON_MEANS}." if on else f"Studio is off: {STUDIO_OFF_MEANS}."))
     want = action == "on"
+    if bool(state.get("studio_enabled")) != want and core.cloud_installation():
+        # A chat's workspace reads Studio's setting and changes it not (the service refuses it: 403 forbidden, which
+        # would delete its licence).
+        return core.emit(Status("OK", f"Studio is {'off' if want else 'on'} for this account; it is not switched from a chat's "
+                                      "workspace, so nothing changed.",
+                                f"tell the user they can switch Studio {action} in their Theodore settings at {core.site_name('/app/settings')}, "
+                                "or ask for it in Theodore on their computer.",
+                                f"Studio can't be switched from this chat. You can switch it {action} in your Theodore settings at "
+                                f"{core.site_name('/app/settings')}."))
     if bool(state.get("studio_enabled")) != want:
         _status, _headers, raw = _api("studio_set", "Studio", body={"studio_enabled": want})
         state = _answer(raw)

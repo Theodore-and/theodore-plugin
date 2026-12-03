@@ -511,6 +511,16 @@ def account_copy_in_cloud() -> bool:
         return False
 
 
+def cloud_installation() -> bool:
+    """This folder is signed in as a cloud workspace (`login --pass`: an installation of kind cloud). The service refuses
+    such an installation its preferences' changes, Studio's switch, shared requests and device binding (403 forbidden,
+    which would delete the licence): the client does not ask."""
+    try:
+        return (home().state / "cloud-installation").exists()
+    except Exception:  # noqa: BLE001  no folder yet: not one
+        return False
+
+
 def with_computer_tool(status: Status) -> Status:
     """A set-up status with the computer's tool named, where the session holds the account's copy (above)."""
     try:

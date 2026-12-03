@@ -17,16 +17,19 @@ account had no Theodore plugin. The chat took Claude's own pptx skill.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import shutil
+import stat
 import sys
+import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import IS_WINDOWS, ClientCase
+from support import IS_WINDOWS, ClientCase, status_lines
 from test_mcp import Server
 
 from theodore_client import desktop, routing  # noqa: E402
@@ -200,19 +203,25 @@ CLOUD = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_
 
 class CloudPass(ClientCase):
     """A claude.ai chat runs in a fresh cloud workspace: each one was a new installation that needed a browser sign-in,
-    and the account's limit (10) refused the eleventh in an hour. The Theodore connector in the chat, signed in to the
-    account already, hands a one-use pass (theodore_begin's workspace_sign_in, "theodore login --pass tcp_..."), which
-    `login --pass` redeems for an installation of kind cloud, outside that limit. The person is asked nothing."""
+    and the account's limit (10) refused the eleventh in an hour. The workspace makes a key pair of its own; the Theodore
+    connector in the chat, signed in to the account already, given the public key (theodore_begin's workspace_key), hands
+    a pass bound to it (workspace_sign_in, "theodore login --pass tcp_..."), which `login --pass` redeems with a
+    signature by the key, for an installation of kind cloud outside that limit. The person is asked nothing."""
+
+    KEY = re.compile(r"theodore_begin tool with workspace_key set to ([A-Za-z0-9_-]{43}) \(this workspace's public key\)")
 
     def everything_written(self, home: Path) -> str:
         return "".join(p.read_text(encoding="utf-8", errors="replace") for p in home.rglob("*") if p.is_file() and p.stat().st_size < 4_000_000)
 
-    def assertPassLine(self, result, revoked: bool = False):
+    def assertPassLine(self, result, revoked: bool = False) -> str:
+        """The one line, and the public key it names."""
         first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
         self.assertIn("a day unused" if revoked else "this chat's workspace is not signed in to Theodore", first)
-        self.assertTrue(nxt.startswith("NEXT: call the Theodore connector's theodore_begin tool. Its answer has a field "
-                                       "workspace_sign_in, a command that starts with theodore login --pass: run that command "
-                                       "exactly as given"), nxt)
+        key = self.KEY.search(nxt)
+        self.assertIsNotNone(key, nxt)
+        self.assertTrue(nxt.startswith("NEXT: call the Theodore connector's theodore_begin tool with workspace_key set to "), nxt)
+        self.assertIn("Its answer has a field workspace_sign_in, a command that starts with theodore login --pass: run that command "
+                      "exactly as given", nxt)
         self.assertIn("never show that command or its pass to the user", nxt)
         self.assertIn("Then run again the Theodore command you were running when Theodore asked for this sign-in (the deck "
                       "command, not the sign-in)", nxt)
@@ -220,57 +229,76 @@ class CloudPass(ClientCase):
         self.assertIn("login --start and follow what it prints", nxt)
         self.assertNotIn("/device?code=", nxt + tell, "the browser link only when there is no connector")
         self.assertEqual(tell, "TELL THE USER: nothing; Theodore signs this chat's workspace in through the Theodore connector by itself.")
-        return first, nxt, tell
+        return key.group(1)
 
-    def test_a_chat_with_no_sign_in_gets_one_line_and_the_pass_signs_it_in_with_nothing_asked(self):
-        self.assertPassLine(self.client("whoami", env=CLOUD))
-        self.assertPassLine(self.client("guide", "deck-design", env=CLOUD))
+    def sign_in(self, box=None) -> None:
+        box = box or self.box
+        key = self.assertPassLine(box.run_client("whoami", env=CLOUD))
+        self.assertStatus(box.run_client("login", "--pass", self.api.issue_cloud_pass(key), env=CLOUD), "OK", 0)
+        box.wait_jobs()
+
+    def test_a_chat_with_no_sign_in_gets_one_line_and_the_pass_for_its_key_signs_it_in_with_nothing_asked(self):
+        key = self.assertPassLine(self.client("whoami", env=CLOUD))
+        self.assertEqual(self.assertPassLine(self.client("guide", "deck-design", env=CLOUD)), key, "one key per workspace")
         self.assertNotIn("/v1/device/code", [r["path"] for r in self.api.requests], "no browser sign-in is started")
-        cloud_pass = self.api.issue_cloud_pass()
+        held = self.box.home / "state" / "workspace-key"
+        self.assertEqual(stat.S_IMODE(held.stat().st_mode), 0o600)
+        private = json.loads(held.read_text())["private"]
+        cloud_pass = self.api.issue_cloud_pass(key)
         result = self.client("login", "--pass", cloud_pass, env=CLOUD)
         first, nxt, tell = self.assertStatus(result, "OK", 0)
         self.assertIn("this chat's workspace is signed in to Theodore (plan beta)", first)
         self.assertEqual(nxt, "NEXT: run again the Theodore command you were running before the sign-in.")
-        self.assertNotIn(cloud_pass, result.stdout + result.stderr)
         self.box.wait_jobs()
-        self.assertNotIn(cloud_pass, self.everything_written(self.box.home), "the pass is in no file: log, record or state")
+        self.assertFalse(held.exists(), "the key's one signature is made: it is gone")
+        written = self.everything_written(self.box.home)
+        for secret in (cloud_pass, private):
+            self.assertNotIn(secret, result.stdout + result.stderr)
+            self.assertNotIn(secret, written, "in no file: log, record or state")
         self.assertEqual(len(self.api.cloud_redeems), 1)
         redeem = self.api.cloud_redeems[0]
         self.assertEqual((redeem["host"], redeem["platform"]), ("claude-web", {"darwin": "darwin"}.get(sys.platform, "linux")))
-        self.assertNotIn("pass", redeem)
+        self.assertLessEqual(abs(redeem["iat"] - time.time()), 60)
         self.assertEqual([i["meta"].get("kind") for i in self.api.installations.values()], ["cloud"])
         self.assertStatus(self.client("whoami", env=CLOUD), "OK", 0)
         guide = self.client("guide", "deck-design", env=CLOUD)
         self.assertEqual(guide.returncode, 0, guide.stdout + guide.stderr)
         self.assertTrue(guide.stdout.startswith("=== THEODORE deck-design "), guide.stdout[:300])
+        self.assertEqual(self.api.cloud_refused, [], "no device binding was asked for")
 
     def test_chat_two_behaves_the_same_and_the_computer_limit_is_not_touched(self):
         from support import Sandbox
         self.api.computer_limit = 10            # every browser sign-in and activation code is refused now
+        keys = []
         for chat in (1, 2):
             with self.subTest(chat=chat):
                 box = self.box if chat == 1 else Sandbox(self.api, home_name=f"chat {chat} home")
                 if chat != 1:
                     self.addCleanup(box.close)
                     box.install_client_directly()
-                self.assertPassLine(box.run_client("whoami", env=CLOUD))
-                self.assertStatus(box.run_client("login", "--pass", self.api.issue_cloud_pass(), env=CLOUD), "OK", 0)
+                keys.append(self.assertPassLine(box.run_client("whoami", env=CLOUD)))
+                self.assertStatus(box.run_client("login", "--pass", self.api.issue_cloud_pass(keys[-1]), env=CLOUD), "OK", 0)
                 box.wait_jobs()
+        self.assertNotEqual(keys[0], keys[1], "each workspace its own key")
         self.assertEqual(len(self.api.cloud_redeems), 2)
         self.assertNotIn("/v1/device/activate", [r["path"] for r in self.api.requests])
         self.assertNotIn("/v1/device/code", [r["path"] for r in self.api.requests])
 
-    def test_a_refused_pass_is_never_echoed_and_says_what_to_do(self):
-        cloud_pass = self.api.issue_cloud_pass()
-        self.assertStatus(self.client("login", "--pass", cloud_pass, env=CLOUD), "OK", 0)
+    def test_a_pass_for_another_key_a_used_or_expired_one_or_a_clock_far_off_is_refused_and_never_echoed(self):
+        key = self.assertPassLine(self.client("whoami", env=CLOUD))
+        other = self.KEY.search(Sandbox_line(self)).group(1)
+        used = self.api.issue_cloud_pass(key)
+        self.assertStatus(self.client("login", "--pass", used, env=CLOUD), "OK", 0)
         self.box.wait_jobs()
         self.client("logout", env=CLOUD)
-        expired = self.api.issue_cloud_pass(ttl=-1)
-        for refused in (cloud_pass, expired):           # used, expired: one answer
-            result = self.client("login", "--pass", refused, env=CLOUD)
+        key = self.assertPassLine(self.client("whoami", env=CLOUD))
+        cases = [(used, {}), (self.api.issue_cloud_pass(key, ttl=-1), {}), (self.api.issue_cloud_pass(other), {}),
+                 (self.api.issue_cloud_pass(key), {"THEODORE_TEST_CLOCK_OFFSET": "400"})]
+        for refused, env in cases:
+            result = self.client("login", "--pass", refused, env={**CLOUD, **env})
             first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
             self.assertIn("the cloud pass was not accepted", first)
-            self.assertIn("get a fresh one: call the Theodore connector's theodore_begin tool", nxt)
+            self.assertIn(f"get a fresh one: call the Theodore connector's theodore_begin tool with workspace_key set to {key}", nxt)
             self.assertIn("login --start and follow what it prints", nxt)
             self.assertNotIn(refused, result.stdout + result.stderr)
         for malformed in ("tcp_tooshort", "tcp_" + "A" * 42 + "!"):
@@ -278,30 +306,55 @@ class CloudPass(ClientCase):
             self.assertStatus(result, "USAGE", 64)
             self.assertNotIn(malformed, result.stdout + result.stderr)
         stray = "tcp_" + "B" * 43                       # a pass where none is taken: the argument error carries no copy of it
-        result = self.client("login", stray, env=CLOUD)
-        self.assertStatus(result, "USAGE", 64)
-        self.assertNotIn(stray, result.stdout + result.stderr)
+        for argv in (("login", stray), ("login", "--pas", stray + "x"), ("login", f"--pass={stray}y", "--nonsense")):
+            result = self.client(*argv, env=CLOUD)
+            self.assertStatus(result, "USAGE", 64)
+            self.assertNotIn(stray, result.stdout + result.stderr)
         self.box.wait_jobs()
         written = self.everything_written(self.box.home)
-        for value in (cloud_pass, expired, stray):
+        for value, _env in cases:
             self.assertNotIn(value, written)
+        self.assertNotIn(stray, written)
+
+    def test_a_pass_without_this_workspaces_key_gets_the_line_with_a_new_key(self):
+        key = self.assertPassLine(self.client("whoami", env=CLOUD))
+        (self.box.home / "state" / "workspace-key").unlink()
+        cloud_pass = self.api.issue_cloud_pass(key)
+        result = self.client("login", "--pass", cloud_pass, env=CLOUD)
+        first, nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        self.assertIn("this workspace holds no key for a cloud pass", first)
+        fresh = self.KEY.search(nxt).group(1)
+        self.assertNotEqual(fresh, key)
+        self.assertEqual(self.api.cloud_redeems, [], "nothing sent")
+        self.assertNotIn(cloud_pass, result.stdout + result.stderr)
+        self.assertStatus(self.client("login", "--pass", self.api.issue_cloud_pass(fresh), env=CLOUD), "OK", 0)
+        self.box.wait_jobs()
 
     def test_a_rate_limited_pass_says_when_to_try_again(self):
-        cloud_pass = self.api.issue_cloud_pass()
+        key = self.assertPassLine(self.client("whoami", env=CLOUD))
+        cloud_pass = self.api.issue_cloud_pass(key)
         self.api.cloud_rate_limited = 1500
         result = self.client("login", "--pass", cloud_pass, env=CLOUD)
         first, nxt, tell = self.assertStatus(result, "RETRY", 75)
         self.assertIn("too many cloud sign-ins", first)
         self.assertIn("in 25 minutes", first)
-        self.assertTrue(nxt.startswith("NEXT: do not retry now. In 25 minutes, call the Theodore connector's theodore_begin tool"), nxt)
+        self.assertTrue(nxt.startswith(f"NEXT: do not retry now. In 25 minutes, call the Theodore connector's theodore_begin tool "
+                                       f"with workspace_key set to {key}"), nxt)
         self.assertIn("about 25 minutes", tell)
         self.assertNotIn(cloud_pass, result.stdout + result.stderr)
         self.api.cloud_rate_limited = None              # not spent
         self.assertStatus(self.client("login", "--pass", cloud_pass, env=CLOUD), "OK", 0)
         self.box.wait_jobs()
 
-    def test_an_account_that_is_refused_says_so_and_the_pass_is_not_spent(self):
-        cloud_pass = self.api.issue_cloud_pass()
+    def test_an_account_at_its_chat_limit_or_refused_says_so_and_the_pass_is_not_spent(self):
+        key = self.assertPassLine(self.client("whoami", env=CLOUD))
+        cloud_pass = self.api.issue_cloud_pass(key)
+        self.api.cloud_full = True
+        first, nxt, tell = self.assertStatus(self.client("login", "--pass", cloud_pass, env=CLOUD), "RETRY", 75)
+        self.assertIn("(cloud_limit)", first)
+        self.assertIn("In 15 minutes", nxt)
+        self.assertIn("Settings, under Computers and assistants (site.example.test/app/settings#connected)", tell)
+        self.api.cloud_full = False
         for state, words in (("inactive", "subscription is not active"), ("suspended", "suspended")):
             with self.subTest(state=state):
                 self.api.account_state = state
@@ -316,15 +369,17 @@ class CloudPass(ClientCase):
         self.box.wait_jobs()
 
     def test_a_workspace_signed_out_after_a_day_unused_gets_the_same_line(self):
-        self.assertStatus(self.client("login", "--pass", self.api.issue_cloud_pass(), env=CLOUD), "OK", 0)
-        self.box.wait_jobs()
+        self.sign_in()
         self.api.revoke_all()                           # the service ends a cloud installation after 24 h unused
         result = self.client("prefs", "list", env=CLOUD)
         self.assertPassLine(result, revoked=True)
+        first, _nxt, _tell = status_lines(result.stdout)
+        self.assertIn("or when it is ended in the account's Settings, under Computers and assistants, which lists each chat's "
+                      "workspace", first)
+        self.assertNotIn("portal", first)
         self.assertEqual(sum(line.startswith("THEODORE ") for line in result.stdout.splitlines()), 1, result.stdout)
         self.assertFalse((self.box.home / "state" / "credentials").exists(), "the credential is deleted")
-        self.assertStatus(self.client("login", "--pass", self.api.issue_cloud_pass(), env=CLOUD), "OK", 0)
-        self.box.wait_jobs()
+        self.sign_in()
 
     def test_the_browser_link_when_asked_for_and_on_a_computer_as_before(self):
         _first, nxt, _tell = self.assertStatus(self.client("login", "--start", env=CLOUD), "SIGN_IN_REQUIRED", 65)
@@ -332,6 +387,29 @@ class CloudPass(ClientCase):
         _first, nxt, _tell = self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 65)
         self.assertIn("/device?code=", nxt)
         self.assertNotIn("workspace_sign_in", nxt)
+
+    def test_a_cloud_installation_asks_the_service_for_nothing_it_refuses_and_refreshes_its_hour_in_time(self):
+        self.api.share_conversations = True             # the account shares its requests: not from a chat's workspace
+        self.sign_in()
+        claims = json.loads(base64.urlsafe_b64decode(self.state("state/entitlement.json")["entitlement_token"].split(".")[1] + "=="))
+        self.assertEqual(claims["exp"] - claims["iat"], 3600, "a licence of one hour")
+        for argv, words in ((("prefs", "add", "Use British spelling"), "theodore_preference_add"),
+                            (("prefs", "remove", "p1"), "theodore_preference_remove"), (("studio", "off"), "settings")):
+            with self.subTest(argv=argv):
+                _first, nxt, _tell = self.assertStatus(self.client(*argv, env=CLOUD), "OK", 0)
+                self.assertIn(words, nxt)
+        self.assertStatus(self.client("prefs", "list", env=CLOUD), "OK", 0)       # reads are allowed
+        self.box.wait_jobs()
+        self.assertFalse((self.box.home / "state" / "share-conversations").exists(), "no shared requests")
+        self.assertEqual(self.api.cloud_refused, [], "nothing the service refuses a cloud installation was asked for")
+        self.assertTrue((self.box.home / "state" / "entitlement.json").exists(), "the licence stays")
+        # 52 minutes on: an engine command (no refresh of its own while the licence holds) refreshes the hour
+        refreshes = lambda: len([r for r in self.api.requests if r["path"] == "/v1/licence/refresh"])
+        before = refreshes()
+        later = {**CLOUD, "THEODORE_TEST_CLOCK_OFFSET": "3120"}
+        self.assertEqual(self.client("pptx", "exit", "0", env=later).returncode, 0)
+        self.assertEqual(refreshes(), before + 1)
+        self.assertEqual(self.api.cloud_refused, [])
 
     def test_with_the_accounts_copy_the_set_up_and_sign_in_answers_name_the_computers_tool(self):
         # Once stage 1 is in, the client answers: the computer's tool stays named where the session holds the account's
@@ -344,7 +422,8 @@ class CloudPass(ClientCase):
         _first, nxt, _tell = self.assertStatus(self.client("setup", env=CLOUD), "SETUP_IN_PROGRESS", 67)
         self.assertIn("not attached to this chat", nxt)
         self.assertIn("plugin_theodore_theodore__theodore", nxt)
-        _first, nxt, _tell = self.assertPassLine(self.client("whoami", env=CLOUD))
+        self.assertPassLine(self.client("whoami", env=CLOUD))
+        _first, nxt, _tell = status_lines(self.client("whoami", env=CLOUD).stdout)
         self.assertIn("plugin_theodore_theodore__theodore", nxt)
         _first, nxt, _tell = self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 65)
         self.assertNotIn("plugin_theodore_theodore__theodore", nxt, "not a cloud session")
@@ -396,6 +475,15 @@ class PassNeverLogged(unittest.TestCase):
         source = (Path(server.__file__).parent / "router.py").read_text()
         self.assertEqual(source.count("' '.join(core.redact_args(call.args)[:2])"), 3)
         self.assertNotIn("' '.join(call.args[:2])", source)
+
+
+def Sandbox_line(case: CloudPass) -> str:
+    """The one line of another workspace (its own key)."""
+    from support import Sandbox
+    box = Sandbox(case.api, home_name="another chat")
+    case.addCleanup(box.close)
+    box.install_client_directly()
+    return status_lines(box.run_client("whoami", env=CLOUD).stdout)[1]
 
 
 class OneLink(unittest.TestCase):
