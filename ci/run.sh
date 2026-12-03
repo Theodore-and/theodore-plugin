@@ -724,7 +724,8 @@ record_selected() { # after `selected`: the targets it ran must pass; the stamp 
 # --- guards: one matrix run at a time on this Mac, a load ceiling, a hard deadline per job ------------------------------
 # The lock is shared by the three repositories' runners ($THEODORE_CI_LOGS/locks/matrix); a lock whose process is gone
 # is taken over. Before each heavy local job the runner waits until the 1- and 5-minute load averages are under
-# CI_MAX_LOAD (default 8). Each local job runs in its own process group under a hard deadline, and a watchdog kills it,
+# CI_MAX_LOAD (default 20: a runaway guard; since 3 Dec the other sessions' lanes run their heavy
+# work at the lowest priority, nice 19 and taskpolicy -b, so a check goes ahead of them). Each local job runs in its own process group under a hard deadline, and a watchdog kills it,
 # with its containers (label theodore-ci=<runner pid>), on the deadline or as soon as this runner is gone, however it died.
 # The shared lock is a fair queue (ci/lock.sh, the same file in the three repositories): the oldest waiter of the
 # highest priority goes next; CI_LOCK_PRIORITY=release (a release check), normal (default) or low (rehearsals,
@@ -733,7 +734,7 @@ record_selected() { # after `selected`: the targets it ran must pass; the stamp 
 acquire_lock() { ci_lock_acquire "$1"; }
 release_lock() { ci_lock_release; }
 wait_load() {
-  max=${CI_MAX_LOAD:-8}; said=
+  max=${CI_MAX_LOAD:-20}; said=
   while :; do
     set -- $(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}') 0 0
     [ "${1%.*}" -lt "$max" ] && [ "${2%.*}" -lt "$max" ] && return 0
