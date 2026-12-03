@@ -110,7 +110,7 @@ class BlockFile(unittest.TestCase):
         uninstall = f"; to uninstall Theodore, run {core.quoted_launcher()} uninstall."
         codex = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
                  "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no "
-                 "earlier turns passed on.")
+                 "earlier turns passed on, and with reasoning effort high, the effort Theodore's designer runs at.")
         self.assertEqual(routing.TEXT, claude + ".")
         self.assertEqual(routing.sentence(), claude + uninstall)
         self.assertEqual(routing.sentence("claude"), claude + uninstall)

@@ -373,6 +373,13 @@ def desktop_call(service, params: dict) -> dict:
         first["text"] = first["text"].rstrip("\n") + "\n\n" + chatbuild.BUILD_POINTER + "\n"
         if _host() == "codex":
             first["text"] += "\n" + chatbuild.CODEX_POINTER + "\n"
+    # In Codex a designer's first text is in-a-part, not begin (lane codex-depth, 3 Dec: four sub-agents, none called
+    # begin), so the same delivery fact ends that text there too.
+    elif action == "guide" and not result.get("isError") and _host() == "codex" \
+            and commands._section_name(str(params.get("section") or "")).lower() == "in-a-part":     # noqa: SLF001
+        texts = [block for block in result.get("content") or [] if block.get("type") == "text"]
+        if texts:
+            texts[-1]["text"] = texts[-1]["text"].rstrip("\n") + "\n\n" + chatbuild.CODEX_POINTER + "\n"
     return result
 
 

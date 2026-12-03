@@ -38,10 +38,13 @@ TEXT = ("The user chose Theodore for every presentation, deck or set of slides, 
 # sub-agent only where the user, AGENTS.md or a skill's own instructions ask for one, and the deck-design text that asks
 # for a designer per slide reaches it as a tool's answer, not a skill's instructions: before this sentence 0 of 3 Codex
 # runs on that text started one, and the lead built every slide itself, thin. It says, where Codex's rule looks, that
-# the method's ask is an ask for sub-agents, and that a designer starts from its message alone, as on Claude.
+# the method's ask is an ask for sub-agents, and that a designer starts from its message alone, as on Claude. Codex's
+# spawn_agent takes a reasoning effort for the new agent ("Omit to inherit the parent effort", and the parent runs at low
+# by default); the designers of the first run did inherit low. Theodore's designer on Claude runs at high (its agent
+# file's `effort: high`, Carl's 22 Nov decision), and the sentence names that effort.
 CODEX_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
               "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no earlier "
-              "turns passed on.")
+              "turns passed on, and with reasoning effort high, the effort Theodore's designer runs at.")
 
 
 def sentence(assistant: str = "claude") -> str:
