@@ -25,8 +25,9 @@ HELP = """Theodore client commands (run through the launcher):
   wait <call-id> [--timeout S]   the answer of a command that said STILL_RUNNING: waits for it (at most S seconds, default 5 minutes)
   stop                           stop Theodore's service (the next command starts it again)
   pptx <verb...>                 run the engine          python <args...>   run the engine's Python
-  login [--start | --open | --finish --wait S | --code XXXX-XXXX]    logout    whoami
-                                 (--open: also open the sign-in page in the browser; nothing else ever opens one)
+  login [--start | --open | --finish --wait S | --code XXXX-XXXX | --pass P]    logout    whoami
+                                 (--open: also open the sign-in page in the browser; nothing else ever opens one;
+                                 --pass: the cloud pass the Theodore connector gives a cloud chat's workspace)
   status [--json] [--wait S]     doctor [--json]         version (also --version, -V)
   update [--check | --apply | --rollback | --channel C | --pin V | --unpin | --reset-state]
   repin <workspace>              move a deck and all its slide parts to the current engine (its next build redraws every slide)
@@ -67,6 +68,7 @@ def _parser():
     lg.add_argument("--finish", action="store_true")
     lg.add_argument("--wait", type=float, default=0.0)
     lg.add_argument("--code")
+    lg.add_argument("--pass", dest="cloud_pass")     # a cloud chat's workspace: the connector's one-time pass (tcp_...)
     lg.add_argument("--refused", help=argparse.SUPPRESS)      # the installers' saved refusal of their code (W-17)
     sub.add_parser("mcp", add_help=False)
     sk = sub.add_parser("skill", add_help=False)
@@ -196,11 +198,14 @@ def _dispatch(argv: list[str]) -> int:
     if cmd == "login":
         if args.refused:
             return core.emit(account.activation_refused(args.refused))
+        if args.cloud_pass is not None:
+            return core.emit(account.login_pass(args.cloud_pass))
         if args.code:
             return core.emit(account.login_code(args.code))
         if args.finish:
             return core.emit(account.login_finish(args.wait))
-        return core.emit(account.login_start(open_browser=args.open))      # only `login --open` opens a browser
+        # only `login --open` opens a browser; asked for, the link is given in a cloud workspace too
+        return core.emit(account.login_start(open_browser=args.open, link=True))
     if cmd == "logout":
         return core.emit(account.logout())
     if cmd == "whoami":

@@ -248,6 +248,12 @@ class FakeApi:
         # 409 conflict with details {reason: computer_limit, limit}, as the service does; the code or approval stays unspent.
         self.computer_limit: int | None = None
         self.activation_failure: tuple[int, str] | None = None   # (HTTP status, error code) /v1/device/activate answers (W-17)
+        # Cloud passes (lane chat-reach): POST /v1/cloud/redeem as the service answers it (backend fix/chat-cloud-pass
+        # 07191b85): one use, five minutes, cloud hosts only (one invalid_grant for all of these), 403 for an account that
+        # is refused (the pass not spent), 429 with Retry-After for its limits. The installation is of kind cloud.
+        self.cloud_passes: dict[str, dict] = {}       # pass -> {used, expires}
+        self.cloud_redeems: list[dict] = []           # /v1/cloud/redeem bodies, without the pass
+        self.cloud_rate_limited: int | None = None    # seconds: /v1/cloud/redeem answers 429 rate_limited
         self.refreshes = 0
         api = self
 
@@ -306,6 +312,12 @@ class FakeApi:
     def issue_activation_code(self, code: str = "ABCD-1234") -> str:
         self.activation_codes[normalize_code(code)] = {"used": False}
         return code
+
+    def issue_cloud_pass(self, ttl: float = 300) -> str:
+        import secrets
+        value = "tcp_" + secrets.token_urlsafe(32)      # 43 base64url characters
+        self.cloud_passes[value] = {"used": False, "expires": self.now() + ttl}
+        return value
 
     def approve_device(self, deny: bool = False) -> None:
         for device in self.devices.values():
@@ -749,6 +761,25 @@ class FakeApi:
             entry["used"] = True
             self.activations.append({k: v for k, v in body.items() if k != "code"})
             return self._send(h, 200, self._bundle(body))
+        if route == ["cloud", "redeem"] and method == "POST":
+            if self.cloud_rate_limited is not None:          # the pass is not spent
+                wait = self.cloud_rate_limited
+                return self._error(h, 429, "rate_limited", f"Too many requests. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
+            problem = _check(body, {**DEVICE_METADATA, "pass": lambda v: isinstance(v, str) and re.fullmatch(r"tcp_[A-Za-z0-9_-]{43}", v)},
+                             {"engine_version": _semver})
+            if problem:
+                return self._send(h, 400, {"error": "invalid_request", "error_description": problem})
+            entry = self.cloud_passes.get(body["pass"])
+            if not entry or entry["used"] or self.now() >= entry["expires"] or body.get("host") not in ("claude-web", "chatgpt"):
+                return self._device_error(h, "invalid_grant")
+            if self.account_state in ("suspended", "inactive"):
+                code = "account_suspended" if self.account_state == "suspended" else "entitlement_inactive"
+                return self._error(h, 403, code)
+            entry["used"] = True
+            meta = {k: v for k, v in body.items() if k != "pass"}
+            self.cloud_redeems.append(meta)
+            bundle = self._bundle({**meta, "kind": "cloud"})
+            return self._send(h, 200, bundle)
         # everything below needs the installation bearer
         installation_id = self._installation(h)
         if installation_id is None:

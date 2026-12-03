@@ -200,6 +200,7 @@ _SECRET_PATTERNS = [
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*"),           # a JWS (the licence token)
     re.compile(r"\bsec-[A-Za-z0-9_-]{16,}"),                                              # an installation secret
+    re.compile(r"\btcp_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"),                              # a cloud pass (login --pass)
     re.compile(r"(?i)\b(installation_secret|entitlement_token|access_token|refresh_token|device_code|activation_code|"
                r"secret|token|password|authorization)(\\?[\"']?\s*[=:]\s*\\?[\"']?)[^\s\"',;&}]+"),
 ]
