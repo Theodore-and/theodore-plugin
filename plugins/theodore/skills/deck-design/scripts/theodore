@@ -307,21 +307,33 @@ jget() { # file key
 num() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 
 # --- 1c. the account's copy in a Claude cloud session (0b): engine here only if this workspace reaches Theodore --------
-# - The plugin's MCP server, which Claude starts with every session that holds the account's copy, whether or not a
-#   deck is asked for: before Theodore is set up here it answers as before 17ddca1 (the computer's tool), and probes,
-#   downloads and writes nothing. The runtime (about 100 to 130 MB) comes with the first deck command.
-# - Every other command probes once; the sandbox probe in step 4 is not made again (two probes made a first answer of
-#   up to 68 s). The bootstrap job this launcher starts (__bootstrap) and an uninstall are not commands to probe for.
-if [ -n "$ACCOUNT_COPY_IN_CLOUD" ] && [ "${1:-}" != __bootstrap ] && [ "${1:-}" != uninstall ]; then
-  if [ "${1:-}" = mcp ]; then
-    [ -f "$HOME_DIR/runtime/current.txt" ] && [ -f "$HOME_DIR/client/current.txt" ] || computer_tool_status
-  else
-    probe=$(jget "$CONF" stage1_client_url)
-    case "$probe" in http://127.0.0.1[:/]*|http://localhost[:/]*) probe_proto="=https,http" ;; *) probe_proto="=https" ;; esac
-    command -v curl >/dev/null 2>&1 && curl -q -fsS -I --proto "$probe_proto" --connect-timeout 5 -m 15 -o /dev/null "$probe" 2>/dev/null ||
-      computer_tool_status
-    PROBED=1
-  fi
+# Before Theodore is set up in this workspace, only a deck command sets it up (the runtime, about 100 to 130 MB, in
+# every chat's workspace that asks for a deck, and in no other):
+# - the plugin's MCP server, which Claude starts with every session that holds the account's copy, whether or not a
+#   deck is asked for, answers as before 17ddca1 (the computer's tool);
+# - status, doctor, version and every other command that is not deck work say that nothing is set up here yet (the
+#   release session's review, 3 Dec 2026: `status` downloaded the runtime);
+# - a deck command (the skills' instructions, the engine, the sheets, the set-up and the sign-in it may need) probes
+#   once; the sandbox probe in step 4 is not made again (two probes made a first answer of up to 68 s).
+# None of the first two probes, downloads or writes anything. The bootstrap job this launcher starts (__bootstrap) and an
+# uninstall go on as anywhere.
+not_set_up_here() {
+  status OK 0 "Theodore is not set up in this chat's workspace yet, and nothing was downloaded: the first deck command sets it up here (about 100 to 130 MB), when the user asks for a deck." \
+    "nothing to do now. When the user asks for a deck or slides, load the Theodore skill (or run theodore guide pptx): that sets Theodore up in this workspace.$COMPUTER_TOOL_TOO" \
+    "Theodore sets itself up in this chat as soon as you ask for a deck."
+}
+if [ -n "$ACCOUNT_COPY_IN_CLOUD" ] && [ "${1:-}" != __bootstrap ] && [ "${1:-}" != uninstall ] &&
+   ! { [ -f "$HOME_DIR/runtime/current.txt" ] && [ -f "$HOME_DIR/client/current.txt" ]; }; then
+  case "${1:-}" in
+    mcp) computer_tool_status ;;
+    pptx|python|guide|skill|specimen|search|setup|login) ;;
+    *) not_set_up_here ;;
+  esac
+  probe=$(jget "$CONF" stage1_client_url)
+  case "$probe" in http://127.0.0.1[:/]*|http://localhost[:/]*) probe_proto="=https,http" ;; *) probe_proto="=https" ;; esac
+  command -v curl >/dev/null 2>&1 && curl -q -fsS -I --proto "$probe_proto" --connect-timeout 5 -m 15 -o /dev/null "$probe" 2>/dev/null ||
+    computer_tool_status
+  PROBED=1
 fi
 
 # --- 1b. a Theodore folder belongs to one service: the one it was set up for (state/environment, one line) ---------
