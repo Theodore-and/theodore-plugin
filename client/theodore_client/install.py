@@ -2043,8 +2043,27 @@ def _pack_folder(pack_id: str) -> Path:
 
 
 def install_pack(entry: dict) -> None:
-    home = core.home()
+    """One pack, downloaded and unpacked into packs/<id>. One installer per pack at a time on the whole computer: two
+    installers of one pack shared its staging file and its unpacking folder, and the one that finished second found
+    its file renamed away by the first (FileNotFoundError on a rename, filed as INTERNAL: TR-57T6XK, TR-RVNQ7R, macOS,
+    3 Dec 2026). The one that waited finds the pack installed and returns. A file removed by anything else while the
+    pack installs (a cleanup) costs one fresh download, then a status; never an internal error."""
     entry = checked_packs([entry])[0]
+    with core.lock(f"pack-{entry['id']}"):
+        try:
+            _install_pack(entry)
+        except FileNotFoundError as exc:
+            if core.home_removed():         # an uninstall took the folder: nothing to fetch again into it
+                raise
+            core.log(f"packs: {entry['id']}: a file went missing while it installed ({exc.__class__.__name__}); fetched again")
+            try:
+                _install_pack(entry)
+            except FileNotFoundError:
+                raise api.setup_failed("DISK", f"a file of the {entry['id']} pack was removed twice while it was being installed") from None
+
+
+def _install_pack(entry: dict) -> None:
+    home = core.home()
     pack_id, version = str(entry["id"]), str(entry["version"])
     folder = _pack_folder(pack_id)
     state = packs_state().get(pack_id, {})
@@ -2095,7 +2114,15 @@ def start_packs_job(manifest_packs: list[dict] | None = None) -> bool:
             return False
     if not credentials.load():
         return False
-    job.spawn(["packs", "install", "--all", "--job"])
+    # The look and the start under one lock: commands at once (a set-up's end, an update check, builds waiting for a
+    # pack) each found no job running and started one, since a job's record names no process until its start returns.
+    try:
+        with core.lock("packs-start", timeout=30):
+            if not job.alive():
+                job.spawn(["packs", "install", "--all", "--job"])
+    except Status as status:
+        if not core.lock_busy(status):
+            raise                           # busy: another command is starting it now
     return True
 
 
