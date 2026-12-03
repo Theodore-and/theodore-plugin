@@ -847,9 +847,9 @@ class InstallPage(unittest.TestCase):
     # separate commands (WINDOWS W-13: Defender flagged a one-line PowerShell download once, during a definitions
     # update, 0 of 9 reruns); the assistant then read the downloaded installer between them, and a set-up asked five
     # times. The SHA-256 check is what makes the one line safe to run unread.
-    UNIX = '( d=$(mktemp -d) && f="$d/install.sh" && curl -q --proto \'=https\' -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --retry-connrefused -o "$f" https://theodoreand.ai/install.sh && if echo "{{SHA256_INSTALL_SH}}  $f" | sha256sum -c --status 2>/dev/null || echo "{{SHA256_INSTALL_SH}}  $f" | shasum -a 256 -c --status 2>/dev/null; then sh "$f" --code {{ACTIVATION_CODE}}; else echo "theodore: install.sh did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead" >&2; false; fi; rc=$?; rm -f "$f"; rmdir "$d" 2>/dev/null; exit $rc )'
-    POWERSHELL = 'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; $d = "$env:LOCALAPPDATA\\Theodore-install"; $f = "$d\\install.cmd"; $null = New-Item -ItemType Directory -Force -Path $d; curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o $f https://theodoreand.ai/install.cmd; if ($LASTEXITCODE -ne 0) { Write-Error \'theodore: the download failed, so nothing ran\' } elseif ((Get-FileHash -Algorithm SHA256 $f).Hash -ne \'{{SHA256_INSTALL_CMD}}\') { Remove-Item -Force $f; Write-Error \'theodore: install.cmd did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead\' } else { & $f --code {{ACTIVATION_CODE}} }'
-    CMD = '(if not exist "%LOCALAPPDATA%\\Theodore-install" mkdir "%LOCALAPPDATA%\\Theodore-install") & curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "%LOCALAPPDATA%\\Theodore-install\\install.cmd" https://theodoreand.ai/install.cmd && (certutil -hashfile "%LOCALAPPDATA%\\Theodore-install\\install.cmd" SHA256 | findstr /l /x /i "{{SHA256_INSTALL_CMD}}" >nul || (echo theodore: install.cmd did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead& del /q "%LOCALAPPDATA%\\Theodore-install\\install.cmd" & cmd /d /c exit 1)) && "%LOCALAPPDATA%\\Theodore-install\\install.cmd" --code {{ACTIVATION_CODE}}'
+    UNIX = '( d=$(mktemp -d) && f="$d/install.sh" && curl -q --proto \'=https\' -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --retry-connrefused -o "$f" https://theodoreand.ai/install.sh && if echo "{{SHA256_INSTALL_SH}}  $f" | sha256sum -c --status 2>/dev/null || echo "{{SHA256_INSTALL_SH}}  $f" | shasum -a 256 -c --status 2>/dev/null; then sh "$f" --code {{ACTIVATION_CODE}}; else echo "theodore: install.sh did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead" >&2; false; fi )'
+    POWERSHELL = "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; $d = Join-Path $env:LOCALAPPDATA 'Theodore-install'; $f = Join-Path $d 'install.cmd'; $null = New-Item -ItemType Directory -Force -Path $d; curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o $f https://theodoreand.ai/install.cmd; if ($LASTEXITCODE -ne 0) { Write-Error 'theodore: the download failed, so nothing ran' } elseif ((Get-FileHash -Algorithm SHA256 $f).Hash -ne '{{SHA256_INSTALL_CMD}}') { Write-Error 'theodore: install.cmd did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead' } else { & $f --code {{ACTIVATION_CODE}} }"
+    CMD = '(if not exist "%LOCALAPPDATA%\\Theodore-install" mkdir "%LOCALAPPDATA%\\Theodore-install") & curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "%LOCALAPPDATA%\\Theodore-install\\install.cmd" https://theodoreand.ai/install.cmd && (certutil -hashfile "%LOCALAPPDATA%\\Theodore-install\\install.cmd" SHA256 | findstr /l /x /i "{{SHA256_INSTALL_CMD}}" >nul || (echo theodore: install.cmd did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead& cmd /d /c exit 1)) && "%LOCALAPPDATA%\\Theodore-install\\install.cmd" --code {{ACTIVATION_CODE}}'
 
     def test_install_md_has_one_checked_command_per_shell_and_the_substitution_points(self):
         text = (ROOT / "install" / "install.md").read_text()
@@ -890,8 +890,10 @@ class InstallPage(unittest.TestCase):
                 check = re.search(r"sha256sum -c|Get-FileHash -Algorithm SHA256|certutil -hashfile", line)
                 self.assertIsNotNone(check, line[:120])
                 self.assertLess(check.start(), run.start(), f"the check comes before the run: {line[:120]}")
-                # nothing recursive is removed (Claude Code asks about it, and a mistyped variable must never widen it)
-                self.assertNotRegex(line, r"rm -rf|Remove-Item -Recurse|rmdir /s", line[:120])
+                # nothing is removed by the line: Codex 0.173 refused the line while it held a Remove-Item (lane onetap,
+                # 2 of 2 runs; it ran once that was gone), Claude Code asks about removals, and the installer removes its
+                # own download folder when it ends (test_installer: ..._removes_its_own_download_folder_...)
+                self.assertNotRegex(line, r"\brm\b|Remove-Item|\bdel\b|rmdir", line[:120])
                 runs += 1
         self.assertEqual(runs, 3, "the three installer lines were all checked")
         self.assertNotIn("--create-dirs", text)
@@ -951,7 +953,11 @@ class InstallPage(unittest.TestCase):
             self.assertEqual(len(log.read_text().splitlines()), 1, "one curl call, which tries three times itself")
             self.assertTrue(3.5 < took < 60, took)
             self.assertNotIn("SHA-256", done.stderr, "a failed download is not reported as a mismatch")
-            self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), ["calls", "curl"], "the private folder is removed")
+            saved = Path(re.search(r"-o (\S+)", log.read_text().splitlines()[-1]).group(1))
+            self.assertFalse(saved.exists(), "no file was saved, so none can run")
+            self.assertEqual(list(saved.parent.iterdir()) if saved.parent.exists() else [], [], "only the line's own empty private folder")
+            if saved.parent.exists():
+                saved.parent.rmdir()
 
     def test_the_installer_line_runs_the_installer_only_when_its_sha256_matches(self):
         if os.name == "nt":
@@ -974,8 +980,13 @@ class InstallPage(unittest.TestCase):
                         self.assertNotEqual(done.returncode, 0)
                         self.assertIn("did not match the SHA-256 in this line, so nothing ran", done.stderr)
                         self.assertIn("/install.md?code=ABCD-2345 instead", done.stderr)
-                    self.assertEqual(sorted(p.name for p in Path(folder).iterdir() if p.name not in ("ran",)),
-                                     ["calls", "curl", "served"], "the private folder is removed either way")
+                    # the download stays only in the line's own private folder (mktemp -d, 0700), never beside the
+                    # caller's files; a real installer removes that folder when it ends
+                    saved = Path(re.search(r"-o (\S+)", Path(folder, "calls").read_text().splitlines()[-1]).group(1))
+                    self.assertEqual(saved.name, "install.sh")
+                    self.assertEqual(saved.parent.stat().st_mode & 0o077, 0, "a private folder of its own (mktemp -d)")
+                    self.assertEqual([p.name for p in saved.parent.iterdir()], ["install.sh"])
+                    shutil.rmtree(saved.parent)
 
     def test_the_windows_lines_fail_cleanly_and_run_nothing(self):
         # Each Windows line downloads, checks and runs in one command; curl's --retry covers a timed-out address, not a

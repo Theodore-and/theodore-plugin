@@ -250,13 +250,13 @@ changed since the client last learned it, the service refuses the report, stores
 
 - The installer is the root of trust. Each install command is one line that fetches it over HTTPS from
   theodoreand.ai, checks it against the SHA-256 written in the line and runs it only when they match (otherwise it
-  deletes the download, runs nothing and says so). The service writes that value when it serves the line (on the home
+  runs nothing and says so; the file it refused stays, never run, in the line's own download folder). The service writes that value when it serves the line (on the home
   page's set-up sentence, in install.md and on https://theodoreand.ai/install, the same values as
   https://theodoreand.ai/install.sha256), from the very file it serves, so the line runs exactly the installer that was
   published when it was copied; as with any bootstrap command, what protects the line itself is TLS to our domain. The
   installer also prints its own SHA-256. The commands download it into a private folder, never one in a shared
   temporary folder: a new one from `mktemp -d` on macOS and Linux, `%LOCALAPPDATA%\Theodore-install` in the user's
-  own profile on Windows. The folder goes when the installer ends.
+  own profile on Windows. The installer removes that folder when it ends (the line itself removes nothing).
 - The installer carries, stamped in at release, the SHA-256 of Theodore's Python (an unmodified
   python-build-standalone archive) and of the client, and the Ed25519 public keys. It downloads Python and the
   client first and checks each against its SHA-256 with the system's own tool (`shasum`/`sha256sum`,
