@@ -1844,7 +1844,12 @@ class BuildAhead(ServiceCase):
                          "the apply went after its own ahead, which it reuses")
 
     def test_an_apply_on_a_newer_save_cancels_the_ahead_and_goes_at_once(self):
-        self.env["FAKE_AHEAD_S"] = "12"
+        # Either may see the newer save first: the apply (it cancels the ahead on the older deck.js and runs at once) or
+        # the watcher's poll (it cancels that ahead and builds the newer save ahead, and the apply waits for that one,
+        # its own: the next test). Only the first ahead, on the older deck.js, takes 12 s, so what fails is an
+        # apply that waited for it, never the order (CI's linux-x64 at 4cca7b4: the test held ~0.3 s after the save, the
+        # watcher went first, and the apply waited out a newer ahead as long as the older).
+        self.env.update({"FAKE_AHEAD_S": "12", "FAKE_AHEAD_FIRST": str(self.box.tmp / "first-ahead")})
         self.service()
         lead = self.prepared(2)
         self.save(lead, "s01", "slide one, saved\n")
@@ -1853,8 +1858,32 @@ class BuildAhead(ServiceCase):
         began = time.monotonic()
         applied = self.call(self.client_, self.got, "a1", ["apply", str(lead / "parts" / "s01")])
         self.assertEqual(Collector.done(applied)["exit"], 0)
-        self.assertLess(time.monotonic() - began, 9.0, "not after the 12 s ahead (room for a loaded machine)")
+        self.assertLess(time.monotonic() - began, 9.0, "not after the 12 s ahead on the older deck.js (room for a "
+                                                       "loaded machine)")
         self.assertTrue(self.wait_for(("ahead-cancelled", "s01")), self.events())
+
+    def test_an_apply_after_its_newer_save_is_built_ahead_waits_for_that_ahead_only(self):
+        # The order CI met at 4cca7b4, made certain: the watcher sees the newer save before the apply comes, cancels the
+        # ahead on the older deck.js and builds the newer one ahead. The apply waits for that one (its own work, which it
+        # reuses), never for the older.
+        self.env.update({"FAKE_AHEAD_S": "12", "FAKE_AHEAD_FIRST": str(self.box.tmp / "first-ahead"),
+                         "FAKE_AHEAD_LATE": "1.0"})
+        self.service()
+        lead = self.prepared(2)
+        self.save(lead, "s01", "slide one, saved\n")
+        self.assertTrue(self.wait_for(("ahead-start", "s01")), self.events())
+        self.save(lead, "s01", "slide one, saved again with more words\n")
+        deadline = time.monotonic() + 10
+        while self.events().count(("ahead-start", "s01")) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.events()[:3], [("ahead-start", "s01"), ("ahead-cancelled", "s01"), ("ahead-start", "s01")],
+                         "the watcher cancelled the older ahead and built the newer save ahead")
+        began = time.monotonic()
+        applied = self.call(self.client_, self.got, "a1", ["apply", str(lead / "parts" / "s01")])
+        self.assertEqual(Collector.done(applied)["exit"], 0)
+        self.assertLess(time.monotonic() - began, 9.0, "not after the 12 s ahead on the older deck.js")
+        self.assertEqual(self.events()[-2:], [("ahead-built", "s01"), ("apply", "s01")],
+                         "after the ahead on its own deck.js, which it reuses")
 
     def test_a_call_that_finds_no_idle_worker_takes_the_aheads(self):
         self.env["FAKE_AHEAD_S"] = "20"
