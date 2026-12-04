@@ -16,7 +16,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
-import re
 import threading
 
 from .. import account, chatbuild, commands, core, mcp
@@ -214,40 +213,6 @@ def _guide(service, skill: str, section: str | None, role) -> dict:
     return _text(text)
 
 
-# begin's reader and the text of steps its entry sends that reader to (deck-design's SKILL.md: the-deck for a lead,
-# in-a-part for a slide's designer); that text's links and the build skill's texts it names are the reader's reading set.
-STEPS_TEXT = {"lead": "the-deck", "slide": "in-a-part"}
-_LINKED = re.compile(r"\]\((?:references/)?([a-z0-9][a-z0-9-]{0,63})\.md\)")
-_BUILD_TEXT = re.compile(r"(?:the build skill's|its) text ([a-z][a-z0-9-]{0,63})")
-
-
-def reading_set(steps: str, text: str) -> list[str]:
-    """The steps text's own name, then every section it links and every text of the build skill it names, in the order
-    they first appear: what that reader is asked to read, by name."""
-    names = [steps]
-    for match in sorted([*_LINKED.finditer(text), *_BUILD_TEXT.finditer(text)], key=lambda m: m.start()):
-        if match.group(1) not in names:
-            names.append(match.group(1))
-    return names
-
-
-def _begin(service, role) -> dict:
-    """begin: the deck-design entry, and in the same request the text of steps the entry sends this reader to, whose
-    reading set begin's answer names (a delivery fact: the same texts, read in fewer guide calls). The steps text itself
-    is not part of the answer. A guide without that text answers begin as before."""
-    steps = STEPS_TEXT["slide" if commands._role(role) == "slide" else "lead"]           # noqa: SLF001
-    try:
-        entry, steps_text = service.texts.guide("deck-design", [None, steps], role, bindings="chat")
-    except Status as refusal:
-        if refusal.name != "USAGE" or "has no section" not in refusal.summary:
-            raise
-        return _guide(service, "deck-design", None, role)
-    names = reading_set(steps, steps_text)
-    line = (f'Section names of {steps} and the texts it links, for action "guide" with section as a list (up to '
-            f'{mcp.GUIDE_MAX_PER_CALL} in one answer): {", ".join(names)}.')
-    return _text(entry.rstrip("\n") + "\n\n" + line + "\n")
-
-
 def _specimen(service, asked) -> dict:
     names, many = tools.specimen_names(asked)
     results = service.texts.specimens(names, session=(context.current() or context.CallContext()).session)
@@ -398,7 +363,7 @@ def desktop_call(service, params: dict) -> dict:
     with contextlib.suppress(Exception):
         account.finish_pending(CHAT_SIGN_IN_WAIT_S)
     if action == "begin":
-        result = _begin(service, params.get("role"))
+        result = _guide(service, "deck-design", None, params.get("role"))
     elif action == "guide":
         section = params.get("section")
         if not (isinstance(section, str) and section) and not (
