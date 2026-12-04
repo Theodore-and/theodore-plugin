@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -63,29 +64,39 @@ class LastJson(unittest.TestCase):
         self.assertEqual(tools.pictures_of(["apply", "/w/deck"], text), ["/w/p.png"])
 
 
-def test_service_relays_the_filter_status_without_forgetting_held_texts():
-    service, call = mock.Mock(), mock.Mock()
-    with mock.patch.object(core, "refused", return_value=False):
-        status = api.offline(api.NetworkError("api.theodoreand.ai", "WEB_FILTER"), "fetch the guide")
-        assert tools._status(service, call, status) == 71
-    printed = call.out.call_args.args[0]
-    assert "THEODORE OFFLINE: cause WEB_FILTER" in printed
-    assert "TELL THE USER:" in printed and "/install/network" in printed
-    service.texts.forget.assert_not_called()
+class FilterAnswers(unittest.TestCase):
+    """The service relays a company network's block as the client says it, and an explicit setup retries the engine."""
 
+    def test_service_relays_the_filter_status_without_forgetting_held_texts(self):
+        service, call = mock.Mock(), mock.Mock()
+        with mock.patch.object(core, "refused", return_value=False), \
+                mock.patch.object(core, "site_base", lambda: "https://theodoreand.ai"):    # a stamped build's site
+            status = api.offline(api.NetworkError("api.theodoreand.ai", "WEB_FILTER"), "fetch the guide")
+            self.assertEqual(tools._status(service, call, status), 71)        # noqa: SLF001
+        printed = call.out.call_args.args[0]
+        self.assertIn("THEODORE OFFLINE: cause WEB_FILTER", printed)
+        self.assertIn("TELL THE USER:", printed)
+        self.assertIn("/install/network", printed)
+        service.texts.forget.assert_not_called()
 
-def test_explicit_setup_retries_a_failed_engine_download_once(tmp_path, monkeypatch):
-    from theodore_client import commands, install
+    def test_explicit_setup_retries_a_failed_engine_download_once(self):
+        import tempfile
+        from theodore_client import commands, install
 
-    monkeypatch.setattr(core, "_HOME", core.Home(tmp_path))
-    monkeypatch.setattr(install, "require_runtime", lambda wait: "ready-runtime")
-    monkeypatch.setattr(install, "current_engine", lambda: None)
-    monkeypatch.setattr(core, "emit", lambda status: status.code)
-    for cause in ("WEB_FILTER", "TLS_INTERCEPT"):
-        core.Job("setup").fail(cause, "api.theodoreand.ai refused the engine download")
-        with mock.patch.object(core.Job, "spawn", side_effect=lambda argv: core.Job("setup").update(done=True, failed=None)) as spawn:
-            assert commands.setup(1) == 0
-        spawn.assert_called_once_with(["setup", "--job"])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for patcher in (mock.patch.object(core, "_HOME", core.Home(Path(folder.name))),
+                        mock.patch.object(install, "require_runtime", lambda wait: "ready-runtime"),
+                        mock.patch.object(install, "current_engine", lambda: None),
+                        mock.patch.object(core, "emit", lambda status: status.code)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for cause in ("WEB_FILTER", "TLS_INTERCEPT"):
+            with self.subTest(cause):
+                core.Job("setup").fail(cause, "api.theodoreand.ai refused the engine download")
+                with mock.patch.object(core.Job, "spawn", side_effect=lambda argv: core.Job("setup").update(done=True, failed=None)) as spawn:
+                    self.assertEqual(commands.setup(1), 0)
+                spawn.assert_called_once_with(["setup", "--job"])
 
 
 if __name__ == "__main__":

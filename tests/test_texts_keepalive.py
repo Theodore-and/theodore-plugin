@@ -380,30 +380,28 @@ class KeptAliveCase(unittest.TestCase):
         self.assertEqual(self.pool.opened, 1)
 
 
-def test_pool_discards_a_blocked_response_without_consulting_licence_state():
-    from io import BytesIO
+class BlockedPoolAnswer(unittest.TestCase):
+    def test_pool_discards_a_blocked_response_without_consulting_licence_state(self):
+        from io import BytesIO
 
-    body = b"<html>" + b"x" * 8192
-    response = BytesIO(body)
-    response.status = 403
-    response.headers = {"Content-Type": "text/plain", "Content-Length": str(len(body))}
-    connection = mock.Mock()
-    connection.getresponse.return_value = response
-    pool = api.KeptAlive()
-    url = "https://api.theodoreand.ai/v1/guide/pptx"
-    with mock.patch.object(core, "_CONFIG", {"api_base": "https://api.theodoreand.ai"}), \
-            mock.patch.object(pool, "_proxy", return_value=None), \
-            mock.patch.object(pool, "_take", return_value=(connection, True, 0)), \
-            mock.patch.object(api, "_signed_out") as signed_out:
-        try:
-            pool.request("GET", url, bearer="old", limit=1)
-        except api.NetworkError as error:
-            assert error.cause == "WEB_FILTER"
-        else:
-            raise AssertionError("the block page was returned")
-    assert response.tell() <= 4096
-    connection.close.assert_called_once()
-    signed_out.assert_not_called()
+        body = b"<html>" + b"x" * 8192
+        response = BytesIO(body)
+        response.status = 403
+        response.headers = {"Content-Type": "text/plain", "Content-Length": str(len(body))}
+        connection = mock.Mock()
+        connection.getresponse.return_value = response
+        pool = api.KeptAlive()
+        url = "https://api.theodoreand.ai/v1/guide/pptx"
+        with mock.patch.object(core, "_CONFIG", {"api_base": "https://api.theodoreand.ai"}), \
+                mock.patch.object(pool, "_proxy", return_value=None), \
+                mock.patch.object(pool, "_take", return_value=(connection, True, 0)), \
+                mock.patch.object(api, "_signed_out") as signed_out:
+            with self.assertRaises(api.NetworkError) as caught:
+                pool.request("GET", url, bearer="old", limit=1)
+        self.assertEqual(caught.exception.cause, "WEB_FILTER")
+        self.assertLessEqual(response.tell(), 4096)
+        connection.close.assert_called_once()
+        signed_out.assert_not_called()
 
 
 if __name__ == "__main__":
