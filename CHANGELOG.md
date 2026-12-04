@@ -1,5 +1,19 @@
 # Changes
 
+## 0.5.15
+
+- In a claude.ai chat that runs code, Theodore now works on files attached to the chat. Once your account allows
+  theodoreand.ai and *.theodoreand.ai (Settings > Capabilities > Allowed websites), the chat sets Theodore up in its own
+  workspace and signs that workspace in through Theodore's connector, without asking you anything: the connector gives
+  the workspace a one-time pass that works only with a key the workspace made itself. Such a workspace counts outside
+  your computer limit and ends after a day unused. Commands that are not deck work no longer download anything there.
+- At the end of set-up, where the Claude app is on the computer and your Claude account lacks Theodore's plugin,
+  Theodore opens the app's window for adding it to your account once, and says the three presses it takes (Sync, Add
+  Theodore and Continue), with the link in case the window did not open.
+- The plugin's hooks name their paths from the plugin's own folder only, as Claude's plugin directory requires. A copy
+  of Theodore installed from Claude's directory is recognised as your Theodore: nothing asks you to register or update
+  it.
+
 ## 0.5.14
 
 ### Security
