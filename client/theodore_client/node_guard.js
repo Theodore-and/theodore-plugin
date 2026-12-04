@@ -27,9 +27,12 @@
   const ReflectApply = Reflect.apply;
   const ReflectConstruct = Reflect.construct;
   const ObjectCreate = Object.create;
+  const ObjectGetOwnPropertySymbols = Object.getOwnPropertySymbols;
+  const ObjectGetPrototypeOf = Object.getPrototypeOf;
   const ReflectOwnKeys = Reflect.ownKeys;
   const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
   const uncurry = (fn) => (self, ...args) => ReflectApply(fn, self, args);
+  const SymbolPrototypeDescription = uncurry(Object.getOwnPropertyDescriptor(Symbol.prototype, "description").get);
   const ObjectDefineProperty = Object.defineProperty;
   const ObjectFreeze = Object.freeze;
   const ObjectKeys = Object.keys;
@@ -241,7 +244,27 @@
     // environment it is given, and one given env: {}, or started after the deck emptied process.env, ran with no
     // permission model and no guard (a review, 4 Dec 2026).
     options.env = { ...ENV };
-    return ReflectConstruct(RealWorker, [workerScript(filename), options], new.target);
+    const worker = ReflectConstruct(RealWorker, [workerScript(filename), options], new.target);
+    lockHandle(worker);
+    return worker;
+  };
+  // Behind every worker is its native handle (a symbol-keyed property), whose constructor is Node's internal Worker
+  // class: through it a thread on the deck's text, with no permission model and no guard, ran `id` (a review,
+  // 4 Dec 2026, X1). At the first worker of each thread, before the caller holds it, that class's prototype gets a
+  // fixed constructor that only refuses. Without the handle (another Node) no worker is made at all.
+  let handleLocked = false;
+  const refusingConstructor = function Worker() { throw refusal("a worker thread built from Node's internal class"); };
+  const lockHandle = (worker) => {
+    if (handleLocked) return;
+    const symbols = ObjectGetOwnPropertySymbols(worker);
+    for (let i = 0; i < symbols.length; i++) {
+      if (SymbolPrototypeDescription(symbols[i]) !== "kHandle") continue;
+      const handle = worker[symbols[i]];
+      const proto = handle && typeof handle === "object" ? ObjectGetPrototypeOf(handle) : null;
+      if (proto) ObjectDefineProperty(proto, "constructor", { value: refusingConstructor, writable: false, configurable: false, enumerable: false });
+      handleLocked = true;
+    }
+    if (!handleLocked) throw refusal("a worker thread whose handle this guard cannot find");
   };
   const guardedPrototype = ObjectCreate(RealWorker.prototype);
   ObjectDefineProperty(guardedPrototype, "constructor", { value: GuardedWorker, writable: false, configurable: false, enumerable: false });

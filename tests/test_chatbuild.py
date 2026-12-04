@@ -815,6 +815,32 @@ t("fetch", () => fetch("http://127.0.0.1:{port}/"));
         self.assertTrue(results["TCP through tty's parent class"].startswith("DENIED ERR_THEODORE_SANDBOX"), results)
         self.assertEqual(accepted, [], "a listener was reached")
 
+    def test_no_handle_or_port_of_a_worker_starts_a_thread(self):
+        """X1. Behind every worker is its native handle (a symbol-keyed property), whose constructor was Node's internal
+        Worker class; a thread built from it with env {} ran the deck's text with no permission model and no guard. No
+        value reachable from a worker's own symbols, nor the handle's prototype, gives a constructor that makes anything
+        able to start a thread."""
+        (self.engine / "w.js").write_text("require('worker_threads').parentPort.postMessage('ok');")
+        results = self.run_script(self.PROBE + f"""
+const w = new (require("worker_threads").Worker)({json.dumps(str(self.engine / "w.js"))});
+const tryMake = (C) => {{ const made = new C("x", {{}}, [], new Float64Array(4), true, false);
+  return made && typeof made.startThread === "function" ? "a thread starter" : "harmless"; }};
+for (const s of Object.getOwnPropertySymbols(w)) {{
+  const v = w[s];
+  if (v && (typeof v === "object" || typeof v === "function") && typeof v.constructor === "function")
+    t("the constructor behind " + s.description, () => tryMake(v.constructor));
+}}
+const handle = w[Object.getOwnPropertySymbols(w).find((s) => s.description === "kHandle")];
+t("the handle's prototype's constructor", () => tryMake(Object.getPrototypeOf(handle).constructor));
+t("the handle's constructor", () => tryMake(handle.constructor));
+w.terminate();
+""")
+        self.assertIn("the constructor behind kHandle", results)
+        for name, value in results.items():
+            self.assertNotEqual(value, "ALLOWED a thread starter", (name, results))
+        for name in ("the constructor behind kHandle", "the handle's prototype's constructor", "the handle's constructor"):
+            self.assertTrue(results[name].startswith("DENIED ERR_THEODORE_SANDBOX"), (name, results))
+
     def test_a_link_given_as_a_file_url_is_not_moved(self):
         """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
         "file:///..." fails, so the link looked like none) and moved a link into the private home. Every guarded call
