@@ -41,6 +41,8 @@ rem No PowerShell script file is involved, so the execution policy does not matt
 setlocal EnableExtensions DisableDelayedExpansion
 rem The inbox tools by full path: a Git or MSYS tar.exe or curl.exe earlier on PATH behaves differently (GNU tar
 rem reads C:\... as a remote host name).
+set "IT_URL=https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md"
+set "REVOKE_SUPPORTED="
 set "SYS32=%SystemRoot%\System32"
 
 set "SELF_DIR=%~dp0"
@@ -164,8 +166,26 @@ if defined FOREIGN goto :foreign_home
 
 if not defined THEODORE_EPHEMERAL goto :start_job
 call :jget stage1_client_url "%CONF%"
-"%SYS32%\curl.exe" -q -sS -I --connect-timeout 5 -m 10 -o nul "%JV%" >nul 2>&1
-if errorlevel 1 goto :connector_required
+set "CURL=%SYS32%\curl.exe"
+set "WORK=%B%"
+set "CURL_BODY="
+set "CURL_ARGS=-q -sS -I --connect-timeout 5 -m 10 -o nul"
+set "CURL_ERR=%B%\fetch.err"
+call :curl_host 1 "%JV%"
+set "DETAIL=the HTTPS probe failed"
+call :response_cause nul
+if "%CAUSE%"=="TLS_INTERCEPT" goto :probe_diagnosed
+if "%CAUSE%"=="WEB_FILTER" goto :probe_diagnosed
+if not "%CRC%"=="0" goto :connector_required
+goto :start_job
+:probe_diagnosed
+set "F_CAUSE=%CAUSE%"
+set "F_DETAIL=%DETAIL% (%FETCH_HOST%)"
+set "F_HOST=%FETCH_HOST%"
+set "F_REVOCATION=%REVOCATION_UNAVAILABLE%"
+del /q "%B%\fetch.err" "%B%\http.txt" "%B%\headers.txt" >nul 2>&1
+if "%F_CAUSE%"=="WEB_FILTER" goto :failed_filter
+goto :failed_tls
 
 :start_job
 if not exist "%HOME_DIR%\logs" mkdir "%HOME_DIR%\logs" 2>nul
@@ -443,6 +463,9 @@ rem name, its SNI and its certificate check stay the host's), 4 s each to connec
 rem that worked is tried first for the rest of this run; when every address only ran out of time (a slow link), the first
 rem is tried once more with the caller's own connect timeout. With a proxy (which chooses the address itself), for a loopback
 rem test server, or when nslookup lists no address for the name, curl runs as before.
+set "REVOKE_TRIED="
+set "REVOCATION_ERROR="
+set "REVOCATION_UNAVAILABLE="
 set "CH_TRIES=%~1"
 set "CH_URL=%~2"
 set "CH_HOST="
@@ -468,6 +491,7 @@ set "CH_ROUND=1"
 set "CH_DONE="
 set "CH_SLOW=1"
 for %%A in (%CH_LIST%) do if not defined CH_DONE call :curl_address %%A
+if defined REVOCATION_ERROR exit /b 0
 if %CH_ROUND% geq %CH_TRIES% goto :curl_slow
 rem what --retry retries: 408, 429, 5xx, and no answer at all
 set "CH_AGAIN="
@@ -501,6 +525,8 @@ set "CH_A=%~1"
 set "CH_R=%~1"
 if not "%CH_A::=%"=="%CH_A%" set "CH_R=[%~1]"
 call :curl_once --retry 0 --connect-timeout 4 --resolve "%CH_HOST%:%CH_PORT%:%CH_R%"
+if defined REVOCATION_ERROR set "CH_DONE=1"
+if defined REVOCATION_ERROR exit /b 0
 if not "%CRC%"=="28" set "CH_SLOW="
 if not "%CRC%"=="0" if "%HTTP%"=="000" if "%CH_APPC%"=="0.000000" for %%C in (7 28 35 52 55 56) do if "%CRC%"=="%%C" exit /b 0
 set "CH_SLOW="
@@ -509,18 +535,44 @@ set "CH_MEMO=%CH_MEMO% %CH_HOST%#%CH_A%"
 exit /b 0
 
 :curl_once
-rem one curl: CURL_ARGS, then this call's own options, the status line and the URL
+call :curl_transfer %*
+if not "%CRC%"=="35" exit /b 0
+call :revocation_error
+if not defined REVOCATION_ERROR exit /b 0
+if defined REVOKE_TRIED exit /b 0
+if not defined REVOKE_SUPPORTED call :revoke_support
+if not "%REVOKE_SUPPORTED%"=="1" set "REVOCATION_UNAVAILABLE=revocation"
+if defined REVOCATION_UNAVAILABLE exit /b 0
+set "REVOKE_TRIED=1"
+set "REVOCATION_ERROR="
+call :curl_transfer %* --retry 0 --ssl-revoke-best-effort
+if "%CRC%"=="35" call :revocation_error
+if "%CRC%"=="35" if not defined REVOCATION_ERROR set "REVOCATION_ERROR=the HTTPS handshake still failed after the revocation retry"
+exit /b 0
+
+:revoke_support
+set "REVOKE_SUPPORTED=0"
+"%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--ssl-revoke-best-effort" >nul && set "REVOKE_SUPPORTED=1"
+exit /b 0
+
+:revocation_error
+"%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"0x80092012" "%CURL_ERR%" >nul 2>&1 && set "REVOCATION_ERROR=certificate revocation could not be checked (CRYPT_E_NO_REVOCATION_CHECK)"
+"%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_REVOCATION_OFFLINE" /c:"0x80092013" "%CURL_ERR%" >nul 2>&1 && set "REVOCATION_ERROR=the certificate revocation server was offline (CRYPT_E_REVOCATION_OFFLINE)"
+exit /b 0
+
+:curl_transfer
 set "HTTP=000"
 set "CH_APPC="
-if defined CURL_BODY goto :curl_once_body
-"%CURL%" %CURL_ARGS% %* -w "%%{http_code} %%{time_appconnect}" "%CH_URL%" >"%WORK%\http.txt" 2>>"%CURL_ERR%"
+type nul >"%WORK%\headers.txt"
+if defined CURL_BODY goto :curl_transfer_body
+"%CURL%" %CURL_ARGS% %* -D "%WORK%\headers.txt" -w "%%{http_code} %%{time_appconnect}\n%%{content_type}\n%%{redirect_url}\n" "%CH_URL%" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
-goto :curl_once_read
-:curl_once_body
-echo %CURL_BODY%| "%CURL%" %CURL_ARGS% %* --data-binary @- -w "%%{http_code} %%{time_appconnect}" "%CH_URL%" >"%WORK%\http.txt" 2>>"%CURL_ERR%"
+goto :curl_transfer_read
+:curl_transfer_body
+echo %CURL_BODY%| "%CURL%" %CURL_ARGS% %* --data-binary @- -D "%WORK%\headers.txt" -w "%%{http_code} %%{time_appconnect}\n%%{content_type}\n%%{redirect_url}\n" "%CH_URL%" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
-:curl_once_read
-for /f "usebackq tokens=1,2" %%P in ("%WORK%\http.txt") do set "HTTP=%%P" & set "CH_APPC=%%Q"
+:curl_transfer_read
+for /f "usebackq tokens=1,2" %%P in ("%WORK%\http.txt") do if not defined CH_APPC (set "HTTP=%%P" & set "CH_APPC=%%Q")
 exit /b 0
 
 :host_addresses
@@ -547,6 +599,70 @@ echo %~1| "%SYS32%\findstr.exe" /r /x "[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0
 echo %~1| "%SYS32%\findstr.exe" /r /x /i "[0-9a-f:]*:[0-9a-f:]*" >nul && set "CH_V6=%CH_V6% %~1"
 exit /b 0
 
+:response_cause
+rem Set CAUSE from curl's last response and the downloaded file. Raw response text stays in the work folder.
+set "CAUSE=NETWORK"
+set "FETCH_HOST="
+for /f "tokens=2 delims=/" %%H in ("%CH_URL%") do for /f "tokens=1 delims=:" %%D in ("%%H") do set "FETCH_HOST=%%D"
+call :edge_response
+if "%HTTP%"=="407" goto :response_proxy
+"%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]407[^0-9]" /c:"CONNECT.*[^0-9:]407$" /c:"HTTP code 407 from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :response_proxy
+if defined REVOCATION_ERROR set "CAUSE=TLS_INTERCEPT"
+if defined REVOCATION_ERROR set "DETAIL=%REVOCATION_ERROR% for %FETCH_HOST%"
+if defined REVOCATION_ERROR exit /b 0
+for %%C in (51 53 58 59 60 77 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
+if "%CRC%"=="23" set "CAUSE=DISK"
+if defined EDGE_RESPONSE exit /b 0
+if "%HTTP:~0,1%"=="3" call :check_redirect
+if "%CAUSE%"=="WEB_FILTER" exit /b 0
+"%SYS32%\findstr.exe" /i /b /l /c:"text/html" "%WORK%\http.txt" >nul 2>&1 && goto :response_filter
+call :html_prefix "%~1"
+if not errorlevel 1 goto :response_filter
+exit /b 0
+:response_proxy
+set "CAUSE=PROXY_AUTH"
+exit /b 0
+:edge_response
+rem Consider only the final response, after any CONNECT, informational response or retry.
+set "EDGE_RESPONSE="
+set "LAST_RESPONSE=0"
+for /f "tokens=1 delims=:" %%N in ('%SYS32%\findstr.exe /i /l /b /n /c:"HTTP/" "%WORK%\headers.txt" 2^>nul') do set "LAST_RESPONSE=%%N"
+for /f "tokens=1 delims=:" %%N in ('%SYS32%\findstr.exe /i /l /b /n /c:"CF-RAY:" "%WORK%\headers.txt" 2^>nul') do if %%N GTR %LAST_RESPONSE% set "EDGE_RESPONSE=1"
+exit /b 0
+:check_redirect
+rem Curl resolved a relative Location to an absolute URL. Filter the metadata without expanding the URL in cmd.
+"%SYS32%\findstr.exe" /i /b /r /c:"https*://" "%WORK%\http.txt" | "%SYS32%\findstr.exe" /i /b /v /r /c:"https*://%FETCH_HOST:.=\.%/" /c:"https*://%FETCH_HOST:.=\.%:[0-9][0-9]*/" /c:"https*://theodoreand\.ai/" /c:"https*://[a-z0-9.-]*\.theodoreand\.ai/" >nul
+if not errorlevel 1 goto :response_filter
+exit /b 0
+:response_filter
+set "CAUSE=WEB_FILTER"
+set "DETAIL=unexpected response or redirect from %FETCH_HOST%"
+exit /b 0
+
+:html_prefix
+rem Inspect only the first few lines. Delayed expansion keeps file contents out of cmd's command syntax.
+if not exist "%~1" exit /b 1
+<"%~1" call :read_html_prefix
+exit /b %ERRORLEVEL%
+:read_html_prefix
+setlocal EnableDelayedExpansion
+for /l %%N in (1,1,8) do (
+  set "LINE="
+  set /p "LINE="
+  if defined LINE goto :match_html_prefix
+)
+endlocal & exit /b 1
+:match_html_prefix
+if "!LINE:~0,1!"==" " goto :trim_html_prefix
+if "!LINE:~0,1!"=="	" goto :trim_html_prefix
+if /i "!LINE:~0,5!"=="<html" (endlocal & exit /b 0)
+if /i "!LINE:~0,14!"=="<!doctype html" (endlocal & exit /b 0)
+endlocal & exit /b 1
+
+:trim_html_prefix
+set "LINE=!LINE:~1!"
+goto :match_html_prefix
+
 :fetch
 rem %1 url, %2 destination. Errorlevel 0 on success; otherwise CAUSE and DETAIL are set. Every route speaks HTTPS only
 rem (plain HTTP only to a loopback test server), follows no redirect and gives up on a stalled transfer.
@@ -561,26 +677,31 @@ rem Every address of Theodore's hosts is tried (:curl_host, the installer's own 
 set "CURL=%SYS32%\curl.exe"
 set "WORK=%B%"
 set "CURL_BODY="
-set "CURL_ARGS=-q -sS --fail --proto %PROTO% --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 -o "%~2""
+set "CURL_ARGS=-q -sS --proto %PROTO% --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 -o "%~2""
 set "CURL_ERR=%B%\fetch.err"
 type nul >"%B%\fetch.err"
 call :curl_host 3 "%~1"
 set "RC=%CRC%"
-if "%RC%"=="0" if "%HTTP%"=="200" exit /b 0
 set "DETAIL=curl exit %RC%, HTTP %HTTP%"
+call :response_cause "%~2"
+if "%CAUSE%"=="WEB_FILTER" goto :fetch_delete
+if "%CAUSE%"=="NETWORK" if not defined EDGE_RESPONSE if not defined THEODORE_EPHEMERAL "%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]403" /c:"HTTP code 403 from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :fetch_filter
+if "%CAUSE%"=="TLS_INTERCEPT" goto :fetch_delete
+if "%CAUSE%"=="DISK" goto :fetch_delete
+if "%RC%"=="0" if "%HTTP%"=="200" exit /b 0
 if "%HTTP:~0,1%"=="3" goto :fetch_redirect
-if "%RC%"=="23" set "CAUSE=DISK"
-if "%RC%"=="23" exit /b 1
-for %%C in (35 51 53 58 59 60 77 83 90 91) do if "%RC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
-if "%HTTP%"=="407" set "CAUSE=PROXY_AUTH"
-"%SYS32%\findstr.exe" /r /c:"[^0-9:]407[^0-9]" /c:"[^0-9:]407$" "%B%\fetch.err" >nul 2>&1 && set "CAUSE=PROXY_AUTH"
+if "%RC%"=="35" set "CAUSE=TLS_INTERCEPT"
+del /q "%~2" >nul 2>&1
 :fetch_powershell
 rem Second try: Windows' own HTTP stack with the signed-in user's proxy credentials. -ProxyUseDefaultCredentials needs
 rem -Proxy, so the system proxy for this URL is named, unless the URL bypasses it. No redirect (MaximumRedirection 0).
 set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PWSH%" goto :fetch_bits
-"%PWSH%" -NoProfile -NonInteractive -Command "$ProgressPreference='SilentlyContinue'; try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $u = [Uri]$env:THEODORE_FETCH_URL; $p = [Net.WebRequest]::GetSystemWebProxy(); $a = @{ UseBasicParsing = $true; TimeoutSec = 120; MaximumRedirection = 0; Uri = $u; OutFile = $env:THEODORE_FETCH_OUT }; if (-not $p.IsBypassed($u)) { $a.Proxy = $p.GetProxy($u); $a.ProxyUseDefaultCredentials = $true }; Invoke-WebRequest @a; exit 0 } catch { exit 1 }" >nul 2>&1
-if not errorlevel 1 if exist "%~2" exit /b 0
+"%PWSH%" -NoProfile -NonInteractive -Command "$ProgressPreference='SilentlyContinue'; try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $u = [Uri]$env:THEODORE_FETCH_URL; $p = [Net.WebRequest]::GetSystemWebProxy(); $a = @{ UseBasicParsing = $true; TimeoutSec = 120; MaximumRedirection = 0; Uri = $u; OutFile = $env:THEODORE_FETCH_OUT }; if (-not $p.IsBypassed($u)) { $a.Proxy = $p.GetProxy($u); $a.ProxyUseDefaultCredentials = $true }; $r = Invoke-WebRequest @a -PassThru; if ($null -ne $r.Headers['CF-RAY']) { exit 69 }; if ($r.Headers['Content-Type'] -match '^text/html(?:;|$)') { exit 68 }; exit 0 } catch { $r = $_.Exception.Response; if ($r) { if ($null -ne $r.Headers['CF-RAY']) { exit 1 }; $location = $r.Headers['Location']; if ($r.ContentType -match '^text/html(?:;|$)' -and [int]$r.StatusCode -ne 407) { exit 68 }; if ($location -and [int]$r.StatusCode -ge 300 -and [int]$r.StatusCode -lt 400) { $target = [Uri]::new($u, $location); if ($target.Host -ne $u.Host -and $target.Host -notmatch '(^|\.)theodoreand\.ai$') { exit 68 } } }; exit 1 }" >nul 2>&1
+set "PS_RC=%ERRORLEVEL%"
+if "%PS_RC%"=="68" goto :fetch_filter
+if "%PS_RC%"=="69" if exist "%~2" exit /b 0
+if "%PS_RC%"=="0" if exist "%~2" goto :fetch_check_body
 del /q "%~2" >nul 2>&1
 rem PowerShell failed too. Only a proxy that wants a sign-in is worth BITS (its own proxy handling); for anything
 rem else BITS would add a minute of retries to a failure that is already known.
@@ -610,21 +731,31 @@ if %BITS_LEFT% LEQ 0 goto :bits_cancel
 goto :bits_wait
 :bits_done
 "%SYS32%\bitsadmin.exe" /complete %BJ% >nul 2>&1
-if exist "%~2" exit /b 0
+if exist "%~2" goto :fetch_check_body
 exit /b 1
 :bits_cancel
 "%SYS32%\bitsadmin.exe" /cancel %BJ% >nul 2>&1
 exit /b 1
+:fetch_check_body
+call :html_prefix "%~2"
+if errorlevel 1 exit /b 0
+:fetch_filter
+for /f "tokens=2 delims=/" %%H in ("%FURL%") do for /f "tokens=1 delims=:" %%D in ("%%H") do set "FETCH_HOST=%%D"
+call :response_filter
+goto :fetch_delete
 :fetch_redirect
 set "DETAIL=the server answered with a redirect, which is not followed (HTTP %HTTP%)"
+:fetch_delete
 del /q "%~2" >nul 2>&1
 exit /b 1
 
 :fail
-rem %1 cause; DETAIL holds the detail. Writes state\bootstrap\failed (cause on line 1, detail on line 2).
+rem Write the cause, detail and (for a network diagnosis) the host and revocation marker.
 >"%B%\failed" echo %~1
 >>"%B%\failed" echo %DETAIL%
-del /q "%B%\phase" >nul 2>&1
+if "%~1"=="WEB_FILTER" >>"%B%\failed" echo %FETCH_HOST%
+if "%~1"=="TLS_INTERCEPT" >>"%B%\failed" echo %FETCH_HOST% %REVOCATION_UNAVAILABLE%
+del /q "%B%\phase" "%B%\fetch.err" "%B%\http.txt" "%B%\headers.txt" >nul 2>&1
 exit /b 1
 
 :stop_cleanup
@@ -744,7 +875,7 @@ del /q "%C_TAR%" >nul 2>&1
 :job_pointers
 if not exist "%HOME_DIR%\runtime\current.txt" >"%HOME_DIR%\runtime\current.txt" echo %S_RT%
 if not exist "%HOME_DIR%\client\current.txt" >"%HOME_DIR%\client\current.txt" echo %S_CV%
-del /q "%B%\phase" "%B%\fetch.err" "%B%\http.txt" >nul 2>&1
+del /q "%B%\phase" "%B%\fetch.err" "%B%\http.txt" "%B%\headers.txt" >nul 2>&1
 exit /b 0
 :job_internal
 call :fail INTERNAL
@@ -831,10 +962,17 @@ exit /b 67
 :failed_status
 set "F_CAUSE="
 set "F_DETAIL="
+set "F_HOST="
+set "F_REVOCATION="
 set /p F_CAUSE=<"%B%\failed"
 for /f "usebackq skip=1 delims=" %%L in ("%B%\failed") do if not defined F_DETAIL set "F_DETAIL=%%L"
+for /f "usebackq skip=2 tokens=1,2" %%H in ("%B%\failed") do (
+  set "F_HOST=%%H"
+  set "F_REVOCATION=%%I"
+)
 del /q "%B%\failed" >nul 2>&1
 if /i "%F_CAUSE%"=="NETWORK" goto :failed_network
+if /i "%F_CAUSE%"=="WEB_FILTER" goto :failed_filter
 if /i "%F_CAUSE%"=="TLS_INTERCEPT" goto :failed_tls
 if /i "%F_CAUSE%"=="PROXY_AUTH" goto :failed_proxy
 if /i "%F_CAUSE%"=="DISK" goto :failed_disk
@@ -849,11 +987,26 @@ echo THEODORE SETUP_FAILED: cause NETWORK: %F_DETAIL%.
 echo NEXT: check the internet connection, then run the same command again.
 echo TELL THE USER: Theodore could not download its files. Please check the internet connection.
 exit /b 68
-:failed_tls
-echo THEODORE SETUP_FAILED: cause TLS_INTERCEPT: %F_DETAIL%.
-echo NEXT: this network inspects HTTPS with a certificate this computer does not trust. Ask the user to have their IT team install the company root certificate, or to try another network; then run the same command again.
-echo TELL THE USER: This network inspects secure connections and blocked Theodore's download. Your IT team can fix it by installing the company certificate.
+:failed_filter
+if not defined F_HOST call :failed_host
+echo THEODORE SETUP_FAILED: cause WEB_FILTER: %F_DETAIL%.
+echo NEXT: tell the user the message below, word for word; nothing else is needed from them now.
+echo TELL THE USER: Your company's network is blocking Theodore's service: %F_HOST% answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at %IT_URL%.
 exit /b 68
+:failed_tls
+if not defined F_HOST call :failed_host
+echo THEODORE SETUP_FAILED: cause TLS_INTERCEPT: %F_DETAIL%.
+echo NEXT: tell the user the message below, word for word; nothing else is needed from them now.
+if "%F_REVOCATION%"=="revocation" goto :failed_revocation
+echo TELL THE USER: Your company's network inspects secure connections to %F_HOST% with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at %IT_URL%.
+exit /b 68
+:failed_revocation
+echo TELL THE USER: This computer cannot check the revocation of the certificate your company's network uses for %F_HOST%, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at %IT_URL%.
+exit /b 68
+:failed_host
+call :jget stage1_client_url "%CONF%"
+for /f "tokens=2 delims=/" %%H in ("%JV%") do for /f "tokens=1 delims=:" %%D in ("%%H") do set "F_HOST=%%D"
+exit /b 0
 :failed_proxy
 echo THEODORE SETUP_FAILED: cause PROXY_AUTH: %F_DETAIL%.
 echo NEXT: the network proxy asks for a sign-in. Ask the user to sign in to the proxy (opening any website in a browser usually does it), then run the same command again.

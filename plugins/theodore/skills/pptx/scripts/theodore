@@ -306,6 +306,9 @@ jget() { # file key
 }
 num() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 
+CURL=curl
+if [ "$(uname -s 2>/dev/null)" = Darwin ] && [ -x /usr/bin/curl ]; then CURL=/usr/bin/curl; fi
+
 # --- 1c. the account's copy in a Claude cloud session (0b): engine here only if this workspace reaches Theodore --------
 # Before Theodore is set up in this workspace, only a deck command sets it up (the runtime, about 100 to 130 MB, in
 # every chat's workspace that asks for a deck, and in no other):
@@ -331,7 +334,7 @@ if [ -n "$ACCOUNT_COPY_IN_CLOUD" ] && [ "${1:-}" != __bootstrap ] && [ "${1:-}" 
   esac
   probe=$(jget "$CONF" stage1_client_url)
   case "$probe" in http://127.0.0.1[:/]*|http://localhost[:/]*) probe_proto="=https,http" ;; *) probe_proto="=https" ;; esac
-  command -v curl >/dev/null 2>&1 && curl -q -fsS -I --proto "$probe_proto" --connect-timeout 5 -m 15 -o /dev/null "$probe" 2>/dev/null ||
+  command -v "$CURL" >/dev/null 2>&1 && "$CURL" -q -fsS -I --proto "$probe_proto" --connect-timeout 5 -m 15 -o /dev/null "$probe" 2>/dev/null ||
     computer_tool_status
   PROBED=1
 fi
@@ -479,8 +482,8 @@ host_addresses() { # host: its addresses, IPv4 first, one per line, at most six
 CURL_DATA=
 curl_once() { # url [curl options]
   ch_u=$1; shift
-  if [ -n "$CURL_DATA" ]; then printf '%s' "$CURL_DATA" | curl "$@" --data-binary @- -w '%{http_code} %{time_appconnect}' "$ch_u"
-  else curl "$@" -w '%{http_code} %{time_appconnect}' "$ch_u"; fi
+  if [ -n "$CURL_DATA" ]; then printf '%s' "$CURL_DATA" | "${CURL:-curl}" "$@" --data-binary @- -w '%{http_code} %{time_appconnect}' "$ch_u"
+  else "${CURL:-curl}" "$@" -w '%{http_code} %{time_appconnect}' "$ch_u"; fi
 }
 curl_host() {
   ch_tries=$1 ch_url=$2; shift 2
@@ -528,34 +531,94 @@ curl_host() {
   printf '%s' "$ch_http"; return "$ch_rc"
 }
 # --- every address of Theodore's hosts (end) ---
+IT_URL=https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md
+
+url_host() {
+  uh=${1#*://}; uh=${uh%%/*}; uh=${uh##*@}; uh=${uh%%:*}
+  printf '%s' "$uh" | LC_ALL=C tr -cd 'A-Za-z0-9.-' | tr 'A-Z' 'a-z'
+}
+response_header() { # file, header name; use the last response (after CONNECT or a retry)
+  LC_ALL=C awk -v key="$2:" '
+    toupper($1) ~ /^HTTP\// { value="" }
+    tolower($1) == key { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); value=$0 }
+    END { print value }' "$1" 2>/dev/null
+}
+edge_response() { # file: recognise CF-RAY on the final response, even if its value is empty
+  LC_ALL=C awk '
+    /^HTTP\// { edge=0 }
+    tolower($0) ~ /^cf-ray:/ { edge=1 }
+    END { exit !edge }' "$1" 2>/dev/null
+}
+html_prefix() {
+  LC_ALL=C head -c 4096 "$1" 2>/dev/null | LC_ALL=C awk '
+    /^[[:space:]]*$/ { next }
+    { line=tolower($0); found=(line ~ /^[[:space:]]*(<!doctype[[:space:]]+html|<html)/); exit }
+    END { exit !found }'
+}
+filter_response() { # URL, HTTP status, header file, body file
+  [ "$2" = 407 ] && return 1
+  edge_response "$3" && return 1
+  case "$2" in
+    3??)
+      fr_location=$(response_header "$3" location)
+      case "$fr_location" in
+        //*) fr_location="https:$fr_location" ;;
+        [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*) ;;
+        *) fr_location= ;;
+      esac
+      if [ -n "$fr_location" ]; then
+        fr_target=$(url_host "$fr_location")
+        [ "$fr_target" = "$(url_host "$1")" ] || case "$fr_target" in theodoreand.ai|*.theodoreand.ai) ;; *) return 0 ;; esac
+      fi ;;
+  esac
+  case "$(response_header "$3" content-type | tr 'A-Z' 'a-z')" in text/html|text/html\;*) return 0 ;; esac
+  html_prefix "$4"
+}
+
+in_sandbox() {
+  [ -n "${THEODORE_EPHEMERAL:-}" ] || [ -d /mnt/skills ] || [ -d /mnt/user-data ] || [ -d /home/oai ] || claude_cloud
+}
+
 fetch() { # url dest; on failure sets CAUSE and DETAIL
   CAUSE=NETWORK
-  if command -v curl >/dev/null 2>&1; then
-    code=$(curl_host 3 "$1" -q -sS --fail --proto "$(proto "$1")" --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 \
-      -o "$2" 2>"$B/fetch.err")
+  FETCH_HOST=$(url_host "$1")
+  rm -f "$2" "$B/fetch.headers"
+  if command -v "$CURL" >/dev/null 2>&1; then
+    code=$(curl_host 3 "$1" -q -sS --proto "$(proto "$1")" --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 \
+      -D "$B/fetch.headers" -o "$2" 2>"$B/fetch.err")
     rc=$?
+    if [ "$code" = 407 ] || grep -Eqi 'CONNECT.*[^0-9:]407([^0-9]|$)|HTTP code 407 from proxy after CONNECT' "$B/fetch.err"; then
+      CAUSE=PROXY_AUTH; DETAIL="the proxy for $FETCH_HOST requires sign-in"; return 1
+    fi
+    if filter_response "$1" "$code" "$B/fetch.headers" "$2" ||
+       { ! edge_response "$B/fetch.headers" && ! in_sandbox && grep -Eqi 'CONNECT.*[^0-9:]403([^0-9]|$)|HTTP code 403 from proxy after CONNECT' "$B/fetch.err"; }; then
+      CAUSE=WEB_FILTER; DETAIL="unexpected response or redirect from $FETCH_HOST"; rm -f "$2"; return 1
+    fi
     [ $rc -eq 0 ] && [ "$code" = 200 ] && return 0
-    DETAIL="curl exit $rc, HTTP $code"
+    DETAIL="$FETCH_HOST, curl exit $rc, HTTP $code"
     case "$code" in 3??) DETAIL="the server answered with a redirect, which is not followed (HTTP $code)"; rm -f "$2"; return 1 ;; esac
     case "$rc" in
       35|51|53|58|59|60|77|83|90|91) CAUSE=TLS_INTERCEPT ;;
       23) CAUSE=DISK ;;
-      22) [ "$code" = 407 ] && CAUSE=PROXY_AUTH ;;
-      56) grep -Eq '(^|[^0-9:])407([^0-9]|$)' "$B/fetch.err" 2>/dev/null && CAUSE=PROXY_AUTH ;;
     esac
     return 1
   elif command -v wget >/dev/null 2>&1; then
     # wget has an idle timeout but no total one: a watchdog ends it after 30 minutes. WGETRC=/dev/null: a user's
     # .wgetrc cannot turn redirects or anything else back on.
-    WGETRC=/dev/null wget -q --max-redirect=0 --timeout=60 --tries=3 -O "$2" "$1" 2>"$B/fetch.err" &
+    WGETRC=/dev/null wget -nv -S --max-redirect=0 --timeout=60 --tries=3 -O "$2" "$1" 2>"$B/fetch.err" &
     wpid=$!
     ( sleep 1800; kill "$wpid" 2>/dev/null ) >/dev/null 2>&1 &
     dog=$!
     wait "$wpid"
     rc=$?
     kill "$dog" 2>/dev/null
+    awk '/^[[:space:]]+HTTP\// || /^[[:space:]]+[^[:space:]:]+:/ { sub(/^[[:space:]]+/, ""); print }' "$B/fetch.err" > "$B/fetch.headers"
+    code=$(awk '/^HTTP\// { code=$2 } END { print code }' "$B/fetch.headers")
+    if filter_response "$1" "$code" "$B/fetch.headers" "$2"; then
+      CAUSE=WEB_FILTER; DETAIL="unexpected response or redirect from $FETCH_HOST"; rm -f "$2"; return 1
+    fi
     [ $rc -eq 0 ] && return 0
-    DETAIL="wget exit $rc"
+    DETAIL="$FETCH_HOST, wget exit $rc"
     [ $rc -gt 128 ] && DETAIL="wget was stopped after 30 minutes"
     grep -qi certificate "$B/fetch.err" 2>/dev/null && CAUSE=TLS_INTERCEPT
     grep -Eq '(^|[^0-9:])407([^0-9]|$)' "$B/fetch.err" 2>/dev/null && CAUSE=PROXY_AUTH
@@ -571,7 +634,7 @@ bootstrap_job() {
   claim_environment
   echo $$ > "$B/pid"
   rm -f "$B/failed"
-  fail() { printf '%s\n%s\n' "$1" "$2" > "$B/failed"; rm -f "$B/pid" "$B/phase"; exit 1; }
+  fail() { printf '%s\n%s\n%s\n' "$1" "$2" "${FETCH_HOST:-}" > "$B/failed"; rm -f "$B/pid" "$B/phase" "$B/fetch.err" "$B/fetch.headers"; exit 1; }
   P="stage1_python_${PLAT}_${ARCH}"
   PY_URL=$(jget "$CONF" "${P}_url"); PY_SHA=$(jget "$CONF" "${P}_sha256")
   RT=$(jget "$CONF" stage1_runtime_id)
@@ -610,7 +673,7 @@ bootstrap_job() {
   fi
   [ -s "$HOME_DIR/runtime/current.txt" ] || { printf '%s\n' "$RT" > "$HOME_DIR/runtime/current.txt.$$" && mv -f "$HOME_DIR/runtime/current.txt.$$" "$HOME_DIR/runtime/current.txt"; }
   [ -s "$HOME_DIR/client/current.txt" ] || { printf '%s\n' "$CV" > "$HOME_DIR/client/current.txt.$$" && mv -f "$HOME_DIR/client/current.txt.$$" "$HOME_DIR/client/current.txt"; }
-  rm -f "$B/pid" "$B/phase" "$B/fetch.err"
+  rm -f "$B/pid" "$B/phase" "$B/fetch.err" "$B/fetch.headers"
   # Stage 2 (the rest of the runtime, checked against the signed manifest) is the client's job.
   stage1_ready || exit 1
   # exec keeps this process id, so the client already sees a running setup job and does not start a second one.
@@ -899,9 +962,6 @@ fi
 
 # An assistant's cloud sandbox (a Claude chat, Cowork, Claude Code on the web, ChatGPT's ordinary chat): the client's
 # core.cloud_sandbox() makes the same test.
-in_sandbox() {
-  [ -n "${THEODORE_EPHEMERAL:-}" ] || [ -d /mnt/skills ] || [ -d /mnt/user-data ] || [ -d /home/oai ] || claude_cloud
-}
 
 # A cloud sandbox that cannot reach Theodore's sites: the engine cannot run here, the Theodore connector can still
 # design the deck (README: CONNECTOR_REQUIRED). One status for the probe and for a bootstrap that failed later.
@@ -911,9 +971,16 @@ connector_required() { # summary tell
 CONNECTOR_TELL='Theodore'"'"'s engine cannot reach its sites from this workspace, so I am using the Theodore connector for the design. For the full engine, add theodoreand.ai and *.theodoreand.ai under Settings > Capabilities > Allowed websites (in ChatGPT, use Work mode), or use Theodore in an assistant on your computer, such as Claude Code.'
 
 failed_status() { # reads $B/failed (cause on line 1, detail on line 2), removes it, exits 68
-  cause=$(sed -n 1p "$B/failed"); detail=$(sed -n 2p "$B/failed")
+  cause=$(sed -n 1p "$B/failed"); detail=$(sed -n 2p "$B/failed"); failed_host=$(sed -n 3p "$B/failed")
   rm -f "$B/failed"
   case "$cause" in
+    WEB_FILTER|TLS_INTERCEPT)
+      [ -n "$failed_host" ] || failed_host=$(url_host "$(jget "$CONF" stage1_client_url)")
+      case "$cause" in
+        WEB_FILTER) tell="Your company's network is blocking Theodore's service: $failed_host answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at $IT_URL." ;;
+        TLS_INTERCEPT) tell="Your company's network inspects secure connections to $failed_host with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at $IT_URL." ;;
+      esac
+      status SETUP_FAILED 68 "cause $cause: $detail." "tell the user the message below, word for word; nothing else is needed from them now." "$tell" ;;
     NETWORK) next="check the internet connection, then run $RUN again."
              tell="Theodore could not download its files. Please check the internet connection."
              # The account's copy probed the download host in this same call (1c) and reached it: the sites are allowed
@@ -926,8 +993,6 @@ failed_status() { # reads $B/failed (cause on line 1, detail on line 2), removes
              if in_sandbox; then
                connector_required "cause NETWORK: $detail; this cloud workspace cannot reach Theodore's sites, so Theodore's engine cannot run here." "$CONNECTOR_TELL"
              fi ;;
-    TLS_INTERCEPT) next="this network inspects HTTPS with a certificate this computer does not trust. Ask the user to have their IT team install the company root certificate, or to try another network; then run $RUN again."
-             tell="This network inspects secure connections and blocked Theodore's download. Your IT team can fix it by installing the company certificate." ;;
     PROXY_AUTH) next="the network proxy asks for a sign-in. Ask the user to sign in to the proxy (opening any website in a browser usually does it), then run $RUN again."
              tell="The network proxy needs you to sign in before Theodore can download its files." ;;
     DISK) next="free disk space or make $HOME_DIR writable, then run $RUN again."
@@ -971,9 +1036,9 @@ foreign && refuse_foreign
 # - A network that refuses or cannot resolve Theodore's sites (claude.ai until they are allowed): the user can change it.
 # Without curl the probe is skipped and the bootstrap's own download (wget) says what happens. The account's copy in a
 # Claude cloud session probed in 1c already (PROBED): not again.
-if [ -z "$PROBED" ] && in_sandbox && command -v curl >/dev/null 2>&1; then
+if [ -z "$PROBED" ] && in_sandbox && command -v "$CURL" >/dev/null 2>&1; then
   probe=$(jget "$CONF" stage1_client_url)
-  curl -q -fsS -I --proto "$(proto "$probe")" --connect-timeout 10 -m 30 -o /dev/null "$probe" 2>/dev/null
+  "$CURL" -q -fsS -I --proto "$(proto "$probe")" --connect-timeout 10 -m 30 -o /dev/null "$probe" 2>/dev/null
   rc=$?
   if [ "$rc" -ne 0 ]; then
     if [ "$rc" -eq 6 ] || [ "$rc" -eq 7 ] && [ -z "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] && ! claude_cloud; then

@@ -361,8 +361,8 @@ def require(feature: str, *, allow_refresh: bool = True) -> dict:
                 raise api.status_from(error, "licence check") from None
             except api.NetworkError as error:
                 if not token or now >= float(claims.get("exp") or 0):
-                    if error.cause == "LOCAL_FAULT":
-                        raise api.offline(error, "licence check") from None     # this computer's own fault: INTERNAL
+                    if error.cause in ("LOCAL_FAULT", "WEB_FILTER", "TLS_INTERCEPT"):
+                        raise api.offline(error, "licence check") from None
                     days = ("this chat's workspace's licence (an hour, refreshed online) has ended" if core.cloud_installation()
                             else "the offline period (7 days since the last successful check) has ended")
                     raise Status("OFFLINE", f"{days} and the Theodore service could not be reached ({error.detail}).",

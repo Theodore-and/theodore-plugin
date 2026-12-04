@@ -307,6 +307,40 @@ class Installer(unittest.TestCase):
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
         self.assertTrue(status_lines(doctor.stdout)[0].startswith("THEODORE OK: Theodore is ready"), doctor.stdout)
 
+    def test_web_filter_during_activation_leaves_pending_login_and_stops_before_downloads(self):
+        from unittest.mock import patch
+
+        state = self.box.home / "state"
+        state.mkdir(parents=True)
+        pending = state / "activation.pending"
+        saved = b'{"installation_id":"saved","installation_secret":"saved","entitlement_token":"saved"}'
+        pending.write_bytes(saved)
+        self.api.cf_ray = False
+        replies = [
+            (200, "text/html", b"<html>private block text", {}),
+            (403, "application/json", b'{"error":"unknown"}', {}),
+            (403, "text/plain", b"<!doctype html>private block text", {}),
+            (429, "text/html", b"<html>private block text", {}),
+            (200, "application/json", b"", {}),
+            (200, "application/json", b'{invalid}', {}),
+            (200, "application/json", b'{"installation_id":"missing-fields"}', {}),
+            (302, "text/plain", b"", {"Location": "https://foreign.invalid/?secret=hidden"}),
+        ]
+        for status, mime, body, headers in replies:
+            with self.subTest(status=status, mime=mime, body=body), patch.object(
+                self.api, "_route", side_effect=lambda h, *_: self.api._send(h, status, body, headers, mime)
+            ):
+                result = self.install("--code", "ABCD-1234")
+                self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
+                first, _, tell = status_lines(result.stdout)
+                self.assertIn("cause WEB_FILTER", first)
+                self.assertIn("127.0.0.1", tell)
+                self.assertIn("/docs/IT-ADMINS.md", tell)
+                for hidden in ("private block text", "secret=hidden", "ABCD-1234", "this computer is signed in"):
+                    self.assertNotIn(hidden, result.stdout + result.stderr)
+                self.assertEqual(pending.read_bytes(), saved)
+                self.assertFalse(any(r["path"].startswith("/dl/") for r in self.api.requests))
+
     def test_a_rate_limited_code_is_not_called_bad_and_the_last_status_says_when_to_run_again(self):
         """W-16: the service's per-account sign-in limit (429 rate_limited) is not a wrong code: install.sh and
         install.cmd say so, install everything else, and end with when to run the same line again."""
@@ -1019,6 +1053,77 @@ os.execv(os.environ["REAL_CURL"], [os.environ["REAL_CURL"], *first, "--cacert", 
                 self.assertNotEqual(done.stdout.split()[-1], "rc=0")
                 self.assertEqual(calls, ["- 20"], "one curl, its own address choice, its own wait")
                 self.assertEqual((self.dir / "resolver.log").read_text(), "")
+
+
+@unittest.skipIf(IS_WINDOWS, "POSIX activation fixture without a listening socket")
+class ActivationResponse(unittest.TestCase):
+    def test_activation_checks_the_transport_and_content_before_replacing_the_pending_login(self):
+        import subprocess
+        import tempfile
+
+        source = (ROOT / "install" / "install.sh").read_text()
+        helpers = source[source.index("IT_URL="):source.index("fetch() {")]
+        activation = source[source.index("RATE_WAIT= LIMIT_REFUSED="):source.index("# --- 2. Python")]
+        script = """
+status() { printf '%s\n' "$3" "$5"; exit "$2"; }
+say() { printf '%s\n' "$*"; }
+host_of() { echo installer; }
+proto() { echo =https; }
+curl_host() {
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -D) printf 'HTTP/1.1 %s\r\nContent-Type: %s\r\n%s\r\n' "$MOCK_HTTP" "$MOCK_MIME" "$MOCK_HEADERS" > "$2" ;;
+      -o) printf '%s' "$MOCK_BODY" > "$2" ;;
+    esac
+    shift
+  done
+  printf '%s' "$MOCK_HTTP"
+  printf '%s' "$MOCK_ERROR" >&2
+  return "$MOCK_EXIT"
+}
+"""
+        saved = '{"installation_id":"old","installation_secret":"old","entitlement_token":"old"}'
+        valid = '{"installation_id":"new","installation_secret":"new","entitlement_token":"new"}'
+        cases = (
+            ("200", "text/html", "<html>private page", "", "", "0", "WEB_FILTER"),
+            ("200", "application/json", "{invalid}", "", "", "0", "WEB_FILTER"),
+            ("429", "text/html", "<html>private page", "cF-rAy: fake-limit", "", "0", "NETWORK"),
+            ("429", "text/html", "<html>private page", "", "", "0", "WEB_FILTER"),
+            ("403", "application/json", '{"error":{"code":"future_code"}}', "CF-RAY: fake-forbidden", "", "0", "NETWORK"),
+            ("400", "application/json", '{"error":"future_code"}', "CF-RAY: fake-bad", "", "0", "NETWORK"),
+            ("409", "application/json", '{"error":{"code":"future_code"}}', "CF-RAY: fake-conflict", "", "0", "NETWORK"),
+            ("200", "application/json", valid, "", "", "18", "NETWORK"),
+            ("302", "text/plain", "", "Location: https://foreign.invalid/?secret=hidden", "", "0", "WEB_FILTER"),
+            ("000", "", "", "", "CONNECT tunnel failed, response 403", "56", "WEB_FILTER"),
+            ("000", "", "", "", "Received HTTP code 407 from proxy after CONNECT", "56", "PROXY_AUTH"),
+            ("201", "application/json; charset=utf-8", valid, "", "", "0", ""),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / "state").mkdir()
+            pending = home / "state" / "activation.pending"
+            for http, mime, body, headers, error, exit_code, cause in cases:
+                with self.subTest(http=http, mime=mime, headers=headers, cause=cause, error=error):
+                    pending.write_text(saved)
+                    result = subprocess.run(
+                        ["sh", "-c", script + helpers + activation],
+                        env={**os.environ, "WORK": folder, "HOME_DIR": folder, "CODE": "ABCD-1234",
+                             "API_BASE": "https://api.theodoreand.ai", "PLAT": "linux", "ARCH": "x64",
+                             "PIN_CLIENT_VERSION": "0.5.16", "MOCK_HTTP": http, "MOCK_MIME": mime,
+                             "MOCK_BODY": body, "MOCK_HEADERS": headers, "MOCK_ERROR": error, "MOCK_EXIT": exit_code},
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 68 if cause else 0, result.stdout + result.stderr)
+                    if cause:
+                        self.assertIn(f"cause {cause}", result.stdout)
+                        self.assertNotIn("signed in", result.stdout)
+                    if headers.lower().startswith("cf-ray:"):
+                        self.assertIn(f"sign-in (HTTP {http})", result.stdout)
+                        self.assertNotIn("WEB_FILTER", result.stdout)
+                    self.assertEqual(pending.read_text(), saved if cause else valid)
+                    for private in ("private page", "secret=hidden", "ABCD-1234"):
+                        self.assertNotIn(private, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

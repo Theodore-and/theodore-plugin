@@ -52,6 +52,8 @@ set "THEODORE_INSTALL_INNER="
 :installer_body
 rem The inbox tools by full path: a Git or MSYS tar.exe or curl.exe earlier on PATH behaves differently (GNU tar
 rem reads C:\... as a remote host name).
+set "IT_URL=https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md"
+set "REVOKE_SUPPORTED="
 set "SYS32=%SystemRoot%\System32"
 set "CURL=%SYS32%\curl.exe"
 set "TAR=%SYS32%\tar.exe"
@@ -62,7 +64,7 @@ set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
 set "PIN_CLIENT_VERSION=0.5.16"
-set "PIN_CLIENT=client/client-0.5.16.tar f52e868b72b5c4dd2a1c6ed17371fa09278c66a6e175c0dc3ded5ba40bd4fd0b"
+set "PIN_CLIENT=client/client-0.5.16.tar 006b963d1961d5ec08d347a0dcc7dba74e208f9d771115f9f75b6b935e59299b"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 
@@ -90,7 +92,7 @@ rem HTTPS only (plain HTTP only for a loopback test server); no -L, so no redire
 rem abort below 1 KB/s for 60 s, 30 minutes at most; three tries (:curl_host, which also tries each address in turn).
 set "PROTO==https"
 if /i "%API_BASE:~0,17%"=="http://127.0.0.1:" set "PROTO==https,http"
-set "CURL_OPTS=-q -fsS --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800"
+set "CURL_OPTS=-q -sS --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800"
 set "CURL_BODY="
 set "CH_MEMO="
 
@@ -236,12 +238,28 @@ if "%SAFE%"=="none" goto :no_safe_folder
 set "HTTP=000"
 rem The body goes through a pipe: no file holds the code.
 set "CURL_BODY={"code":"%CODE%","device_name":"%COMPUTERNAME%","platform":"win32","arch":"x64","host":"installer","client_version":"%PIN_CLIENT_VERSION%"}"
-set "CURL_ARGS=-q -sS --proto %PROTO% --connect-timeout 20 -m 60 -o "%SAFE%\activation.pending" -H "Content-Type: application/json""
-set "CURL_ERR=nul"
+set "ANSWER=%SAFE%\activation.answer"
+set "CURL_ARGS=-q -sS --proto %PROTO% --connect-timeout 20 -m 60 -o "%ANSWER%" -H "Content-Type: application/json""
+set "CURL_ERR=%SAFE%\curl.err"
 call :curl_host 1 "%API_BASE%/v1/device/activate"
 set "CURL_BODY="
-if not "%HTTP%"=="200" goto :code_refused
-move /y "%SAFE%\activation.pending" "%HOME_DIR%\state\activation.pending" >nul 2>&1 || goto :code_not_saved
+set "DETAIL=sign-in"
+call :response_cause "%ANSWER%"
+if not "%CAUSE%"=="NETWORK" goto :code_network_failed
+"%SYS32%\findstr.exe" /i /r /c:"CONNECT.*failed" /c:"CONNECT.*refused" /c:"HTTP code [45][0-9][0-9] from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :code_filter
+if not "%CRC%"=="0" goto :code_network_failed
+if "%HTTP:~0,1%"=="5" goto :code_refused
+if "%HTTP%"=="403" goto :code_filter
+"%SYS32%\findstr.exe" /i /b /r /c:"application/json$" /c:"application/json;" "%WORK%\http.txt" >nul 2>&1 || goto :code_filter
+call :activation_object "%ANSWER%"
+if errorlevel 1 goto :code_filter
+if not "%HTTP:~0,1%"=="2" goto :code_refused
+rem The three credential names, found literally: findstr cannot match a quote inside /c:"..." reliably (a real
+rem answer failed that regex on Windows 11, 4 Dec 2026). The client checks the whole object when it adopts it.
+for %%F in (installation_id installation_secret entitlement_token) do (
+  "%SYS32%\findstr.exe" /l /c:"%%F" "%ANSWER%" >nul 2>&1 || goto :code_filter
+)
+move /y "%ANSWER%" "%HOME_DIR%\state\activation.pending" >nul 2>&1 || goto :code_not_saved
 rmdir /s /q "%SAFE%" >nul 2>&1
 echo theodore-install: this computer is signed in (the one-time code was accepted)
 goto :stage1
@@ -251,32 +269,42 @@ echo THEODORE SETUP_FAILED: cause DISK: the one-time code was accepted but this 
 echo NEXT: the one-time code was accepted but this computer could not save the login (cause DISK); fix the folder's permissions and run the same line again within 30 minutes: the same code works again on this computer until it has been used.
 echo TELL THE USER: Theodore could not save its login on this computer. Its folder may be protected; once that is fixed, the same install line works again for 30 minutes.
 exit /b 68
+:code_filter
+if defined EDGE_RESPONSE set "DETAIL=sign-in (HTTP %HTTP%)"
+if defined EDGE_RESPONSE goto :code_network_failed
+set "CAUSE=WEB_FILTER"
+set "DETAIL=unexpected response during sign-in"
+:code_network_failed
+rmdir /s /q "%SAFE%" >nul 2>&1
+goto :network_failed
 :code_refused
-rem The answer was written into the private folder only: a refused code (spent by an earlier run of the same line) never
-rem touches the sign-in that run saved in state\activation.pending.
-rem W-16: HTTP 429 rate_limited is the service's limit on sign-ins per account (or network) in an hour: the code was not
-rem used and is not wrong. Its message is "Too many requests. Try again in N seconds." (the 7th word, N).
-if "%HTTP%"=="429" "%SYS32%\findstr.exe" /c:"rate_limited" "%SAFE%\activation.pending" >nul 2>&1 && call :rate_wait
-rem W-17: HTTP 409 computer_limit: the account already has its maximum number of computers logged in. The code was not
-rem used (it works until it expires) and a browser sign-in would be refused the same way: no link. The answer holds no
-rem secret; the client turns it into the last status (login --refused), with the service's own message. As install.sh.
-if "%HTTP%"=="409" "%SYS32%\findstr.exe" /c:"computer_limit" "%SAFE%\activation.pending" >nul 2>&1 && move /y "%SAFE%\activation.pending" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"
+rem These are the service's own refusal envelopes. Keep any earlier answer still waiting to be adopted.
+if "%HTTP%"=="429" "%SYS32%\findstr.exe" /r /c:"\"code\"[ 	]*:[ 	]*\"rate_limited\"" "%ANSWER%" >nul 2>&1 && call :rate_wait
+if "%HTTP%"=="409" "%SYS32%\findstr.exe" /r /c:"\"reason\"[ 	]*:[ 	]*\"computer_limit\"" "%ANSWER%" >nul 2>&1 && move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"
+if "%HTTP%"=="429" if not defined RATE_WAIT goto :code_filter
+if "%HTTP%"=="409" if not defined LIMIT_REFUSED goto :code_filter
+if "%HTTP:~0,1%"=="5" goto :code_service_failed
+if not defined RATE_WAIT if not defined LIMIT_REFUSED if not "%HTTP%"=="400" goto :code_network_failed
+if defined RATE_WAIT goto :code_refused_report
+if defined LIMIT_REFUSED goto :code_refused_report
+"%SYS32%\findstr.exe" /r /c:"\"error\"[ 	]*:[ 	]*\"invalid_grant\"" /c:"\"error\"[ 	]*:[ 	]*\"expired_token\"" "%ANSWER%" >nul 2>&1 || goto :code_filter
+:code_refused_report
 rmdir /s /q "%SAFE%" >nul 2>&1
 set "CODE="
 if defined RATE_WAIT echo theodore-install: too many log-ins on this Theodore account in the last hour, so this computer is not signed in yet; the one-time code was not used (try again in %RATE_WAIT% minutes)
 if defined RATE_WAIT goto :stage1
 if defined LIMIT_REFUSED echo theodore-install: the Theodore service did not log this computer in: this account already has its maximum number of computers logged in (the one-time code was not used); what to do follows at the end
 if defined LIMIT_REFUSED goto :stage1
-rem No answer (the network) or a failure of the service (5xx): the code was not used, and it is never called wrong.
-if "%HTTP%"=="000" echo theodore-install: the Theodore service could not be reached, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end
-if "%HTTP%"=="000" goto :stage1
-if "%HTTP:~0,1%"=="5" echo theodore-install: the Theodore service answered HTTP %HTTP%, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end
-if "%HTTP:~0,1%"=="5" goto :stage1
 if not exist "%HOME_DIR%\state\activation.pending" goto :code_refused_new
 echo theodore-install: the one-time code was not accepted (it was used already, by an earlier run of this installer); the login that run saved is kept
 goto :stage1
 :code_refused_new
 echo theodore-install: the one-time code was not accepted (it may have expired or been used); if this computer is not logged in already, a login link follows at the end
+goto :stage1
+:code_service_failed
+rmdir /s /q "%SAFE%" >nul 2>&1
+set "CODE="
+echo theodore-install: the Theodore service answered HTTP %HTTP%, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end
 goto :stage1
 :no_safe_folder
 echo theodore-install: the sign-in answer could not be given a private folder (icacls failed), so the one-time code was not used; a browser sign-in will be offered instead
@@ -505,9 +533,28 @@ goto :finish
 rem =====================================================================================================================
 rem Subroutines
 
+:activation_object
+rem Require a non-empty JSON object starting and ending at the first and last nonblank lines.
+set "FIRST_LINE="
+set "LAST_LINE="
+for /f "tokens=1 delims=:" %%L in ('%SYS32%\findstr.exe /n /r /c:"[^ 	]" "%~1" 2^>nul') do (
+  if not defined FIRST_LINE set "FIRST_LINE=%%L"
+  set "LAST_LINE=%%L"
+)
+if not defined FIRST_LINE exit /b 1
+"%SYS32%\findstr.exe" /n /b /r /c:"[ 	]*{" "%~1" 2>nul | "%SYS32%\findstr.exe" /b /l /c:"%FIRST_LINE%:" >nul
+if errorlevel 1 exit /b 1
+rem findstr /e never matches a last line without a line end (the service's JSON has none): check a copy that has one.
+copy /y "%~1" "%~1.end" >nul 2>&1 || exit /b 1
+>>"%~1.end" echo.
+"%SYS32%\findstr.exe" /n /e /r /c:"}[ 	]*" "%~1.end" 2>nul | "%SYS32%\findstr.exe" /b /l /c:"%LAST_LINE%:" >nul
+set "OBJ_RC=%ERRORLEVEL%"
+del /q "%~1.end" >nul 2>&1
+exit /b %OBJ_RC%
+
 :rate_wait
 set "RW="
-for /f "usebackq tokens=7 delims= " %%S in ("%SAFE%\activation.pending") do if not defined RW set "RW=%%S"
+for /f "usebackq tokens=7 delims= " %%S in ("%ANSWER%") do if not defined RW set "RW=%%S"
 set /a RATE_WAIT=(RW+59)/60 >nul 2>&1
 if not defined RATE_WAIT set "RATE_WAIT=60"
 if %RATE_WAIT% LEQ 0 set "RATE_WAIT=60"
@@ -651,9 +698,13 @@ set "CURL_ARGS=%CURL_OPTS% --proto %PROTO% -o "%~2""
 set "CURL_ERR=%WORK%\err.txt"
 type nul >"%WORK%\err.txt"
 call :curl_host 3 "%~1"
-if "%CRC%"=="0" if "%HTTP%"=="200" exit /b 0
 set "DETAIL=curl exit %CRC%, HTTP %HTTP%"
+call :response_cause "%~2"
+if not "%CAUSE%"=="NETWORK" goto :fetch_delete
+if "%CRC%"=="35" set "CAUSE=TLS_INTERCEPT"
+if "%CRC%"=="0" if "%HTTP%"=="200" exit /b 0
 if "%HTTP:~0,1%"=="3" set "DETAIL=it answered with a redirect, which is not followed"
+:fetch_delete
 del /q "%~2" >nul 2>&1
 exit /b 1
 
@@ -668,6 +719,9 @@ rem name, its SNI and its certificate check stay the host's), 4 s each to connec
 rem that worked is tried first for the rest of this run; when every address only ran out of time (a slow link), the first
 rem is tried once more with the caller's own connect timeout. With a proxy (which chooses the address itself), for a loopback
 rem test server, or when nslookup lists no address for the name, curl runs as before.
+set "REVOKE_TRIED="
+set "REVOCATION_ERROR="
+set "REVOCATION_UNAVAILABLE="
 set "CH_TRIES=%~1"
 set "CH_URL=%~2"
 set "CH_HOST="
@@ -693,6 +747,7 @@ set "CH_ROUND=1"
 set "CH_DONE="
 set "CH_SLOW=1"
 for %%A in (%CH_LIST%) do if not defined CH_DONE call :curl_address %%A
+if defined REVOCATION_ERROR exit /b 0
 if %CH_ROUND% geq %CH_TRIES% goto :curl_slow
 rem what --retry retries: 408, 429, 5xx, and no answer at all
 set "CH_AGAIN="
@@ -726,6 +781,8 @@ set "CH_A=%~1"
 set "CH_R=%~1"
 if not "%CH_A::=%"=="%CH_A%" set "CH_R=[%~1]"
 call :curl_once --retry 0 --connect-timeout 4 --resolve "%CH_HOST%:%CH_PORT%:%CH_R%"
+if defined REVOCATION_ERROR set "CH_DONE=1"
+if defined REVOCATION_ERROR exit /b 0
 if not "%CRC%"=="28" set "CH_SLOW="
 if not "%CRC%"=="0" if "%HTTP%"=="000" if "%CH_APPC%"=="0.000000" for %%C in (7 28 35 52 55 56) do if "%CRC%"=="%%C" exit /b 0
 set "CH_SLOW="
@@ -734,18 +791,44 @@ set "CH_MEMO=%CH_MEMO% %CH_HOST%#%CH_A%"
 exit /b 0
 
 :curl_once
-rem one curl: CURL_ARGS, then this call's own options, the status line and the URL
+call :curl_transfer %*
+if not "%CRC%"=="35" exit /b 0
+call :revocation_error
+if not defined REVOCATION_ERROR exit /b 0
+if defined REVOKE_TRIED exit /b 0
+if not defined REVOKE_SUPPORTED call :revoke_support
+if not "%REVOKE_SUPPORTED%"=="1" set "REVOCATION_UNAVAILABLE=revocation"
+if defined REVOCATION_UNAVAILABLE exit /b 0
+set "REVOKE_TRIED=1"
+set "REVOCATION_ERROR="
+call :curl_transfer %* --retry 0 --ssl-revoke-best-effort
+if "%CRC%"=="35" call :revocation_error
+if "%CRC%"=="35" if not defined REVOCATION_ERROR set "REVOCATION_ERROR=the HTTPS handshake still failed after the revocation retry"
+exit /b 0
+
+:revoke_support
+set "REVOKE_SUPPORTED=0"
+"%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--ssl-revoke-best-effort" >nul && set "REVOKE_SUPPORTED=1"
+exit /b 0
+
+:revocation_error
+"%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"0x80092012" "%CURL_ERR%" >nul 2>&1 && set "REVOCATION_ERROR=certificate revocation could not be checked (CRYPT_E_NO_REVOCATION_CHECK)"
+"%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_REVOCATION_OFFLINE" /c:"0x80092013" "%CURL_ERR%" >nul 2>&1 && set "REVOCATION_ERROR=the certificate revocation server was offline (CRYPT_E_REVOCATION_OFFLINE)"
+exit /b 0
+
+:curl_transfer
 set "HTTP=000"
 set "CH_APPC="
-if defined CURL_BODY goto :curl_once_body
-"%CURL%" %CURL_ARGS% %* -w "%%{http_code} %%{time_appconnect}" "%CH_URL%" >"%WORK%\http.txt" 2>>"%CURL_ERR%"
+type nul >"%WORK%\headers.txt"
+if defined CURL_BODY goto :curl_transfer_body
+"%CURL%" %CURL_ARGS% %* -D "%WORK%\headers.txt" -w "%%{http_code} %%{time_appconnect}\n%%{content_type}\n%%{redirect_url}\n" "%CH_URL%" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
-goto :curl_once_read
-:curl_once_body
-echo %CURL_BODY%| "%CURL%" %CURL_ARGS% %* --data-binary @- -w "%%{http_code} %%{time_appconnect}" "%CH_URL%" >"%WORK%\http.txt" 2>>"%CURL_ERR%"
+goto :curl_transfer_read
+:curl_transfer_body
+echo %CURL_BODY%| "%CURL%" %CURL_ARGS% %* --data-binary @- -D "%WORK%\headers.txt" -w "%%{http_code} %%{time_appconnect}\n%%{content_type}\n%%{redirect_url}\n" "%CH_URL%" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
-:curl_once_read
-for /f "usebackq tokens=1,2" %%P in ("%WORK%\http.txt") do set "HTTP=%%P" & set "CH_APPC=%%Q"
+:curl_transfer_read
+for /f "usebackq tokens=1,2" %%P in ("%WORK%\http.txt") do if not defined CH_APPC (set "HTTP=%%P" & set "CH_APPC=%%Q")
 exit /b 0
 
 :host_addresses
@@ -771,6 +854,70 @@ if "%~1"=="" exit /b 0
 echo %~1| "%SYS32%\findstr.exe" /r /x "[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul && set "CH_V4=%CH_V4% %~1" && exit /b 0
 echo %~1| "%SYS32%\findstr.exe" /r /x /i "[0-9a-f:]*:[0-9a-f:]*" >nul && set "CH_V6=%CH_V6% %~1"
 exit /b 0
+
+:response_cause
+rem Set CAUSE from curl's last response and the downloaded file. Raw response text stays in the work folder.
+set "CAUSE=NETWORK"
+set "FETCH_HOST="
+for /f "tokens=2 delims=/" %%H in ("%CH_URL%") do for /f "tokens=1 delims=:" %%D in ("%%H") do set "FETCH_HOST=%%D"
+call :edge_response
+if "%HTTP%"=="407" goto :response_proxy
+"%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]407[^0-9]" /c:"CONNECT.*[^0-9:]407$" /c:"HTTP code 407 from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :response_proxy
+if defined REVOCATION_ERROR set "CAUSE=TLS_INTERCEPT"
+if defined REVOCATION_ERROR set "DETAIL=%REVOCATION_ERROR% for %FETCH_HOST%"
+if defined REVOCATION_ERROR exit /b 0
+for %%C in (51 53 58 59 60 77 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
+if "%CRC%"=="23" set "CAUSE=DISK"
+if defined EDGE_RESPONSE exit /b 0
+if "%HTTP:~0,1%"=="3" call :check_redirect
+if "%CAUSE%"=="WEB_FILTER" exit /b 0
+"%SYS32%\findstr.exe" /i /b /l /c:"text/html" "%WORK%\http.txt" >nul 2>&1 && goto :response_filter
+call :html_prefix "%~1"
+if not errorlevel 1 goto :response_filter
+exit /b 0
+:response_proxy
+set "CAUSE=PROXY_AUTH"
+exit /b 0
+:edge_response
+rem Consider only the final response, after any CONNECT, informational response or retry.
+set "EDGE_RESPONSE="
+set "LAST_RESPONSE=0"
+for /f "tokens=1 delims=:" %%N in ('%SYS32%\findstr.exe /i /l /b /n /c:"HTTP/" "%WORK%\headers.txt" 2^>nul') do set "LAST_RESPONSE=%%N"
+for /f "tokens=1 delims=:" %%N in ('%SYS32%\findstr.exe /i /l /b /n /c:"CF-RAY:" "%WORK%\headers.txt" 2^>nul') do if %%N GTR %LAST_RESPONSE% set "EDGE_RESPONSE=1"
+exit /b 0
+:check_redirect
+rem Curl resolved a relative Location to an absolute URL. Filter the metadata without expanding the URL in cmd.
+"%SYS32%\findstr.exe" /i /b /r /c:"https*://" "%WORK%\http.txt" | "%SYS32%\findstr.exe" /i /b /v /r /c:"https*://%FETCH_HOST:.=\.%/" /c:"https*://%FETCH_HOST:.=\.%:[0-9][0-9]*/" /c:"https*://theodoreand\.ai/" /c:"https*://[a-z0-9.-]*\.theodoreand\.ai/" >nul
+if not errorlevel 1 goto :response_filter
+exit /b 0
+:response_filter
+set "CAUSE=WEB_FILTER"
+set "DETAIL=unexpected response or redirect from %FETCH_HOST%"
+exit /b 0
+
+:html_prefix
+rem Inspect only the first few lines. Delayed expansion keeps file contents out of cmd's command syntax.
+if not exist "%~1" exit /b 1
+<"%~1" call :read_html_prefix
+exit /b %ERRORLEVEL%
+:read_html_prefix
+setlocal EnableDelayedExpansion
+for /l %%N in (1,1,8) do (
+  set "LINE="
+  set /p "LINE="
+  if defined LINE goto :match_html_prefix
+)
+endlocal & exit /b 1
+:match_html_prefix
+if "!LINE:~0,1!"==" " goto :trim_html_prefix
+if "!LINE:~0,1!"=="	" goto :trim_html_prefix
+if /i "!LINE:~0,5!"=="<html" (endlocal & exit /b 0)
+if /i "!LINE:~0,14!"=="<!doctype html" (endlocal & exit /b 0)
+endlocal & exit /b 1
+
+:trim_html_prefix
+set "LINE=!LINE:~1!"
+goto :match_html_prefix
 
 :fetch_checked
 rem %1 url, %2 file, %3 expected sha256. A damaged download (a flaky network) is fetched afresh, three times at most.
@@ -869,9 +1016,29 @@ set "RC=75"
 goto :finish
 
 :download_failed
+if "%CAUSE%"=="WEB_FILTER" goto :network_failed
+if "%CAUSE%"=="TLS_INTERCEPT" goto :network_failed
+if "%CAUSE%"=="PROXY_AUTH" goto :network_failed
 echo THEODORE SETUP_FAILED: cause NETWORK: %WHAT% could not be downloaded from %DL_BASE% (%DETAIL%).
 echo NEXT: if the download host is blocked, register the plugin directly instead (step 3 of the install page); otherwise check the connection and run the installer again.
 echo TELL THE USER: Theodore's installer could not download its files. I will try the direct route.
+set "RC=68"
+goto :finish
+
+:network_failed
+set "MESSAGE=Theodore could not reach %FETCH_HOST%. Please check the internet connection."
+set "NEXT=tell the user the message below."
+if "%CAUSE%"=="WEB_FILTER" set "MESSAGE=Your company's network is blocking Theodore's service: %FETCH_HOST% answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at %IT_URL%."
+if "%CAUSE%"=="TLS_INTERCEPT" set "MESSAGE=Your company's network inspects secure connections to %FETCH_HOST% with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at %IT_URL%."
+if "%CAUSE%"=="TLS_INTERCEPT" if defined REVOCATION_UNAVAILABLE set "MESSAGE=This computer cannot check the revocation of the certificate your company's network uses for %FETCH_HOST%, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at %IT_URL%."
+if "%CAUSE%"=="WEB_FILTER" set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
+if "%CAUSE%"=="TLS_INTERCEPT" set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
+if "%CAUSE%"=="PROXY_AUTH" set "MESSAGE=The proxy for %FETCH_HOST% requires sign-in."
+echo THEODORE SETUP_FAILED: cause %CAUSE%: %FETCH_HOST% [%DETAIL%].
+setlocal EnableDelayedExpansion
+echo NEXT: !NEXT!
+echo TELL THE USER: !MESSAGE!
+endlocal
 set "RC=68"
 goto :finish
 

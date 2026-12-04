@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
 
 
 def closed_port() -> int:
@@ -310,6 +310,17 @@ class SeveralLines(LauncherCase):
 
 
 class Failures(LauncherCase):
+    def test_a_filter_page_for_stage_one_is_not_a_checksum_failure(self):
+        self.api.cf_ray = False
+        python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
+        key = python["url"].split("/dl/", 1)[1]
+        self.api.files[key] = b" \r\n<!doctype html>private block text"
+        first, _, tell = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
+        self.assertIn("cause WEB_FILTER", first)
+        self.assertIn("127.0.0.1", tell)
+        self.assertIn("/docs/IT-ADMINS.md", tell)
+        self.assertNotIn("private block text", tell)
+
     def test_wrong_checksum_is_hash_mismatch_and_clears_for_a_retry(self):
         self.box.write_launcher_json(**{self.python_key() + "_sha256": "0" * 64})
         first, nxt, _t = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
@@ -342,7 +353,7 @@ class Failures(LauncherCase):
         self.box.write_launcher_json(**{self.python_key() + "_url": url})
         first, nxt, _t = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
         self.assertIn("cause TLS_INTERCEPT", first)
-        self.assertIn("root certificate", nxt)
+        self.assertEqual(nxt, "NEXT: tell the user the message below, word for word; nothing else is needed from them now.")
 
     def test_a_redirect_is_not_followed(self):
         python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
@@ -1208,6 +1219,81 @@ class Failures(LauncherCase):
         self.assertEqual(foreign.read_text(), "not Theodore's")
 
 
+class BootstrapNetworkContract(unittest.TestCase):
+    def test_windows_revocation_retry_is_scoped_to_the_two_schannel_errors(self):
+        paths = (
+            ROOT / "install" / "install.cmd",
+            ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore.cmd",
+        )
+        for path in paths:
+            with self.subTest(script=path.name):
+                text = path.read_text()
+                self.assertIn('set "CURL=%SYS32%\\curl.exe"', text)
+                block = text.split("\n:curl_once\n", 1)[1].split("\n:host_addresses\n", 1)[0]
+                self.assertIn('if not "%CRC%"=="35" exit /b 0', block)
+                self.assertIn('if not defined REVOCATION_ERROR exit /b 0', block)
+                self.assertIn('if defined REVOKE_TRIED exit /b 0', block)
+                self.assertIn('if not "%REVOKE_SUPPORTED%"=="1" set "REVOCATION_UNAVAILABLE=revocation"', block)
+                self.assertIn('if defined REVOCATION_UNAVAILABLE exit /b 0', block)
+                self.assertIn('call :curl_transfer %* --retry 0 --ssl-revoke-best-effort', block)
+                self.assertIn("CRYPT_E_NO_REVOCATION_CHECK", block)
+                self.assertIn("CRYPT_E_REVOCATION_OFFLINE", block)
+                self.assertNotIn("--ssl-no-revoke", text)
+                self.assertNotIn("--insecure", text)
+
+    def test_windows_classifies_curl_downloads_using_the_last_response_headers(self):
+        installer = (ROOT / "install" / "install.cmd").read_text()
+        launcher = (ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore.cmd").read_text()
+        for text in (installer, launcher):
+            with self.subTest(script=text.splitlines()[1]):
+                transfer = text.split("\n:curl_transfer\n", 1)[1].split("\n:host_addresses\n", 1)[0]
+                self.assertEqual(transfer.count('-D "%WORK%\\headers.txt"'), 2)
+                cause = text.split("\n:response_cause\n", 1)[1].split("\n:response_proxy\n", 1)[0]
+                self.assertLess(cause.index("call :edge_response"), cause.index("if defined EDGE_RESPONSE exit /b 0"))
+                self.assertLess(cause.index("if defined EDGE_RESPONSE exit /b 0"), cause.index("call :check_redirect"))
+                self.assertLess(cause.index("if defined EDGE_RESPONSE exit /b 0"), cause.index("call :html_prefix"))
+                edge = text.split("\n:edge_response\n", 1)[1].split("\n:check_redirect\n", 1)[0]
+                self.assertIn('/i /l /b /n /c:"HTTP/"', edge)
+                self.assertIn('/i /l /b /n /c:"CF-RAY:"', edge)
+                self.assertIn('GTR %LAST_RESPONSE%', edge)
+        activation = installer.split("\n:code_filter\n", 1)[1].split("\n:code_network_failed\n", 1)[0]
+        self.assertLess(activation.index("if defined EDGE_RESPONSE goto :code_network_failed"),
+                        activation.index('set "CAUSE=WEB_FILTER"'))
+        self.assertIn("sign-in (HTTP %HTTP%)", activation)
+        self.assertIn("$r.Headers['CF-RAY']", launcher)
+
+    @unittest.skipIf(IS_WINDOWS, "POSIX download classifier")
+    def test_sh_uses_cf_ray_only_from_the_final_download_response(self):
+        import subprocess
+        import tempfile
+
+        paths = (ROOT / "install" / "install.sh", ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore")
+        with tempfile.TemporaryDirectory() as folder:
+            headers, body = Path(folder) / "headers", Path(folder) / "answer"
+            body.write_bytes(b"<html>unavailable</html>")
+            for path in paths:
+                source = path.read_text()
+                start = source.index("IT_URL=")
+                end = source.index("\n}\n", source.index("filter_response()")) + 3
+                for extra, expected in (("cF-rAy: fake-current\r\n", 1), ("", 0)):
+                    with self.subTest(script=path.name, edge=bool(extra)):
+                        headers.write_bytes(("HTTP/2 503\r\nCF-RAY: fake-retry\r\n\r\nHTTP/2 429\r\n"
+                                             "Content-Type: text/html\r\n" + extra + "\r\n").encode())
+                        result = subprocess.run(
+                            ["sh", "-c", source[start:end] + 'filter_response https://dl.theodoreand.ai 429 "$1" "$2"\n',
+                             "test", str(headers), str(body)],
+                            capture_output=True, check=False,
+                        )
+                        self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_macos_bootstrap_uses_inbox_curl_when_present(self):
+        for path in (ROOT / "install" / "install.sh",
+                     ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore"):
+            text = path.read_text()
+            self.assertIn('[ -x /usr/bin/curl ]; then CURL=/usr/bin/curl; fi', text)
+            self.assertIn('"${CURL:-curl}" "$@"', text)
+
+
 class CorporateNetwork(unittest.TestCase):
     """A network that inspects TLS, and a proxy that wants a sign-in. The trusted-certificate and proxy cases need a
     certificate in the system store and a running proxy, so they run in CI (shim.yml, job network)."""
@@ -1232,14 +1318,14 @@ class CorporateNetwork(unittest.TestCase):
         first, nxt, _tell = status_lines(result.stdout)
         self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
         self.assertIn("cause TLS_INTERCEPT", first)
-        self.assertIn("root certificate", nxt)
+        self.assertEqual(nxt, "NEXT: tell the user the message below, word for word; nothing else is needed from them now.")
         box.install_client_directly()
         api.issue_activation_code("ABCD-1234")
         client = box.run_client("login", "--code", "ABCD-1234")
         first, nxt, _tell = status_lines(client.stdout)
         self.assertEqual(client.returncode, 71, client.stdout + client.stderr)
         self.assertIn("cause TLS_INTERCEPT", first)
-        self.assertIn("root certificate", nxt)
+        self.assertEqual(nxt, "NEXT: tell the user the message below, word for word; nothing else is needed from them now.")
         self.assertEqual([r for r in api.requests if r["path"].startswith("/v1/")], [], "nothing was sent over the untrusted connection")
 
     @unittest.skipUnless(os.environ.get("THEODORE_TEST_TRUSTED_CERT"), "needs a test certificate installed in the system store (CI)")

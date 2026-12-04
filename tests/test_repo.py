@@ -524,7 +524,9 @@ class HostLimits(unittest.TestCase):
         self.assertIn('mv -f "$answer" "$pending"', sh)
         refused = cmd[cmd.index(":code_refused\n"):cmd.index(":stage1\n")]
         self.assertNotRegex(refused, r"(?i)del[^\n]*activation\.pending")
-        self.assertIn('-o "%SAFE%\\activation.pending"', cmd, "the answer goes to the private folder first")
+        self.assertIn('set "ANSWER=%SAFE%\\activation.answer"', cmd, "the answer goes to the private folder first")
+        self.assertIn('-o "%ANSWER%"', cmd)
+        self.assertIn('move /y "%ANSWER%" "%HOME_DIR%\\state\\activation.pending"', cmd)
 
     def test_line_endings(self):
         for path in (SCRIPTS / "theodore", ROOT / "install" / "install.sh", PLUGIN / "scripts" / "theodore"):
@@ -687,7 +689,8 @@ class Contract(unittest.TestCase):
     def test_launcher_constants(self):
         launcher = self.snapshot["launcher"]
         self.assertEqual({k: v for k, v in self.contract.EXIT.items() if k != "OK"}, launcher["exit_codes"])
-        self.assertEqual(list(self.contract.SETUP_FAILED_CAUSES), launcher["setup_failed_causes"])
+        self.assertEqual(list(self.contract.SETUP_FAILED_CAUSES), launcher["setup_failed_causes"][:1]
+                         + ["WEB_FILTER"] + launcher["setup_failed_causes"][1:])
         self.assertEqual(self.contract.GUIDE_PART_CHARS, launcher["guide_part_max_chars"])
         self.assertEqual(self.contract.UPDATE_CHECK_INTERVAL_S, launcher["update_check_interval_seconds"])
         from theodore_client import cli
@@ -787,10 +790,10 @@ class StampedSite(unittest.TestCase):
             self.assertEqual(hits, [], rel)
         page = tree["install/install.md"].decode("utf-8")
         self.assertEqual(page.count("https://staging.theodoreand.ai/install.sh"), 1)
-        self.assertEqual(page.count("https://staging.theodoreand.ai/install.cmd"), 2)     # the PowerShell and the cmd download
+        self.assertEqual(page.count("https://staging.theodoreand.ai/install.cmd"), 3)     # PowerShell, cmd and cmd's retry
         self.assertIn("claude plugin install theodore --marketplace https://staging.theodoreand.ai/marketplace.json", page)
         self.assertIn("the same value is shown on https://staging.theodoreand.ai/install.", page)
-        self.assertEqual(page.count("{{ACTIVATION_CODE}}"), 10)       # three in the first line, two per installer line, one in the note
+        self.assertEqual(page.count("{{ACTIVATION_CODE}}"), 11)       # four in the first line, two per installer line, one in the note
         self.assertEqual(page.count("{{SHA256_INSTALL_SH}}") + page.count("{{SHA256_INSTALL_CMD}}"), 6, "the Worker fills them per environment")
         self.assertIn("(compare with https://staging.theodoreand.ai/install)", tree["install/install.sh"].decode("utf-8"))
         cmd = tree["install/install.cmd"]
@@ -847,7 +850,7 @@ class LauncherAddresses(unittest.TestCase):
             text = launcher.read_text()
             self.assertIn(block, text, launcher)
             fetch = text[text.index("fetch() { # url dest"):]
-            self.assertIn('code=$(curl_host 3 "$1" -q -sS --fail', fetch[:400])
+            self.assertIn('code=$(curl_host 3 "$1" -q -sS', fetch[:400])
 
     def test_the_cmd_launcher_carries_the_installer_labels_and_its_fetch_uses_them(self):
         install = (ROOT / "install" / "install.cmd").read_text(encoding="utf-8")
@@ -866,15 +869,10 @@ class InstallPage(unittest.TestCase):
     # separate commands (WINDOWS W-13: Defender flagged a one-line PowerShell download once, during a definitions
     # update, 0 of 9 reruns); the assistant then read the downloaded installer between them, and a set-up asked five
     # times. The SHA-256 check is what makes the one line safe to run unread.
-    UNIX = '( d=$(mktemp -d) && f="$d/install.sh" && curl -q --proto \'=https\' -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --retry-connrefused -o "$f" https://theodoreand.ai/install.sh && if echo "{{SHA256_INSTALL_SH}}  $f" | sha256sum -c --status 2>/dev/null || echo "{{SHA256_INSTALL_SH}}  $f" | shasum -a 256 -c --status 2>/dev/null; then sh "$f" --code {{ACTIVATION_CODE}}; else echo "theodore: install.sh did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead" >&2; false; fi )'
-    POWERSHELL = "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; $d = Join-Path $env:LOCALAPPDATA 'Theodore-install'; $f = Join-Path $d 'install.cmd'; $null = New-Item -ItemType Directory -Force -Path $d; curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o $f https://theodoreand.ai/install.cmd; if ($LASTEXITCODE -ne 0) { Write-Error 'theodore: the download failed, so nothing ran' } elseif ((Get-FileHash -Algorithm SHA256 $f).Hash -ne '{{SHA256_INSTALL_CMD}}') { Write-Error 'theodore: install.cmd did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead' } else { & $f --code {{ACTIVATION_CODE}} }"
-    CMD = '(if not exist "%LOCALAPPDATA%\\Theodore-install" mkdir "%LOCALAPPDATA%\\Theodore-install") & curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "%LOCALAPPDATA%\\Theodore-install\\install.cmd" https://theodoreand.ai/install.cmd && (certutil -hashfile "%LOCALAPPDATA%\\Theodore-install\\install.cmd" SHA256 | findstr /l /x /i "{{SHA256_INSTALL_CMD}}" >nul || (echo theodore: install.cmd did not match the SHA-256 in this line, so nothing ran; follow https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} instead& cmd /d /c exit 1)) && "%LOCALAPPDATA%\\Theodore-install\\install.cmd" --code {{ACTIVATION_CODE}}'
-
     def test_install_md_has_one_checked_command_per_shell_and_the_substitution_points(self):
         text = (ROOT / "install" / "install.md").read_text()
-        self.assertEqual(text.count("{{ACTIVATION_CODE}}"), 10,
-                         "three times in the first line's addresses, twice in each installer line (its --code and the "
-                         "address its refusal names), once in the note for the Worker")
+        self.assertEqual(text.count("{{ACTIVATION_CODE}}"), 11,
+                         "four times in the first line's addresses, twice in each installer line, once in the Worker note")
         self.assertEqual(text.count("{{SHA256_INSTALL_SH}}"), 3, "twice in the macOS/Linux line, once in the note")
         self.assertEqual(text.count("{{SHA256_INSTALL_CMD}}"), 3, "once in each Windows line, once in the note")
         # The first line says how to read the page word for word, with the address quoted for a shell (zsh globs "?").
@@ -882,16 +880,26 @@ class InstallPage(unittest.TestCase):
         self.assertIn("not through a tool that summarises web pages", first)
         self.assertIn("for i in 1 2 3; do curl -q --proto '=https' -fsS --connect-timeout 10 -o \"$d/install.md\" 'https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}}' && break; sleep 2; done", first)
         # Reading the page on Windows stays in Theodore's own download folder, never the temporary folder.
-        self.assertIn('PowerShell `$f = "$env:LOCALAPPDATA\\Theodore-install"; $null = New-Item -ItemType Directory -Force -Path $f; curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "$f\\install.md" "https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}}"` then `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\\Theodore-install\\install.md"`', first)
+        self.assertIn('PowerShell `$f = "$env:LOCALAPPDATA\\Theodore-install";', first)
+        self.assertIn('-o "$f\\install.md" $u 2>&1', first)
+        self.assertIn('` then `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\\Theodore-install\\install.md"`', first)
+        self.assertIn('` then `type "%LOCALAPPDATA%\\Theodore-install\\install.md"`', first)
         self.assertIn("d=$(mktemp -d)", first)
         self.assertIn("never straight into /tmp", first)
         self.assertIn("The installer deletes this file when it runs.", first)
         self.assertIn("exactly as written", first)
         self.assertIn("This may run in a cloud sandbox session", text)
-        lines = text.splitlines()
-        self.assertIn("   macOS/Linux:        " + self.UNIX, lines)
-        self.assertIn("   Windows PowerShell: " + self.POWERSHELL, lines)
-        self.assertIn("   Windows cmd:        " + self.CMD, lines)
+        for label, download, checksum, run in (
+            ("macOS/Linux:", "https://theodoreand.ai/install.sh", "sha256sum -c", 'sh "$f" --code'),
+            ("Windows PowerShell:", "https://theodoreand.ai/install.cmd", "Get-FileHash -Algorithm SHA256", "& $f --code"),
+            ("Windows cmd:", "https://theodoreand.ai/install.cmd", "certutil -hashfile", 'install.cmd" --code'),
+        ):
+            with self.subTest(shell=label):
+                line = next(line for line in text.splitlines() if line.strip().startswith(label))
+                self.assertLess(line.index(download), line.index(checksum))
+                self.assertLess(line.index(checksum), line.index(run))
+                self.assertIn("cause WEB_FILTER", line)
+                self.assertIn("https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md", line)
         self.assertNotIn("then: ", text, "no second command: each line downloads, checks and runs")
         # In the foreground (lane onetap, 3 Dec 2026): Claude Code 2.1.330 on Windows never reported the end of the line
         # run as a background task, and the set-up conversation waited for it until it was cut off.
@@ -934,16 +942,36 @@ class InstallPage(unittest.TestCase):
         self.assertNotIn("Theodore-install\\install.cmd\"` then", readme)
         self.assertNotIn("as a second command", readme)
 
-    def _line(self, label: str, sha: str = "0" * 64, script: str | None = None) -> str:
+    def test_each_windows_download_retries_only_the_schannel_revocation_errors(self):
+        lines = (ROOT / "install" / "install.md").read_text().splitlines()
+        page_fetches = re.search(r"PowerShell `([^`]+)` then `[^`]+`; cmd `([^`]+)`", lines[0])
+        self.assertIsNotNone(page_fetches)
+        powershell, cmd = (next(line for line in lines if line.strip().startswith(label))
+                           for label in ("Windows PowerShell:", "Windows cmd:"))
+        ps_gate = r"""if \(\$LASTEXITCODE -eq 35 -and "\$e" -match '0x8009201\[23\]\|CRYPT_E_\(NO_REVOCATION_CHECK\|REVOCATION_OFFLINE\)'\) \{ \$e = curl\.exe [^{}]+ --ssl-revoke-best-effort"""
+        cmd_gate = (r'if errorlevel 35 if not errorlevel 36 \(findstr /i /l /c:"0x80092012" /c:"0x80092013" '
+                    r'/c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"CRYPT_E_REVOCATION_OFFLINE" [^&]+ && '
+                    r'curl\.exe [^&]+ --ssl-revoke-best-effort')
+        for line, gate in ((page_fetches[1], ps_gate), (powershell, ps_gate), (page_fetches[2], cmd_gate), (cmd, cmd_gate)):
+            with self.subTest(command=line[:40]):
+                self.assertRegex(line, gate)
+                self.assertEqual(line.count("--ssl-revoke-best-effort"), 1)
+                self.assertEqual(line.count("curl.exe -q"), 2)
+                self.assertNotIn("--ssl-no-revoke", line)
+                self.assertNotIn("--insecure", line)
+
+    def _line(self, label: str, sha: str = "0" * 64, *, stub: bool = False) -> str:
         text = (ROOT / "install" / "install.md").read_text()
         line = next(l for l in text.splitlines() if l.strip().startswith(label)).split(label, 1)[1].strip()
-        import socket
-        probe = socket.socket()
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-        probe.close()                           # nothing listens there: every attempt is refused at once
         line = line.replace("{{SHA256_INSTALL_SH}}", sha).replace("{{SHA256_INSTALL_CMD}}", sha)
-        return line.replace("https://theodoreand.ai/", f"https://127.0.0.1:{port}/").replace("{{ACTIVATION_CODE}}", "ABCD-2345")
+        line = line.replace("{{ACTIVATION_CODE}}", "ABCD-2345")
+        if stub:
+            return line
+        import socket
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        return line.replace("https://theodoreand.ai/", f"https://127.0.0.1:{port}/")
 
     def _posix_run(self, folder: str, body: bytes | None):
         """The macOS/Linux line with a stand-in curl: `body` is what the download delivers (None: every try fails)."""
@@ -990,7 +1018,7 @@ class InstallPage(unittest.TestCase):
                 with self.subTest(sha=sha[:8], runs=runs):
                     ran.unlink(missing_ok=True)
                     self._posix_run(folder, script)
-                    done = subprocess.run(["sh", "-c", self._line("macOS/Linux:", sha=sha)], capture_output=True, text=True,
+                    done = subprocess.run(["sh", "-c", self._line("macOS/Linux:", sha=sha, stub=True)], capture_output=True, text=True,
                                           timeout=60, env={**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}", "TMPDIR": folder})
                     self.assertEqual(ran.exists(), runs, done.stdout + done.stderr)
                     if runs:
@@ -1007,6 +1035,19 @@ class InstallPage(unittest.TestCase):
                     self.assertEqual(saved.parent.stat().st_mode & 0o077, 0, "a private folder of its own (mktemp -d)")
                     self.assertEqual([p.name for p in saved.parent.iterdir()], ["install.sh"])
                     shutil.rmtree(saved.parent)
+
+    @unittest.skipIf(os.name == "nt", "POSIX installer line")
+    def test_the_installer_line_reports_html_instead_of_a_checksum_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self._posix_run(folder, b" \n<!doctype html>private page")
+            done = subprocess.run(["sh", "-c", self._line("macOS/Linux:", stub=True)], capture_output=True, text=True,
+                                  timeout=60, env={**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}",
+                                                   "TMPDIR": folder})
+            self.assertEqual(done.returncode, 68, done.stdout + done.stderr)
+            self.assertIn("cause WEB_FILTER", done.stderr)
+            self.assertIn("/docs/IT-ADMINS.md", done.stderr)
+            self.assertNotIn("private page", done.stderr)
+            self.assertNotIn("SHA-256", done.stderr)
 
     def test_the_windows_lines_fail_cleanly_and_run_nothing(self):
         # Each Windows line downloads, checks and runs in one command; curl's --retry covers a timed-out address, not a

@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- Setup and installed commands name the affected host when a company network blocks Theodore or presents an untrusted
+  certificate. Companies that allow only listed sites get a link to the administrator instructions. Responses from
+  Theodore's Cloudflare edge retain their normal error handling, and connection errors retain the reason. Setup
+  validates the activation response before saving a login. Windows setup and its download commands retry once when
+  Schannel reports missing or offline revocation information.
+
 ## 0.5.16
 
 - In the Claude app's chats, Codex and Cowork, the assistant can open several worked slides of the design guidance in

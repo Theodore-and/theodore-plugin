@@ -52,7 +52,9 @@ installer's are in `install/`.
 | Studio | Reads your account's Studio setting at the end of set-up (to ask about it once), and `theodore studio on` or `off` changes it, as the portal's Settings switch does | at set-up, and when used |
 
 Hosts: `api.theodoreand.ai` (API), `dl.theodoreand.ai` (downloads), `theodoreand.ai` (installer and sign-in
-pages). Each of these names resolves to several addresses; the client races them (the next one starts a quarter of a
+pages). Companies that allow only listed sites can use the network guidance in
+[Theodore's administrator instructions](https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md).
+Each of these names resolves to several addresses; the client races them (the next one starts a quarter of a
 second after the one before) and keeps the one that answered in `state/addresses.json` (the address and when, nothing
 else) for up to 7 days, so that a network where one address does not answer costs that delay once, not at every
 command. Theodore's own renderer draws the slides, and PowerPoint, where it is installed on Windows, what it cannot
@@ -285,7 +287,9 @@ changed since the client last learned it, the service refuses the report, stores
   user's `.curlrc` and `.wgetrc`), not the client's runtime, engine, client and asset-pack downloads. API calls follow a redirect only on the same origin over HTTPS; a transfer that stalls is abandoned, and none
   lasts more than 30 minutes. The installation credential is sent only to the API host over HTTPS, never to the download host.
 - TLS uses the operating system's certificate store, so a company's inspecting proxy works when its root
-  certificate is installed on the computer, and fails closed (`TLS_INTERCEPT`) when it is not.
+  certificate is installed on the computer, and fails closed (`TLS_INTERCEPT`) when it is not. Windows bootstrap
+  retries once with curl's best-effort revocation check when Schannel reports missing or offline revocation information.
+  Certificate verification remains required.
 - Theodore's own hosts resolve to several addresses; without a proxy, the client and the installers try each in turn
   when one does not connect or finish the TLS handshake (a few seconds each). The name sent in the handshake and the
   name the certificate is checked against stay the host's name, never the address; a certificate that fails the check

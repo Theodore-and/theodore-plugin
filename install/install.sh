@@ -32,7 +32,7 @@ PIN_DL_BASE="https://dl.theodoreand.ai"
 PIN_MANIFEST_KEYS="man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 PIN_RUNTIME_ID="3108bb5a4cd09b58"
 PIN_CLIENT_VERSION="0.5.16"
-PIN_CLIENT="client/client-0.5.16.tar f52e868b72b5c4dd2a1c6ed17371fa09278c66a6e175c0dc3ded5ba40bd4fd0b"
+PIN_CLIENT="client/client-0.5.16.tar 006b963d1961d5ec08d347a0dcc7dba74e208f9d771115f9f75b6b935e59299b"
 PIN_PYTHON_darwin_arm64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-apple-darwin-install_only_stripped.tar.gz 353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e"
 PIN_PYTHON_darwin_x64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-apple-darwin-install_only_stripped.tar.gz 37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734"
 PIN_PYTHON_linux_arm64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d"
@@ -273,9 +273,11 @@ done
   "do not retry. Tell the user to download the installer again from https://theodoreand.ai/install." \
   "This copy of the Theodore installer is incomplete. Please download it again from theodoreand.ai/install."
 
-command -v curl >/dev/null 2>&1 || status SETUP_FAILED 68 "cause NETWORK: curl is not installed." \
-  "ask the user to install curl, then run the installer again." "Theodore's installer needs curl, which is missing on this computer."
 case "$(uname -s 2>/dev/null)" in Darwin) PLAT=darwin ;; Linux) PLAT=linux ;; *) PLAT= ;; esac
+CURL=curl
+if [ "$PLAT" = darwin ] && [ -x /usr/bin/curl ]; then CURL=/usr/bin/curl; fi
+command -v "$CURL" >/dev/null 2>&1 || status SETUP_FAILED 68 "cause NETWORK: curl is not installed." \
+  "ask the user to install curl, then run the installer again." "Theodore's installer needs curl, which is missing on this computer."
 case "$(uname -m 2>/dev/null)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=x64 ;; *) ARCH= ;; esac
 if [ "$PLAT" = linux ] && (ldd --version 2>&1 | grep -qi musl); then PLAT=; fi
 [ -n "$PLAT" ] && [ -n "$ARCH" ] || status UNSUPPORTED_PLATFORM 69 "Theodore has no build for $(uname -s 2>/dev/null) $(uname -m 2>/dev/null)." \
@@ -333,8 +335,8 @@ host_addresses() { # host: its addresses, IPv4 first, one per line, at most six
 CURL_DATA=
 curl_once() { # url [curl options]
   ch_u=$1; shift
-  if [ -n "$CURL_DATA" ]; then printf '%s' "$CURL_DATA" | curl "$@" --data-binary @- -w '%{http_code} %{time_appconnect}' "$ch_u"
-  else curl "$@" -w '%{http_code} %{time_appconnect}' "$ch_u"; fi
+  if [ -n "$CURL_DATA" ]; then printf '%s' "$CURL_DATA" | "${CURL:-curl}" "$@" --data-binary @- -w '%{http_code} %{time_appconnect}' "$ch_u"
+  else "${CURL:-curl}" "$@" -w '%{http_code} %{time_appconnect}' "$ch_u"; fi
 }
 curl_host() {
   ch_tries=$1 ch_url=$2; shift 2
@@ -382,14 +384,81 @@ curl_host() {
   printf '%s' "$ch_http"; return "$ch_rc"
 }
 # --- every address of Theodore's hosts (end) ---
+IT_URL=https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md
+
+url_host() {
+  uh=${1#*://}; uh=${uh%%/*}; uh=${uh##*@}; uh=${uh%%:*}
+  printf '%s' "$uh" | LC_ALL=C tr -cd 'A-Za-z0-9.-' | tr 'A-Z' 'a-z'
+}
+response_header() { # file, header name; use the last response (after CONNECT or a retry)
+  LC_ALL=C awk -v key="$2:" '
+    toupper($1) ~ /^HTTP\// { value="" }
+    tolower($1) == key { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); value=$0 }
+    END { print value }' "$1" 2>/dev/null
+}
+edge_response() { # file: recognise CF-RAY on the final response, even if its value is empty
+  LC_ALL=C awk '
+    /^HTTP\// { edge=0 }
+    tolower($0) ~ /^cf-ray:/ { edge=1 }
+    END { exit !edge }' "$1" 2>/dev/null
+}
+html_prefix() {
+  LC_ALL=C head -c 4096 "$1" 2>/dev/null | LC_ALL=C awk '
+    /^[[:space:]]*$/ { next }
+    { line=tolower($0); found=(line ~ /^[[:space:]]*(<!doctype[[:space:]]+html|<html)/); exit }
+    END { exit !found }'
+}
+filter_response() { # URL, HTTP status, header file, body file
+  [ "$2" = 407 ] && return 1
+  edge_response "$3" && return 1
+  case "$2" in
+    3??)
+      fr_location=$(response_header "$3" location)
+      case "$fr_location" in
+        //*) fr_location="https:$fr_location" ;;
+        [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*) ;;
+        *) fr_location= ;;
+      esac
+      if [ -n "$fr_location" ]; then
+        fr_target=$(url_host "$fr_location")
+        [ "$fr_target" = "$(url_host "$1")" ] || case "$fr_target" in theodoreand.ai|*.theodoreand.ai) ;; *) return 0 ;; esac
+      fi ;;
+  esac
+  case "$(response_header "$3" content-type | tr 'A-Z' 'a-z')" in text/html|text/html\;*) return 0 ;; esac
+  html_prefix "$4"
+}
+
+network_status() { # cause, attempted URL, safe detail
+  ns_host=$(url_host "$2")
+  ns_next="tell the user the message below, word for word; nothing else is needed from them now."
+  case "$1" in
+    WEB_FILTER) ns_tell="Your company's network is blocking Theodore's service: $ns_host answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at $IT_URL." ;;
+    TLS_INTERCEPT) ns_tell="Your company's network inspects secure connections to $ns_host with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at $IT_URL." ;;
+    PROXY_AUTH) ns_next="tell the user the message below."; ns_tell="The proxy for $ns_host requires sign-in." ;;
+    *) ns_next="tell the user the message below."; ns_tell="Theodore could not reach $ns_host. Please check the internet connection." ;;
+  esac
+  status SETUP_FAILED 68 "cause $1: $ns_host ($3)." "$ns_next" "$ns_tell"
+}
+unexpected_activation_response() {
+  if edge_response "$WORK/headers"; then
+    network_status NETWORK "$activate_url" "sign-in (HTTP $http)"
+  fi
+  network_status WEB_FILTER "$activate_url" "sign-in"
+}
 fetch() { # url dest what
-  curl_host 3 "$1" -q -fsS --proto "$(proto "$1")" --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 -o "$2" \
-    >"$WORK/http" 2>"$WORK/err" && [ "$(cat "$WORK/http")" = 200 ] && return 0
-  rc=$?
+  curl_host 3 "$1" -q -sS --proto "$(proto "$1")" --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 \
+    -D "$WORK/headers" -o "$2" >"$WORK/http" 2>"$WORK/err"
+  rc=$?; http=$(cat "$WORK/http")
   cause=NETWORK
   case "$rc" in 35|51|53|58|59|60|77|83|90|91) cause=TLS_INTERCEPT ;; 23) cause=DISK ;; esac
-  # a 407 status, never the digits of a port in the URL curl quotes (127.0.0.1:64071)
-  { grep -qx 407 "$WORK/http" || grep -Eq '(^|[^0-9:])407([^0-9]|$)' "$WORK/err"; } 2>/dev/null && cause=PROXY_AUTH
+  if [ "$http" = 407 ] || grep -Eqi 'CONNECT.*[^0-9:]407([^0-9]|$)|HTTP code 407 from proxy after CONNECT' "$WORK/err"; then
+    cause=PROXY_AUTH
+  elif filter_response "$1" "$http" "$WORK/headers" "$2" ||
+       { ! edge_response "$WORK/headers" && ! in_sandbox && grep -Eqi 'CONNECT.*[^0-9:]403([^0-9]|$)|HTTP code 403 from proxy after CONNECT' "$WORK/err"; }; then
+    cause=WEB_FILTER
+  fi
+  case "$cause" in WEB_FILTER|TLS_INTERCEPT|PROXY_AUTH) network_status "$cause" "$1" "$3 could not be downloaded" ;; esac
+  [ "$rc" -eq 0 ] && [ "$http" = 200 ] && return 0
   case "$(cat "$WORK/http" 2>/dev/null)" in 3??) detail="it answered with a redirect, which is not followed" ;; *) detail="curl exit $rc, HTTP $(cat "$WORK/http" 2>/dev/null)" ;; esac
   if [ "$cause" = NETWORK ] && in_sandbox; then
     status SETUP_FAILED 68 "cause $cause: $3 could not be downloaded from $DL_BASE ($detail); this cloud workspace's network refuses or cannot resolve it." \
@@ -453,44 +522,83 @@ if [ -n "$CODE" ]; then
   pending="$HOME_DIR/state/activation.pending" answer="$WORK/activation.answer"
   ( umask 077; : > "$answer" )
   CURL_DATA=$body
-  http=$(curl_host 1 "$API_BASE/v1/device/activate" -q -sS --proto "$(proto "$API_BASE")" --connect-timeout 20 -m 60 -o "$answer" -H 'Content-Type: application/json' 2>/dev/null) || http=000
+  activate_url="$API_BASE/v1/device/activate"
+  http=$(curl_host 1 "$activate_url" -q -sS --proto "$(proto "$API_BASE")" --connect-timeout 20 -m 60 \
+    -D "$WORK/headers" -o "$answer" -H 'Content-Type: application/json' 2>"$WORK/err")
+  rc=$?
   CURL_DATA=
-  if [ "$http" = 200 ] && [ -s "$answer" ] && mv -f "$answer" "$pending"; then
-    say "this computer is signed in (the one-time code was accepted)"
-  elif [ "$http" = 200 ] && [ -s "$answer" ]; then
-    rm -f "$answer"
-    status SETUP_FAILED 68 "cause DISK: the one-time code was accepted but this computer could not save the login in $HOME_DIR/state." \
-      "the one-time code was accepted but this computer could not save the login (cause DISK); fix the folder's permissions and run the same line again within 30 minutes: the same code works again on this computer until it has been used." \
-      "Theodore could not save its login on this computer. Its folder may be protected; once that is fixed, the same install line works again for 30 minutes."
-  elif [ "$http" = 429 ] && grep -q '"rate_limited"' "$answer" 2>/dev/null; then
-    # The service's limit on sign-ins per account (or network) in an hour (W-16): the code was not used and is not
-    # wrong. Everything else installs; the last status says when to run the same line again.
-    RATE_WAIT=$(sed -n 's/.*Try again in \([0-9][0-9]*\) seconds.*/\1/p' "$answer" | head -n 1)
-    RATE_WAIT=$(( (${RATE_WAIT:-3600} + 59) / 60 ))
-    rm -f "$answer"
-    say "too many log-ins on this Theodore account in the last hour, so this computer is not signed in yet; the one-time code was not used (try again in $RATE_WAIT minutes)"
-    CODE=
-  elif [ "$http" = 409 ] && grep -q '"computer_limit"' "$answer" 2>/dev/null; then
-    # W-17: the account already has its maximum number of computers logged in. The code was not used (it works until
-    # it expires) and a browser sign-in would be refused the same way: no link. The answer holds no secret; the client
-    # turns it into the last status (login --refused), with the service's own message.
-    mv -f "$answer" "$WORK/activation.refused" && LIMIT_REFUSED=$WORK/activation.refused
-    say "the Theodore service did not log this computer in: this account already has its maximum number of computers logged in (the one-time code was not used); what to do follows at the end"
-    CODE=
-  elif [ "$http" = 000 ] || [ "${http#5}" != "$http" ]; then
-    rm -f "$answer"
-    case "$http" in 000) why="the Theodore service could not be reached" ;; *) why="the Theodore service answered HTTP $http" ;; esac
-    say "$why, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end"
-    CODE=
-  else
-    rm -f "$answer"
-    if [ -s "$pending" ]; then
-      say "the one-time code was not accepted (it was used already, by an earlier run of this installer); the login that run saved is kept"
-    else
-      say "the one-time code was not accepted (it may have expired or been used); if this computer is not logged in already, a login link follows at the end"
-    fi
-    CODE=
+  if [ "$http" = 407 ] || grep -Eqi 'CONNECT.*[^0-9:]407([^0-9]|$)|HTTP code 407 from proxy after CONNECT' "$WORK/err"; then
+    network_status PROXY_AUTH "$activate_url" "sign-in"
   fi
+  if filter_response "$activate_url" "$http" "$WORK/headers" "$answer" ||
+     grep -Eqi 'CONNECT.*(failed|refused|aborted)|HTTP code [45][0-9][0-9] from proxy after CONNECT' "$WORK/err"; then
+    unexpected_activation_response
+  fi
+  case "$rc:$http" in
+    0:*) ;;
+    51:*|60:*|83:*|90:*|91:*) network_status TLS_INTERCEPT "$activate_url" "sign-in" ;;
+    *) network_status NETWORK "$activate_url" "sign-in" ;;
+  esac
+  json=
+  case "$(response_header "$WORK/headers" content-type | tr 'A-Z' 'a-z')" in
+    application/json|application/json\;*)
+      # Match the first non-space byte, and require the object to end before accepting credential fields.
+      LC_ALL=C awk 'NF { if (!seen++) first=$0; last=$0 } END { exit !(first ~ /^[[:space:]]*\{/ && last ~ /\}[[:space:]]*$/) }' "$answer" && json=1 ;;
+  esac
+  case "$http" in
+    2??)
+      [ -n "$json" ] || unexpected_activation_response
+      for field in installation_id installation_secret entitlement_token; do
+        LC_ALL=C grep -Eq '"'"$field"'"[[:space:]]*:[[:space:]]*"[^"]+"' "$answer" ||
+          unexpected_activation_response
+      done
+      if mv -f "$answer" "$pending"; then
+        say "this computer is signed in (the one-time code was accepted)"
+      else
+        rm -f "$answer"
+        status SETUP_FAILED 68 "cause DISK: the one-time code was accepted but this computer could not save the login in $HOME_DIR/state." \
+          "the one-time code was accepted but this computer could not save the login (cause DISK); fix the folder's permissions and run the same line again within 30 minutes: the same code works again on this computer until it has been used." \
+          "Theodore could not save its login on this computer. Its folder may be protected; once that is fixed, the same install line works again for 30 minutes."
+      fi ;;
+    429)
+      [ -n "$json" ] && grep -Eq '"code"[[:space:]]*:[[:space:]]*"rate_limited"' "$answer" ||
+        unexpected_activation_response
+      # The service's limit on sign-ins per account (or network) in an hour (W-16): the code was not used and is not
+      # wrong. Everything else installs; the last status says when to run the same line again.
+      RATE_WAIT=$(sed -n 's/.*Try again in \([0-9][0-9]*\) seconds.*/\1/p' "$answer" | head -n 1)
+      RATE_WAIT=$(( (${RATE_WAIT:-3600} + 59) / 60 ))
+      rm -f "$answer"
+      say "too many log-ins on this Theodore account in the last hour, so this computer is not signed in yet; the one-time code was not used (try again in $RATE_WAIT minutes)"
+      CODE=
+    ;;
+    409)
+      [ -n "$json" ] && grep -Eq '"reason"[[:space:]]*:[[:space:]]*"computer_limit"' "$answer" ||
+        unexpected_activation_response
+      # W-17: the account already has its maximum number of computers logged in. The code was not used (it works until
+      # it expires) and a browser sign-in would be refused the same way: no link. The answer holds no secret; the client
+      # turns it into the last status (login --refused), with the service's own message.
+      mv -f "$answer" "$WORK/activation.refused" && LIMIT_REFUSED=$WORK/activation.refused
+      say "the Theodore service did not log this computer in: this account already has its maximum number of computers logged in (the one-time code was not used); what to do follows at the end"
+      CODE=
+    ;;
+    5??)
+      rm -f "$answer"
+      say "the Theodore service answered HTTP $http, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end"
+      CODE=
+    ;;
+    400)
+      [ -n "$json" ] && grep -Eq '"error"[[:space:]]*:[[:space:]]*"(invalid_grant|expired_token)"' "$answer" ||
+        unexpected_activation_response
+      rm -f "$answer"
+      if [ -s "$pending" ]; then
+        say "the one-time code was not accepted (it was used already, by an earlier run of this installer); the login that run saved is kept"
+      else
+        say "the one-time code was not accepted (it may have expired or been used); if this computer is not logged in already, a login link follows at the end"
+      fi
+      CODE= ;;
+    403) unexpected_activation_response ;;
+    *) network_status NETWORK "$activate_url" "sign-in (HTTP $http)" ;;
+  esac
 fi
 
 # --- 2. Python and the client, each against its pinned SHA-256 (the launcher's stage 1, the same files) ----------------

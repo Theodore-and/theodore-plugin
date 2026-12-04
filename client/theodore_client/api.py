@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import core
+from . import core, network_diagnosis
 from .contract import DELETE_CREDENTIAL_ON, DELETE_TOKEN_ON, API_ERRORS, ROUTES
 from .core import Status, quoted_launcher
 
@@ -191,6 +191,11 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
     neither a credential nor the download itself can be sent elsewhere. The redirect's own body is bounded too."""
 
     def http_error_302(self, req, fp, code, msg, headers):
+        try:
+            _check_response(req.full_url, code, headers, None, "binary")
+        except NetworkError:
+            fp.close()
+            raise
         return super().http_error_302(req, _BoundedBody(fp), code, msg, headers)
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
@@ -198,12 +203,11 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         newurl = urllib.parse.urljoin(req.full_url, newurl)
         if _origin(newurl) != _origin(req.full_url):
-            raise RedirectRefused(f"a redirect from {_origin(req.full_url)[1]} to another origin ({urllib.parse.urlsplit(newurl).scheme}://"
-                                  f"{urllib.parse.urlsplit(newurl).netloc}) was refused")
+            raise RedirectRefused("a redirect to another origin was refused")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
+class _NoRedirects(_Redirects):
     """For the installer's plugin document and archive: no redirect at all, not even on the same origin."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -232,12 +236,7 @@ _ADDRESS_LOCK = threading.Lock()
 OWN_BASES: list[str] = []      # bases known before launcher.json exists (the installer's --dl-base)
 
 
-def _domain(host: str) -> str:
-    """A name's last two labels (its registrable domain for Theodore's hosts); an address stays itself."""
-    host = (host or "").lower().rstrip(".")
-    if not host or host.replace(".", "").isdigit() or ":" in host:
-        return host
-    return ".".join(host.split(".")[-2:])
+_domain = network_diagnosis.domain
 
 
 def _own_host(host: str) -> bool:
@@ -512,15 +511,27 @@ def _opener(redirects: bool = True):
     return opener
 
 
-def _network_error(exc: Exception) -> NetworkError:
+def _network_error(exc: Exception, url: str = "") -> NetworkError:
     reason = getattr(exc, "reason", exc)
-    text = str(reason) or reason.__class__.__name__
-    if isinstance(reason, ssl.SSLError) or "CERTIFICATE_VERIFY_FAILED" in text or "certificate" in text.lower():
-        return NetworkError(text, "TLS_INTERCEPT")
-    # 407 as a status code, never the digits of a port in a URL (127.0.0.1:64071)
-    if re.search(r"(?<![\d:])407(?!\d)", text) or "Proxy Authentication" in text:
-        return NetworkError(text, "PROXY_AUTH")
-    return NetworkError(text, "NETWORK")
+    text = " ".join(str(reason).split())
+    # Exception messages can quote URLs from a proxy or redirect.
+    text = re.sub(r"""((?:[\w+.-]+:)?//)[^/\s@'"<>]+@""", r"\1", text)
+    text = re.sub(r"""\?[^\s'"<>]*""", "", text)
+    text = core.scrub_secrets(text)
+    host = network_diagnosis.hostname(url)
+    detail = f"could not connect to {host}: {text or type(reason).__name__}"[:200]
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        issuer = network_diagnosis.issuer_cn(reason)
+        issued = f", issued by '{issuer}'" if issuer else ""
+        detail = f"{host} certificate verification failed{issued}"
+        if text:
+            detail += f": {text}"
+        return NetworkError(detail[:200], "TLS_INTERCEPT")
+    if re.match(r"Tunnel connection failed: 407\b", text, re.I):
+        return NetworkError(detail, "PROXY_AUTH")
+    if not sandbox_blocked(text) and re.match(r"Tunnel connection failed: 403\b", text, re.I):
+        return NetworkError(f"{host} refused the proxy tunnel: {text}"[:200], "WEB_FILTER")
+    return NetworkError(detail)
 
 
 # Through a proxy, a new connection can take far longer than a direct one: ChatGPT Work's proxy spends 7 to 10 s on
@@ -558,20 +569,49 @@ ERROR_LIMIT = 64 << 10           # an error answer is a short JSON object
 DOWNLOAD_LIMIT = 2 << 30         # a download without a published size (none comes near it)
 
 
-def _read_bounded(response, limit: int) -> bytes:
-    """The whole body, or TooLarge when it is (or says it is) longer than `limit`; never more than limit + 1 bytes read."""
+def _expected_kind(url: str, headers: dict | None, expected: str | None) -> str:
+    if expected:
+        return expected
+    accept = next((value.lower() for key, value in (headers or {}).items() if key.lower() == "accept"), "")
+    for mime, kind in (("application/zip", "zip"), ("image/jpeg", "jpeg"), ("application/json", "json"),
+                       ("text/markdown", "markdown")):
+        if accept.startswith(mime):
+            return kind
+    return "json" if urllib.parse.urlsplit(url).path.endswith(".json") else "binary"
+
+
+def _check_response(url: str, status: int, headers, prefix: bytes | None, expected: str) -> None:
+    if status == 407:
+        raise NetworkError("the proxy asks for authentication (HTTP 407)", "PROXY_AUTH")
+    diagnosis = network_diagnosis.classify(url, status, headers, prefix, expected)
+    if diagnosis:
+        raise NetworkError(diagnosis.detail, diagnosis.cause)
+
+
+def _read_bounded(response, limit: int, url: str, status: int, expected: str, method: str = "GET") -> bytes:
+    """Check a fixed-size prefix before enforcing the caller's body limit."""
+    if status == 407:
+        _check_response(url, status, response.headers, None, expected)
+    prefix = response.read(network_diagnosis.PREFIX_LIMIT) or b""
+    _check_response(url, status, response.headers, prefix if method != "HEAD" else None, expected)
     declared = str(response.headers.get("Content-Length") or "") if response.headers is not None else ""
-    if declared.isdigit() and int(declared) > limit:
+    if len(prefix) > limit or (declared.isdigit() and int(declared) > limit):
         raise TooLarge(limit)
-    raw = response.read(limit + 1) or b""
+    raw = prefix + (response.read(limit + 1 - len(prefix)) or b"")
     if len(raw) > limit:
         raise TooLarge(limit)
+    if (expected == "json" and raw and (200 <= status < 300 or 400 <= status < 500)
+            and not network_diagnosis.from_theodore_edge(response.headers)):
+        try:
+            json.loads(raw)
+        except ValueError:
+            raise NetworkError(f"{network_diagnosis.hostname(url)} returned invalid JSON", "WEB_FILTER") from None
     return raw
 
 
 def request(method: str, url: str, *, bearer: str | None = None, body=None, headers: dict | None = None,
             timeout: float = 20.0, redirects: bool = True, limit: int | None = None, exact_timeout: bool = False,
-            learn_refusals: bool = True):
+            learn_refusals: bool = True, expected: str | None = None):
     """One HTTP exchange. Returns (status, headers, bytes) for 2xx and 304; raises ApiError or NetworkError.
     Every body is bounded: a success body longer than `limit` (DEFAULT_LIMIT when not given), or an error body longer
     than ERROR_LIMIT, raises TooLarge and is not read further. A `body` given as bytes is sent as it is (JSON).
@@ -586,18 +626,18 @@ def request(method: str, url: str, *, bearer: str | None = None, body=None, head
         hdrs["Authorization"] = f"Bearer {bearer}"
     hdrs.update(headers or {})
     req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+    kind = _expected_kind(url, headers, expected)
     try:
         with _opener(redirects).open(req, timeout=timeout if exact_timeout else _timeout(url, timeout)) as resp:
-            return resp.status, resp.headers, _read_bounded(resp, DEFAULT_LIMIT if limit is None else limit)
+            return resp.status, resp.headers, _read_bounded(resp, DEFAULT_LIMIT if limit is None else limit, url, resp.status, kind, method)
     except urllib.error.HTTPError as exc:
-        if exc.code == 304:
-            return 304, exc.headers, b""
-        if exc.code == 407:
-            raise NetworkError("the proxy asks for authentication (HTTP 407)", "PROXY_AUTH") from None
-        raise _api_error(exc.code, _read_bounded(exc, ERROR_LIMIT), exc.headers, "Authorization" in hdrs and learn_refusals, url,
-                         bearer) from None
+        with exc:
+            if exc.code == 304:
+                return 304, exc.headers, b""
+            raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, kind, method)
+        raise _api_error(exc.code, raw, exc.headers, "Authorization" in hdrs and learn_refusals, url, bearer) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ssl.SSLError, OSError) as exc:
-        raise _network_error(exc) from None
+        raise _network_error(exc, url) from None
 
 
 def _api_error(http_status: int, raw: bytes, headers, signed: bool, url: str, bearer: str | None) -> ApiError:
@@ -673,24 +713,27 @@ def url_for(route: str, query: dict | None = None, **params) -> str:
 
 def call(route: str, *, bearer: str | None = None, body=None, query: dict | None = None, headers: dict | None = None,
          timeout: float = 20.0, redirects: bool = True, limit: int | None = None, exact_timeout: bool = False,
-         learn_refusals: bool = True, pool: "KeptAlive | None" = None, **params):
+         learn_refusals: bool = True, pool: "KeptAlive | None" = None, expected: str | None = None, **params):
     """`pool`: send it on one of the pool's kept-alive connections (KeptAlive), with the same answers and failures."""
     method, _template, needs_auth = ROUTES[route]
     if needs_auth and not bearer:
         raise sign_in_required()
     pool = pool or DEFAULT_POOL
     send = request if pool is None else pool.request
+    if expected is None:
+        expected = {"guide": "markdown", "guide_section": "markdown", "guide_specimen": "jpeg",
+                    "guide_batch": "zip"}.get(route, "json")
     return send(method, url_for(route, query, **params), bearer=bearer if needs_auth else None, body=body,
                 headers=headers, timeout=timeout, redirects=redirects, limit=limit, exact_timeout=exact_timeout,
-                learn_refusals=learn_refusals)
+                learn_refusals=learn_refusals, expected=expected)
 
 
 def call_json(route: str, **kwargs):
-    status, headers, raw = call(route, **kwargs)
+    status, _headers, raw = call(route, expected="json", **kwargs)
     if not raw:
         return {}
     try:
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(raw)
     except ValueError:
         raise core.internal(f"the Theodore API answered {route} with something that is not JSON (HTTP {status}).") from None
 
@@ -838,7 +881,7 @@ class KeptAlive:
         try:
             return self._open(route, timeout), False, now
         except (OSError, http.client.HTTPException) as exc:
-            raise _network_error(exc) from None
+            raise _network_error(exc, f"{route[0]}://{route[1]}") from None
 
     def _drop_idle(self, route: tuple, since: float) -> None:
         """Close this route's idle connections idle since `since` or longer: one of them proved closed by the remote
@@ -897,13 +940,13 @@ class KeptAlive:
 
     def request(self, method: str, url: str, *, bearer: str | None = None, body=None, headers: dict | None = None,
                 timeout: float = 20.0, redirects: bool = True, limit: int | None = None, exact_timeout: bool = False,
-                learn_refusals: bool = True, again: bool | None = None):
+                learn_refusals: bool = True, again: bool | None = None, expected: str | None = None):
         """request() on a kept-alive connection: the same arguments, answers and failures. `again`: the request may
         be sent a second time when a reused connection turns out closed (default: GET and HEAD only)."""
         route = self._route(url)
         if route is None:
             return request(method, url, bearer=bearer, body=body, headers=headers, timeout=timeout, redirects=redirects,
-                           limit=limit, exact_timeout=exact_timeout, learn_refusals=learn_refusals)
+                           limit=limit, exact_timeout=exact_timeout, learn_refusals=learn_refusals, expected=expected)
         data = None
         hdrs = {"User-Agent": core.user_agent(), "Accept": "application/json, text/markdown;q=0.9, */*;q=0.1"}
         if body is not None:
@@ -931,36 +974,36 @@ class KeptAlive:
                     self._drop_idle(route, since)
                     fresh = True
                     continue
-                raise _network_error(exc) from None
+                raise _network_error(exc, url) from None
             except (OSError, http.client.HTTPException) as exc:
                 connection.close()
-                raise _network_error(exc) from None
+                raise _network_error(exc, url) from None
             break
         return self._answer(route, connection, response, method, url, hdrs, redirects, limit, timeout, exact_timeout,
-                            learn_refusals, bearer, body, headers)
+                            learn_refusals, bearer, body, headers, expected)
 
     def _answer(self, route, connection, response, method, url, hdrs, redirects, limit, timeout, exact_timeout,
-                learn_refusals, bearer, body, headers):
+                learn_refusals, bearer, body, headers, expected):
         status = response.status
         try:
             if status == 304:
                 response.read()
                 self._give(route, connection, response)
                 return 304, response.headers, b""
+            kind = _expected_kind(url, headers, expected)
+            _check_response(url, status, response.headers, None, kind)
             if 300 <= status < 400:             # not followed here: request() answers it, with its redirect rules
                 connection.close()
                 return request(method, url, bearer=bearer, body=body, headers=headers, timeout=timeout, redirects=redirects,
-                               limit=limit, exact_timeout=exact_timeout, learn_refusals=learn_refusals)
-            if status == 407:
-                connection.close()
-                raise NetworkError("the proxy asks for authentication (HTTP 407)", "PROXY_AUTH")
-            raw = _read_bounded(response, (DEFAULT_LIMIT if limit is None else limit) if 200 <= status < 300 else ERROR_LIMIT)
-        except TooLarge:
+                               limit=limit, exact_timeout=exact_timeout, learn_refusals=learn_refusals, expected=expected)
+            bound = (DEFAULT_LIMIT if limit is None else limit) if 200 <= status < 300 else ERROR_LIMIT
+            raw = _read_bounded(response, bound, url, status, kind, method)
+        except (TooLarge, NetworkError):
             connection.close()
             raise
         except (OSError, http.client.HTTPException) as exc:
             connection.close()
-            raise _network_error(exc) from None
+            raise _network_error(exc, url) from None
         self._give(route, connection, response)
         if 200 <= status < 300:
             return status, response.headers, raw
@@ -1014,11 +1057,11 @@ def _download_once(url: str, dest: Path, *, sha256: str, bearer: str | None = No
     bound = size or DOWNLOAD_LIMIT
     try:
         with _opener(redirects).open(req, timeout=_timeout(url, timeout)) as resp, open(part, "wb") as out:
+            _check_response(url, resp.status, resp.headers, None, "binary")
+            block = resp.read(network_diagnosis.PREFIX_LIMIT)
+            _check_response(url, resp.status, resp.headers, block, "binary")
             total = size or int(resp.headers.get("Content-Length") or 0)
-            while True:
-                block = resp.read(1 << 18)
-                if not block:
-                    break
+            while block:
                 if done + len(block) > bound:         # longer than published: refused, not read further
                     out.close()
                     _unlink(part)
@@ -1028,24 +1071,20 @@ def _download_once(url: str, dest: Path, *, sha256: str, bearer: str | None = No
                 done += len(block)
                 if progress and total:
                     progress(done * 100.0 / total)
+                block = resp.read(1 << 18)
     except urllib.error.HTTPError as exc:
         _unlink(part)
-        if exc.code == 407:
-            raise NetworkError("the proxy asks for authentication (HTTP 407)", "PROXY_AUTH") from None
-        raw = _read_bounded(exc, ERROR_LIMIT)
-        code, err = f"http_{exc.code}", None
-        try:
-            err = json.loads(raw.decode("utf-8")).get("error")
-            code = err.get("code", code) if isinstance(err, dict) else (err or code)
-        except (ValueError, AttributeError):
-            pass
-        if "Authorization" in hdrs:
-            _signed_out(exc.code, str(code), url, isinstance(err, dict))
-        raise ApiError(exc.code, str(code), "", exc.headers.get("Retry-After")) from None
+        with exc:
+            raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, "binary")
+        error = _api_error(exc.code, raw, exc.headers, "Authorization" in hdrs, url, bearer)
+        raise ApiError(error.http_status, error.code, "", error.retry_after) from None
+    except NetworkError:
+        _unlink(part)
+        raise
     except OSError as exc:
         _unlink(part)
         if isinstance(exc, (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ssl.SSLError)):
-            raise _network_error(exc) from None
+            raise _network_error(exc, url) from None
         raise setup_failed("DISK", f"could not write {dest.name}: {exc}") from None
     if digest.hexdigest() != sha256.lower():
         _unlink(part)
@@ -1072,11 +1111,16 @@ def sign_in_required(detail: str = "this computer is not signed in to Theodore."
                   "Theodore needs a one-time sign-in on this computer. I am starting it.")
 
 
+def setup_network_failed(error: NetworkError, what: str) -> Status:
+    detail = f"{error.detail} ({what})" if error.cause in network_diagnosis.DIAGNOSTIC_CAUSES else f"{what} ({error.detail})"
+    return setup_failed(error.cause, detail)
+
+
 def setup_failed(cause: str, detail: str) -> Status:
+    if cause in network_diagnosis.DIAGNOSTIC_CAUSES:
+        return _diagnosis_status("SETUP_FAILED", cause, detail)
     nexts = {
         "NETWORK": "check the internet connection, then run the same command again.",
-        "TLS_INTERCEPT": "this network inspects HTTPS with a certificate this computer does not trust. Ask the user to have "
-                         "their IT team install the company root certificate, or to try another network; then run the same command again.",
         "PROXY_AUTH": "the network proxy asks for a sign-in. Ask the user to sign in to the proxy (opening any website in a "
                       "browser usually does it), then run the same command again.",
         "DISK": f"free disk space or make {core.home().root} writable, then run the same command again.",
@@ -1091,7 +1135,6 @@ def setup_failed(cause: str, detail: str) -> Status:
                          f"{quoted_launcher()} hosts settings --remove).")
     tells = {
         "NETWORK": "Theodore could not download its files. Please check the internet connection.",
-        "TLS_INTERCEPT": "This network inspects secure connections and blocked Theodore's download. Your IT team can fix it by installing the company certificate.",
         "PROXY_AUTH": "The network proxy needs you to sign in before Theodore can download its files.",
         "DISK": "Theodore could not write its files. The disk may be full or the folder protected.",
         "HASH_MISMATCH": "A Theodore download arrived damaged. I am trying again.",
@@ -1105,6 +1148,17 @@ def setup_failed(cause: str, detail: str) -> Status:
     return status
 
 
+def _diagnosis_status(name: str, cause: str, detail: str) -> Status:
+    # The attempted host comes first in diagnosis details, including in persisted setup failures.
+    host, _, evidence = detail.partition(" ")
+    issued = re.match(r"certificate verification failed, issued by '([^']+)'", evidence)
+    message = network_diagnosis.user_message(cause, host, issued[1] if issued else "")
+    next_step = "tell the user the message below, word for word; nothing else is needed from them now."
+    status = Status(name, f"cause {cause}: {detail}", next_step, message)
+    status.cause = cause
+    return status
+
+
 def offline(error: NetworkError, what: str) -> Status:
     status = _offline(error, what)
     status.cause = error.cause
@@ -1114,7 +1168,9 @@ def offline(error: NetworkError, what: str) -> Status:
 def _offline(error: NetworkError, what: str) -> Status:
     if error.cause == "LOCAL_FAULT":
         return core.internal(f"{what}: {error.detail}")
-    if error.cause in ("TLS_INTERCEPT", "PROXY_AUTH"):
+    if error.cause in network_diagnosis.DIAGNOSTIC_CAUSES:
+        return _diagnosis_status("OFFLINE", error.cause, f"{error.detail} ({what})")
+    if error.cause == "PROXY_AUTH":
         failed = setup_failed(error.cause, f"{what}: {error.detail}")
         return Status("OFFLINE", failed.summary, failed.next_step, failed.tell_user)
     if sandbox_blocked(error.detail):

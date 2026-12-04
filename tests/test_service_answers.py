@@ -7,11 +7,13 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import CLIENT_DIR  # noqa: E402
 
 sys.path.insert(0, str(CLIENT_DIR))
+from theodore_client import api, core
 from theodore_client.service import tools  # noqa: E402
 
 
@@ -59,6 +61,17 @@ class LastJson(unittest.TestCase):
                                                    "pictures": [{"slide": "s011", "path": "/w/p.png"}]}, indent=2)
         self.assertEqual(tools.pending_of(text), [{"kind": "picture", "slide": "s012"}])
         self.assertEqual(tools.pictures_of(["apply", "/w/deck"], text), ["/w/p.png"])
+
+
+def test_service_relays_the_filter_status_without_forgetting_held_texts():
+    service, call = mock.Mock(), mock.Mock()
+    with mock.patch.object(core, "refused", return_value=False):
+        status = api.offline(api.NetworkError("api.theodoreand.ai", "WEB_FILTER"), "fetch the guide")
+        assert tools._status(service, call, status) == 71
+    printed = call.out.call_args.args[0]
+    assert "THEODORE OFFLINE: cause WEB_FILTER" in printed
+    assert "TELL THE USER:" in printed and "/docs/IT-ADMINS.md" in printed
+    service.texts.forget.assert_not_called()
 
 
 if __name__ == "__main__":
