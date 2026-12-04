@@ -30,7 +30,6 @@ from pathlib import Path
 
 
 def write_denied(error: OSError) -> bool:
-    """The state folder cannot be written here (a sandbox, a read-only volume): the call runs without a service."""
     return isinstance(error, PermissionError) or error.errno == errno.EROFS
 
 IS_WINDOWS = os.name == "nt"
@@ -46,6 +45,14 @@ START_WAIT_S = float(os.environ.get("THEODORE_SERVICE_START_WAIT") or 5.0)
 
 class Unreachable(Exception):
     """No service answers at the endpoint service.json names (or there is no service.json)."""
+
+
+class StateUnavailable(Unreachable):
+    """A startup file or directory under state cannot be opened for writing."""
+
+    def __init__(self, error: OSError):
+        super().__init__(str(error))
+        self.error = error
 
 
 # --- identity and places ------------------------------------------------------------------------------------------------
@@ -199,7 +206,7 @@ class StartLock:
 
     def __init__(self, home: Path):
         self.home = Path(home)
-        self._file = FileLock(run_dir(home) / START_LOCK)
+        self._file = FileLock(service_json_path(home).with_name(START_LOCK))
         self._mutex = None
 
     def __enter__(self):
@@ -207,8 +214,14 @@ class StartLock:
         if IS_WINDOWS:
             self._mutex = _windows_mutex(f"Local\\theodore-start-{id16(self.home)}", 15.0)
         try:
-            if not self._file.acquire(max(0.0, deadline - time.monotonic())):
-                raise Unreachable("another process holds the start lock")
+            try:
+                run_dir(self.home)
+                if not self._file.acquire(max(0.0, deadline - time.monotonic())):
+                    raise Unreachable("another process holds the start lock")
+            except OSError as exc:
+                if not write_denied(exc):
+                    raise
+                raise StateUnavailable(exc) from exc
         except BaseException:
             self.__exit__(None, None, None)
             raise
@@ -488,32 +501,30 @@ def ensure(home: Path, *, start: bool = True, wait: float | None = None, env: di
         raise Unreachable("no service is running")
     if _start_failed_recently(home):
         raise Unreachable("a start of the service failed less than 10 minutes ago")
-    try:
-        with StartLock(home):
+    with StartLock(home):
+        record = read_service_json(home)
+        if record is not None and pid_alive(record.get("pid")):
+            try:
+                return record, connect(record)
+            except Unreachable:
+                pass
+        stale = record
+        spawn_detached(service_command(home)[0], home, env)
+        deadline = time.monotonic() + (START_WAIT_S if wait is None else wait)
+        while time.monotonic() < deadline:
             record = read_service_json(home)
-            if record is not None and pid_alive(record.get("pid")):
-                try:
-                    return record, connect(record)
-                except Unreachable:
-                    pass
-            stale = record
-            spawn_detached(service_command(home)[0], home, env)
-            deadline = time.monotonic() + (START_WAIT_S if wait is None else wait)
-            while time.monotonic() < deadline:
-                record = read_service_json(home)
-                if record is not None and record != stale and pid_alive(record.get("pid")):
-                    with contextlib.suppress(Unreachable):
-                        found = record, connect(record)
-                        with contextlib.suppress(OSError):
-                            (home / "state" / "run" / START_FAILED).unlink()
-                        return found
-                time.sleep(START_POLL_S)
-            with contextlib.suppress(OSError):
-                (run_dir(home) / START_FAILED).write_text(str(int(time.time())))
-    except OSError as exc:
-        if not write_denied(exc):
-            raise
-        raise Unreachable("permission denied starting the service") from None
+            if record is not None and record != stale and pid_alive(record.get("pid")):
+                with contextlib.suppress(Unreachable):
+                    found = record, connect(record)
+                    with contextlib.suppress(OSError):
+                        (home / "state" / "run" / START_FAILED).unlink()
+                    return found
+            time.sleep(START_POLL_S)
+        try:
+            (run_dir(home) / START_FAILED).write_text(str(int(time.time())))
+        except OSError as exc:
+            if write_denied(exc):
+                raise StateUnavailable(exc) from exc
     raise Unreachable("the service did not start in time")
 
 

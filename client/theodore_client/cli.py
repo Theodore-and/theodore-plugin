@@ -383,7 +383,12 @@ def _main(argv: list[str]) -> int:
     _newest_launcher()
     if argv[:1] and argv[0] in ("pptx", "guide", "specimen", "search", "skill", "wait"):
         from .service import shell                  # through the running service; None: run here, as before
-        code = shell.run(argv)
+        try:
+            code = shell.run(argv)
+        except OSError as exc:
+            status = core.internal(f"the Theodore service could not be started: {exc}")
+            status.auto_report = False
+            return core.emit(status)
         if code is not None:
             return code
     if argv[:1] and argv[0] in ("pptx", "guide", "specimen", "search", "skill"):
@@ -471,7 +476,8 @@ def _checks_itself(argv: list[str]) -> bool:
 
 def _run(argv: list[str]) -> int:
     try:
-        code = _dispatch(argv)
+        with core.read_only_scope(bool(argv) and argv[0] in core.READ_ONLY_VERBS):
+            code = _dispatch(argv)
         if core.refused():          # learned on the way and not answered yet (a job, a swallowed refusal)
             return core.emit(account.refusal_status())
         return code

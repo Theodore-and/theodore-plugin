@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import errno
 import json
 import os
@@ -22,6 +23,36 @@ IS_WINDOWS = os.name == "nt"
 
 def write_denied(error: OSError) -> bool:
     return isinstance(error, PermissionError) or error.errno == errno.EROFS
+
+
+READ_ONLY_VERBS = ("guide", "specimen", "search")
+_READ_ONLY = contextvars.ContextVar("read_only_call", default=False)
+
+
+def read_only_tool(tool: str, args, params: dict) -> bool:
+    if tool == "theodore":
+        return bool(args) and args[0] in READ_ONLY_VERBS
+    if tool == "chat":
+        return params.get("action") in (*READ_ONLY_VERBS, "begin", "list")
+    return tool in (*READ_ONLY_VERBS, "list")
+
+
+@contextlib.contextmanager
+def read_only_scope(enabled: bool):
+    token = _READ_ONLY.set(enabled)
+    try:
+        yield
+    finally:
+        _READ_ONLY.reset(token)
+
+
+def read_only_call() -> bool:
+    return _READ_ONLY.get()
+
+
+def read_only_state_error(error: OSError) -> bool:
+    """Use at a state-file write boundary, where the operation is known even if the OS gives no filename."""
+    return read_only_call() and write_denied(error)
 
 
 class LazyModule:
@@ -1262,7 +1293,7 @@ def read_text(path: Path) -> str:
         return ""
 
 
-def read_json(path: Path, default=None):
+def read_json(path: Path, default=None, *, strict_permissions: bool = False):
     # On Windows a read that meets a writer's replace is refused for a moment (PermissionError); retried, so that a
     # job's state file is never mistaken for a missing one (which reads as "the job died").
     deadline = time.monotonic() + 2.0
@@ -1273,8 +1304,14 @@ def read_json(path: Path, default=None):
             if IS_WINDOWS and time.monotonic() < deadline:
                 time.sleep(0.02)
                 continue
+            if strict_permissions:
+                raise
             return {} if default is None else default
-        except (OSError, ValueError):
+        except OSError as exc:
+            if strict_permissions and write_denied(exc):
+                raise
+            return {} if default is None else default
+        except ValueError:
             return {} if default is None else default
 
 

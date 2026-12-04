@@ -370,7 +370,7 @@ class PptxManual:
             wait = 15.0
             if core.is_loopback_api() and os.environ.get("THEODORE_TEST_UPDATE_WAIT"):
                 wait = float(os.environ["THEODORE_TEST_UPDATE_WAIT"])
-            install.guide_check_updates(force=first, wait=wait, timeout=20.0 if first else 3.0)
+            install.check_updates(force=first, wait=wait, timeout=20.0 if first else 3.0)
         version = install.selected_engine()          # the global pin's instructions when pinned: they belong to that engine
         if not version:
             raise _engine_downloading(downloading)
@@ -535,7 +535,7 @@ def _guide_pptx(part: int, whole: bool = False, opening: bool = True, notices: b
     from .service import texts
     manual = PptxManual.prepare(role, check=True)
     got = manual.fetch(texts.current())
-    _heartbeat(manual.version)      # at most hourly; the request above already refused a revoked device
+    _heartbeat(manual.version)
     sys.stdout.write(manual.document(got, part=part, whole=whole, opening=opening, notices=notices, pointers=pointers,
                                      bindings=reader_bindings(bindings) or "launcher"))
     sys.stdout.flush()
@@ -902,15 +902,20 @@ def specimen(files: list[str], sheet: str | None = None) -> int:
 def _heartbeat(engine_version: str) -> None:
     if core.now() - float(install.update_state().get("last_heartbeat") or 0) < 3600:
         return
-    if not (cred := credentials.load()) or not install.note_heartbeat():
+    if not (cred := credentials.load()):
         return
+    install.note_heartbeat()
     body = {"engine_version": engine_version, "plugin_version": core.plugin_version(),
             "client_version": __version__, "host": core.host_name()}
     try:
         api.call("heartbeat", bearer=cred["installation_secret"], body=body, timeout=2.0)
-    except (api.ApiError, api.NetworkError):
-        return
-    outbox.flush()          # the service answered: reports kept for later go now (a few seconds at most; never raises)
+    except api.ApiError as err:
+        if core.read_only_call() and (err.http_status < 500 or core.refused() or err.code == "service_disabled"):
+            raise api.status_from(err, "heartbeat") from None
+    except api.NetworkError:
+        pass
+    else:
+        outbox.flush()
 
 
 # --- reports and preferences -------------------------------------------------------------------------------------------------

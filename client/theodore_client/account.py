@@ -137,9 +137,13 @@ def remember_automatic_reports_off() -> None:
 
 
 def delete_token() -> None:
-    with core.lock("entitlement", timeout=30):      # never between a refresh's read and its write
-        core.remove_tree(_token_path())
-        core.remove_tree(core.home().state / "chat" / "state" / "entitlement.json")   # a chat command's copy (chatbuild)
+    try:
+        with core.lock("entitlement", timeout=30):      # never between a refresh's read and its write
+            core.remove_tree(_token_path())
+            core.remove_tree(core.home().state / "chat" / "state" / "entitlement.json")   # a chat command's copy (chatbuild)
+    except OSError as exc:
+        if not core.read_only_state_error(exc):
+            raise
 
 
 def release_hint() -> dict:
@@ -251,7 +255,12 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
         raise core.internal("the licence refresh answer has no entitlement token.")
     release = answer.get("release") or {}
     switch = answer.get("auto_report_enabled", release.get("auto_report_enabled"))
-    save_token(token, release, switch if isinstance(switch, bool) else None, asked_at)
+    core.register_secret(token)
+    try:
+        save_token(token, release, switch if isinstance(switch, bool) else None, asked_at)
+    except OSError as exc:
+        if not core.read_only_state_error(exc):
+            raise
     try:            # usage counts: on only when this answer says usage_enabled: true (absent is an older server: off)
         from . import usage
         usage.remember(answer.get("usage_enabled"), asked_at)
@@ -265,7 +274,11 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
     if nudge_updates and (release.get("update_required") or release.get("kill") or (release.get("latest_version") and release["latest_version"] != engine)):
         # the channel moved: let the next guide check the manifest now instead of waiting out the six hours
         from . import install          # imported here: install imports this module
-        install.nudge_update(release.get("latest_version") or None)
+        try:
+            install.nudge_update(release.get("latest_version") or None)
+        except OSError as exc:
+            if not core.read_only_state_error(exc):
+                raise
     return answer
 
 
@@ -328,6 +341,19 @@ def licence_check_job(name: str = BACKGROUND_CHECK_JOB) -> int:
     return 0
 
 
+def _required_refresh(timeout: float, *, nudge_updates: bool = True) -> tuple[str | None, dict]:
+    try:
+        answer = refresh(timeout=timeout, nudge_updates=nudge_updates)
+    except api.ApiError as error:
+        if error.code in DELETE_CREDENTIAL_ON and not core.read_only_call():
+            raise login_start("this device was signed out; it needs to sign in again.") from None
+        raise api.status_from(error, "licence check") from None
+    if core.read_only_call():
+        token = answer["entitlement_token"]
+        return token, decode_claims(token)
+    return stored_token()
+
+
 def require(feature: str, *, allow_refresh: bool = True) -> dict:
     """The claims of a valid entitlement that covers `feature`, refreshing past `rfa` when the network allows.
 
@@ -353,12 +379,7 @@ def require(feature: str, *, allow_refresh: bool = True) -> dict:
         stale = expired or now >= float(claims.get("rfa") or 0)
         if expired or ending or (stale and allow_refresh):
             try:
-                refresh(timeout=8.0 if token and now < float(claims.get("exp") or 0) else 20.0)
-                token, claims = stored_token()
-            except api.ApiError as error:
-                if error.code in DELETE_CREDENTIAL_ON:
-                    raise login_start("this device was signed out; it needs to sign in again.") from None
-                raise api.status_from(error, "licence check") from None
+                token, claims = _required_refresh(8.0 if token and not expired else 20.0)
             except api.NetworkError as error:
                 if not token or now >= float(claims.get("exp") or 0):
                     if error.cause == "LOCAL_FAULT":
@@ -376,10 +397,18 @@ def require(feature: str, *, allow_refresh: bool = True) -> dict:
                 from . import usage
                 if usage.should_ask():
                     usage.note_asking()
-                    refresh(timeout=8.0, nudge_updates=False)
+                    if core.read_only_call():
+                        token, claims = _required_refresh(8.0, nudge_updates=False)
+                    else:
+                        refresh(timeout=8.0, nudge_updates=False)
+            except Status:
+                if core.read_only_call():
+                    raise
+                core.log("usage: first refresh not made (Status)")
             except Exception as exc:        # noqa: BLE001  never in the way of the licence
                 core.log(f"usage: first refresh not made ({exc.__class__.__name__})")
-            token, claims = stored_token()  # a refresh that signed this device out removed the token: log in again
+            if not core.read_only_call():
+                token, claims = stored_token()  # a refresh that signed this device out removed the token: log in again
     if not token:
         raise login_start()
     if now >= float(claims.get("exp") or 0):

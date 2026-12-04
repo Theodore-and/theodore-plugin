@@ -91,6 +91,8 @@ def run(argv: list[str]) -> int | None:
     try:
         client.connect(start=True)
     except endpoint.Unreachable as exc:
+        if isinstance(exc, endpoint.StateUnavailable) and argv[0] not in core.READ_ONLY_VERBS:
+            raise exc.error
         core.log(f"front: no Theodore service ({exc}); running here")
         return None
     env = {k: v for k, v in os.environ.items() if context.ALLOWED.match(k) and k not in context.FIXED}
@@ -106,7 +108,9 @@ def run(argv: list[str]) -> int | None:
         frame["stdin"] = stdin
     try:
         client.send_call(frame)
-    except endpoint.Unreachable:
+    except endpoint.Unreachable as exc:
+        if isinstance(exc, endpoint.StateUnavailable) and argv[0] not in core.READ_ONLY_VERBS:
+            raise exc.error
         return None
     try:
         while not done.wait(0.5):
@@ -119,7 +123,8 @@ def run(argv: list[str]) -> int | None:
     client.close()
     if "error" in result:
         error = result["error"]
-        if error.get("code") in ("SHUTTING_DOWN",):
+        if error.get("code") == "SHUTTING_DOWN" or (
+                error.get("code") == "START_STATE_UNAVAILABLE" and argv[0] in core.READ_ONLY_VERBS):
             return None
         if out is not None and id(out) not in gone:
             put(out, console_text(f"THEODORE INTERNAL: the Theodore service refused the command ({error.get('code')}: "

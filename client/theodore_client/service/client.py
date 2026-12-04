@@ -190,6 +190,8 @@ class ServiceClient:
             try:
                 started = time.monotonic() - start >= RECONNECT_FOR_S
                 return self.connect(start=started)
+            except endpoint.StateUnavailable:
+                raise
             except endpoint.Unreachable:
                 if time.monotonic() - start >= RECONNECT_FOR_S + endpoint.START_WAIT_S:
                     return None
@@ -199,7 +201,13 @@ class ServiceClient:
 
     def _resend(self, frames_: list[dict], mark: bool = True) -> None:
         def run() -> None:
-            conn = self._connect_with_backoff()
+            try:
+                conn = self._connect_with_backoff()
+            except (endpoint.StateUnavailable, OSError) as exc:
+                code = "START_STATE_UNAVAILABLE" if isinstance(exc, endpoint.StateUnavailable) else "START_FAILED"
+                for frame in frames_:
+                    self.on_frame({"t": "error", "id": frame["id"], "code": code, "message": str(exc)})
+                return
             for frame in frames_:
                 frame = {**frame, "resend": True} if mark else frame
                 if conn is None:

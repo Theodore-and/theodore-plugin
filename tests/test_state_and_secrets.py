@@ -66,7 +66,8 @@ class UpdateStateMachine(unittest.TestCase):
     @contextlib.contextmanager
     def patched(self, fetches: dict, pause: Pause | None = None):
         from theodore_client import install
-        def fetch(timeout=0):
+        def fetch(timeout=0, *, record=True):
+            assert not record
             return fetches[threading.current_thread().name]()
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(install, "fetch_channel_manifest", side_effect=fetch))
@@ -103,13 +104,6 @@ class UpdateStateMachine(unittest.TestCase):
             now = core.now()
             older, newer = {"server_time": _iso(now - 60), "engine": two}, {"server_time": _iso(now - 1), "engine": three}
 
-            def fetch_a():
-                install.accept_fresh("channel", older, "release manifest")
-                return older
-
-            def fetch_b():
-                install.accept_fresh("channel", newer, "release manifest")
-                return newer
             pause = Pause(install, "below_floor", "A")
             errors = []
 
@@ -118,7 +112,7 @@ class UpdateStateMachine(unittest.TestCase):
                     install.check_updates(force=True, wait=0)
                 except Exception as exc:       # noqa: BLE001
                     errors.append(exc)
-            with self.patched({"A": fetch_a, "B": fetch_b}, pause):
+            with self.patched({"A": lambda: older, "B": lambda: newer}, pause):
                 self.run_threads(threading.Thread(target=body, name="A"), threading.Thread(target=body, name="B"), pause)
             self.assertEqual(errors, [])
             seen = json.loads((core.home().state / "manifest-times.json").read_text())
