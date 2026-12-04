@@ -417,8 +417,10 @@ def _windows_cleanup(root: Path, names: list[str], keep_specimen_record: bool) -
 
 
 def uninstall(keep_hosts: bool) -> int:
-    """Its record goes beside Theodore's folder (core.uninstall_log), never into the logs/ folder it removes."""
-    core.log_elsewhere(core.uninstall_log())
+    """Its record goes to a private temporary file (core.uninstall_log), never into the logs/ folder it removes. When
+    everything was removed the record goes too, so nothing of Theodore is left; otherwise it stays, named in the answer."""
+    record = core.uninstall_log()
+    core.log_elsewhere(record)
     core.log(f"uninstall: {core.home().root} (registrations {'kept' if keep_hosts else 'removed'})")
     try:
         code = _uninstall(keep_hosts)
@@ -426,6 +428,10 @@ def uninstall(keep_hosts: bool) -> int:
         core.log(f"uninstall: stopped ({exc.__class__.__name__}: {exc})")
         raise
     core.log(f"uninstall: ended with exit code {code}")
+    if code == 0:
+        core.log_elsewhere(Path(os.devnull))         # nothing more is written anywhere: Theodore's folders are gone
+        with contextlib.suppress(OSError):
+            record.unlink()
     return code
 
 
@@ -487,14 +493,14 @@ def _uninstall(keep_hosts: bool) -> int:
         if left:
             print(f"THEODORE RETRY: Theodore's registrations and sign-in were removed and {what}, but these could not be: "
                   f"{'; '.join(left)}.\n"
-                  "NEXT: tell the user what is left (each item above names the folder, the file or the command); it can be removed by hand.\n"
+                  "NEXT: tell the user what is left (each item above names the folder, the file or the command); it can be removed by hand. "
+                  f"What this uninstall did is recorded in {core.uninstall_log()}.\n"
                   "TELL THE USER: Theodore is removed, but a few pieces could not be: " + "; ".join(left) + ". Your decks were not touched.",
                   flush=True)
             return 75
         print(f"THEODORE OK: Theodore was removed from this computer (registrations and sign-in removed; {what}).\n"
               f"NEXT: nothing to do. If {root} is still there after two minutes, it can be deleted by hand: nothing of "
-              "Theodore runs any more. Deck workspaces keep a small .pptx-state/theodore-engine.json file; it is harmless. "
-              f"A record of this uninstall stays in {core.uninstall_log()}; it can be deleted.\n"
+              "Theodore runs any more. Deck workspaces keep a small .pptx-state/theodore-engine.json file; it is harmless.\n"
               "TELL THE USER: Theodore is uninstalled; its folder disappears within a minute or two. Your decks and workspaces were not touched.",
               flush=True)
         return 0
@@ -530,11 +536,10 @@ def _uninstall(keep_hosts: bool) -> int:
     if left:          # say exactly what is still there, never "removed"
         print(f"THEODORE RETRY: Theodore's files were removed ({what}), but these could not be: {'; '.join(left)}.\n"
               "NEXT: tell the user what is left (each item above names the folder, the keychain item or the command); it can be removed by hand, "
-              "or run the same command again once the assistant is closed.\n"
+              f"or run the same command again once the assistant is closed. What this uninstall did is recorded in {core.uninstall_log()}.\n"
               "TELL THE USER: Theodore's files are removed, but a few pieces could not be: " + "; ".join(left) + ". Your decks were not touched.", flush=True)
         return 75
     print(f"THEODORE OK: Theodore was removed from this computer ({what}; sign-in removed).\n"
-          "NEXT: nothing to do. Deck workspaces keep a small .pptx-state/theodore-engine.json file; it is harmless. "
-          f"A record of this uninstall stays in {core.uninstall_log()}; it can be deleted.\n"
+          "NEXT: nothing to do. Deck workspaces keep a small .pptx-state/theodore-engine.json file; it is harmless.\n"
           "TELL THE USER: Theodore is uninstalled. Your decks and workspaces were not touched.", flush=True)
     return 0

@@ -611,7 +611,7 @@ class WindowsHomeRule(unittest.TestCase):
         self.assertIsNotNone(core.shim_texts(), "its short command, which finds it by the same rule")
         with mock.patch.object(core, "shim_active", lambda: False):
             self.assertEqual(core.quoted_launcher(), f'"{launcher}"')
-        self.assertEqual(core.uninstall_log(), self.local / "Theodore-uninstall.log")
+        self.assertNotIn(self.local, core.uninstall_log().parents, "the uninstall's record is a temporary file, not beside the folder")
 
     def test_the_rule_is_the_same_text_in_every_launcher_and_the_installer(self):
         """The batch rule is three lines, literally the same in both skill launchers and install.cmd; the sh launcher's

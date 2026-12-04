@@ -297,10 +297,10 @@ changed since the client last learned it, the service refuses the report, stores
 
 `theodore uninstall` (see README.md) tells the service that this computer is leaving your account (so it no longer
 counts as one of the account's computers), removes Theodore's folders, the keychain item, the render cache and the
-plugin registrations, and names anything it could not remove (it then ends with `RETRY`, not `OK`). What it did is
-written beside Theodore's folder, never inside it (`~/.theodore-uninstall.log`; Windows:
-`%USERPROFILE%\.theodore-uninstall.log`), so it can still be read once the folder is gone; it holds paths and
-outcomes, no credential, and can be deleted at any time. It first stops Theodore's own running
+plugin registrations with Claude Code's copy of the plugin, and names anything it could not remove (it then ends with
+`RETRY`, not `OK`). While it runs, what it does is written to a new private file in the system's temporary folder
+(`theodore-uninstall-*.log`), never inside Theodore's folder; the file is deleted when everything was removed, and kept
+and named in the answer when something was left. It holds paths and outcomes, no credential. It first stops Theodore's own running
 processes (background downloads, the tool server), each found by the file Theodore wrote for it. On Windows the folders
 go after the client has exited: a cleanup removes them, retrying for up to two minutes while Windows releases the last
 files, and writes its result to a file in the temporary folder that the status names; running the installer with

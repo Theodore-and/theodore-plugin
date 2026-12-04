@@ -1471,6 +1471,18 @@ def _claude_files_take_back(registration: dict, left: list[str], config_dir: Pat
     return changed
 
 
+def _claude_cache_take_back(config_dir: Path, left: list[str]) -> None:
+    """Claude Code's copy of the plugin from the theodore marketplace (plugins/cache/theodore), once its own `plugin
+    uninstall` has taken the plugin out: Claude Code keeps that copy, marked .orphaned_at, and deletes it itself 14 days
+    later, so it was the one thing of Theodore's set-up the uninstall left (mac-rehearse, 4 Dec 2026). Only that folder:
+    a copy from another marketplace or from the person's Claude account (plugins/synced) is not Theodore's set-up's."""
+    folder = config_dir / "plugins" / "cache" / "theodore"
+    if folder.is_dir() and not folder.is_symlink():
+        core.remove_tree(folder)
+        if folder.exists():
+            left.append(f"Claude Code's copy of the Theodore plugin in {folder}")
+
+
 # Codex keeps its registration in config.toml as two tables.
 _CODEX_TABLES = (("marketplaces", "theodore"), ("plugins", "theodore@theodore"))
 
@@ -1647,6 +1659,8 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
             problem = _unregistered([tool, *args])
             if problem:
                 left.append(f"the {name} registration ({' '.join(args)}: {problem})")
+            elif key == "claude" and args is plugin_args:
+                _claude_cache_take_back(settings_path.parent, left)
     registration = _claude_registration(record) if not claude else {}
     unremoved: list[str] = []
     settings_text = settings_path.read_bytes() if registration and settings_path.is_file() else None

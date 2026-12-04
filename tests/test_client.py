@@ -1610,12 +1610,12 @@ class StatusDoctorUninstall(ClientCase):
         self.assertIn("left alone", first)
         self.assertEqual(sorted(p.name for p in self.box.home.iterdir()), ["loose-file.txt", "memory"])
         self.assertEqual(foreign.read_text(), "not Theodore's")
-        # P039: the uninstall's record is kept beside the folder, not in the logs/ folder it removed (nor a new one)
-        record = self.box.home.parent / f"{self.box.home.name}-uninstall.log"
-        text = record.read_text()
-        self.assertIn(f"uninstall: {self.box.home}", text)
-        self.assertIn("uninstall: ended with exit code 0", text)
+        # P039: the uninstall's record is never written into the logs/ folder it removed (nor a new one). 0.5.17: it is a
+        # private temporary file, deleted when everything was removed: nothing beside the folder (mac-rehearse, 4 Dec
+        # 2026, found ~/.theodore-uninstall.log left after every uninstall) and nothing in the temporary folder.
         self.assertFalse((self.box.home / "logs").exists())
+        self.assertFalse((self.box.home.parent / f"{self.box.home.name}-uninstall.log").exists())
+        self.assertEqual(sorted(Path(self.box.env["TMPDIR"]).glob("theodore-uninstall-*.log")), [])
 
     def test_a_damaged_download_is_fetched_again_and_a_damaged_one_three_times_fails(self):
         # ACCEPT-LOCAL2: a runtime part arrived damaged once on a flaky network (HASH_MISMATCH) and the install failed.
@@ -1772,6 +1772,42 @@ class Hosts(ClientCase):
         self.assertIn("database is locked", first)
         self.assertNotIn("Theodore is uninstalled", tell)
         self.assertFalse((self.box.home / "engines").exists(), "the files are still removed")
+        # Something was left: the uninstall's record stays, in the temporary folder, and the answer names it.
+        records = sorted(Path(self.box.env["TMPDIR"]).glob("theodore-uninstall-*.log"))
+        self.assertEqual(len(records), 1, records)
+        self.assertIn(f"What this uninstall did is recorded in {records[0]}.", result.stdout)
+        self.assertIn("uninstall: ended with exit code 75", records[0].read_text())
+        self.assertFalse((self.box.home.parent / f"{self.box.home.name}-uninstall.log").exists())
+
+    def test_uninstall_removes_the_copy_of_the_plugin_claude_code_keeps(self):
+        """Claude Code's own `plugin uninstall` keeps its copy of the plugin (plugins/cache/theodore, marked .orphaned_at)
+        and deletes it 14 days later: it was all of Theodore's set-up that the uninstall left (mac-rehearse, 4 Dec 2026).
+        The uninstall removes it once Claude Code's command has taken the plugin out; another marketplace's copy stays."""
+        self.ready()
+        config = Path(self.box.env["CLAUDE_CONFIG_DIR"])
+        ours = config / "plugins" / "cache" / "theodore" / "theodore" / "0.5.16"
+        (ours / "skills").mkdir(parents=True)
+        (ours / ".orphaned_at").write_text("1764850000000")
+        other = config / "plugins" / "cache" / "someone" / "theirs" / "1.0.0"
+        other.mkdir(parents=True)
+        log = self._fake_tools()
+        self.assertStatus(self.client("uninstall"), "OK", 0)
+        self.assertIn("claude plugin uninstall theodore@theodore", log.read_text())
+        self.assertFalse((config / "plugins" / "cache" / "theodore").exists())
+        self.assertTrue(other.is_dir(), "not Theodore's set-up's")
+
+    def test_a_plugin_claude_code_could_not_uninstall_keeps_its_copy(self):
+        self.ready()
+        config = Path(self.box.env["CLAUDE_CONFIG_DIR"])
+        ours = config / "plugins" / "cache" / "theodore" / "theodore" / "0.5.16"
+        ours.mkdir(parents=True)
+        bin_dir = self.box.tmp / "fakebin"
+        bin_dir.mkdir()
+        (bin_dir / "claude").write_text('#!/bin/sh\ncase "$*" in "plugin uninstall"*) echo "Error: plugin database is locked" >&2; exit 1;; esac\nexit 0\n')
+        (bin_dir / "claude").chmod(0o755)
+        self.box.env["PATH"] = f"{bin_dir}{os.pathsep}{self.box.env['PATH']}"
+        self.assertStatus(self.client("uninstall"), "RETRY", 75)
+        self.assertTrue(ours.is_dir(), "the plugin is still registered in Claude Code: its copy stays with it")
 
     def _fake_tools(self, claude_first_rc: int = 0) -> Path:
         bin_dir = self.box.tmp / "fakebin"

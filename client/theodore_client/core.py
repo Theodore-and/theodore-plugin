@@ -1710,13 +1710,20 @@ class Job:
 
 
 _LOG_FILE: Path | None = None       # set by uninstall: its record goes outside the folder it removes
+_UNINSTALL_LOG: Path | None = None
 
 
 def uninstall_log() -> Path:
-    """Where an uninstall keeps its record: beside Theodore's folder, never inside it (~/.theodore-uninstall.log,
-    %USERPROFILE%\\.theodore-uninstall.log), so what it did can still be read once the folder is gone."""
-    root = home().root
-    return root.parent / f"{root.name}-uninstall.log"
+    """Where an uninstall keeps its record while it runs: a new private file in the system's temporary folder, outside
+    the folder it removes and outside the person's own folders (until 0.5.17 ~/.theodore-uninstall.log, which stayed
+    after every uninstall). The uninstall deletes it when everything was removed, and names it when something was left."""
+    global _UNINSTALL_LOG
+    if _UNINSTALL_LOG is None:
+        import tempfile
+        handle, name = tempfile.mkstemp(prefix="theodore-uninstall-", suffix=".log")
+        os.close(handle)
+        _UNINSTALL_LOG = Path(name)
+    return _UNINSTALL_LOG
 
 
 def log_elsewhere(path: Path) -> None:
@@ -1738,7 +1745,7 @@ def log(message: str) -> None:
             target = home().logs / "client.log"
         # On Windows a new log starts with a UTF-8 byte-order mark: Notepad and PowerShell 5.1 then read it as UTF-8
         # (without one they read the ANSI code page: C:\Users\Théo showed mangled, WINDOWS W-8).
-        bom = "\ufeff" if IS_WINDOWS and not os.path.exists(target) else ""
+        bom = "\ufeff" if IS_WINDOWS and (not os.path.exists(target) or os.path.getsize(target) == 0) else ""
         with open(target, "a", encoding="utf-8") as handle:
             handle.write(f"{bom}{time.strftime('%Y-%m-%dT%H:%M:%S')} [{os.getpid()}] {scrub_secrets(message)}\n")
 

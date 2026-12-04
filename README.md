@@ -163,8 +163,8 @@ waiting messages only, which turns were yours (SECURITY.md, "Shared requests").
 
 The installer's last words (or, while a download is still finishing, the answer of the `status` check the installer
 sends your assistant to) are a short welcome for your assistant to give you in the same conversation: what
-Theodore now does for you, a first thing to ask for, and, when it applies, that a new session is needed or a last
-download is still going on. When your account has Studio on, the welcome says so once and asks whether you want it
+Theodore now does for you, a first thing to ask for, and, when it applies, what loads Theodore into that conversation
+(in Claude Code, `/reload-plugins`, which you type; Codex needs a new session) or that a last download is still going on. When your account has Studio on, the welcome says so once and asks whether you want it
 off: with Studio on, each slide gets a deeper design pass, which uses more of your AI plan; off, slides get a simpler
 design pass that uses less of it. `theodore studio` says whether it is on; `theodore studio off` and `theodore studio on` change it for your
 account (the same setting as the portal's Settings switch). Nothing asks again later.
@@ -197,13 +197,12 @@ This removes the plugin from Claude Code and Codex, also when their `claude` or 
 looks where their installers put it, and where it was at registration; when it is nowhere, it takes out of their
 settings files exactly the entries Theodore's registration added and says so), takes back exactly what Theodore added
 or changed in their settings (recorded in `state/host-settings.json` when it made the change), and deletes
-the keychain item, the engine's render cache and every Theodore subfolder listed above (and the folder itself
-when nothing else is in it). What is left afterwards:
+the keychain item, the engine's render cache, Claude Code's copy of the plugin (`~/.claude/plugins/cache/theodore/`,
+which Claude Code's own plugin uninstall keeps for 14 days) and every Theodore subfolder listed above (and the folder
+itself when nothing else is in it). What is left afterwards:
 
 - Anything in the folder that Theodore did not put there.
 - `.pptx-state/theodore-engine.json` inside your deck workspaces (harmless; delete it if you like).
-- Claude Code's cached copy of the plugin under `~/.claude/plugins/cache/theodore/` (about 60 KB of text).
-  Claude Code marks it as orphaned and deletes it itself after 14 days.
 - Nothing of the installer: the install commands download it into a new private folder (Windows:
   `%LOCALAPPDATA%\Theodore-install`, never the temporary folder) that the installer deletes when it ends.
 - In the system's temporary folder (`$TMPDIR`, `%TEMP%`): the profile an engine before 2.0 kept (`pptx-soffice-profile/`,
