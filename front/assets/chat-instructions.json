@@ -3,5 +3,6 @@
  "record": "instructions",
  "assistant": "claude",
  "begin": "<!-- theodore:begin -->",
- "end": "<!-- theodore:end -->"
+ "end": "<!-- theodore:end -->",
+ "codex": "This is Theodore's installed engine on this computer. Start presentations with action \"begin\" on this tool."
 }

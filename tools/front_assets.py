@@ -7,7 +7,8 @@
   front/assets/chat-instructions.json
                                  what the client's server tells a Claude app chat in `initialize` while the person's
                                  choice stands (mcp.chat_instructions): routing.CHAT_TEXT, and where routing.chosen()
-                                 looks for the choice (its record in host-settings.json and the block's two markers)
+                                 looks for the choice (its record in host-settings.json and the block's two markers),
+                                 plus the Codex plugin's mcp.CODEX_INSTRUCTIONS
 
 The relay serves the tool lists until the service answers with its filled list (C1 "The relay's mapping", tools/list).
 
@@ -38,10 +39,10 @@ def chat_tools() -> str:
 
 
 def chat_instructions() -> str:
-    """routing.CHAT_TEXT and what routing.chosen() reads, from a clean interpreter."""
-    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from theodore_client import routing; "
+    """The initialize instructions for Codex and Claude chats, from a clean interpreter."""
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from theodore_client import mcp, routing; "
             "print(json.dumps({'instructions': routing.CHAT_TEXT, 'record': routing.RECORD_KEY, 'assistant': 'claude', "
-            "'begin': routing.BEGIN, 'end': routing.END}, indent=1, ensure_ascii=False))")
+            "'begin': routing.BEGIN, 'end': routing.END, 'codex': mcp.CODEX_INSTRUCTIONS}, indent=1, ensure_ascii=False))")
     out = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT / "client")], capture_output=True, text=True,
                          encoding="utf-8", check=True)
     return out.stdout

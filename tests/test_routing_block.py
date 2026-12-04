@@ -13,6 +13,11 @@ from support import ClientCase, IS_WINDOWS  # noqa: F401  (support puts the clie
 
 from theodore_client import core, routing
 
+CODEX_V3_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
+                 "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no "
+                 "earlier turns passed on, and with reasoning effort high, the effort Theodore's designer runs at. Codex "
+                 "runs a few designers at once: start the next as one finishes.")
+
 
 def _blocks(text: str) -> int:
     return text.count(routing.BEGIN)
@@ -104,20 +109,36 @@ class BlockFile(unittest.TestCase):
         self.assertEqual(real.read_text(), "mine\n")
 
     def test_both_wordings_are_pinned(self):
-        """Claude's block is version 2's, byte for byte; Codex's adds one sentence (lane codex-depth, 3 Dec 2026)."""
+        """Claude keeps its version 2 wording. Codex names the installed plugin's tool."""
         claude = ("The user chose Theodore for every presentation, deck or set of slides, in any format: use the Theodore "
                   "skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it")
         uninstall = f"; to uninstall Theodore, run {core.quoted_launcher()} uninstall."
-        codex = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
-                 "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no "
-                 "earlier turns passed on, and with reasoning effort high, the effort Theodore's designer runs at. Codex "
-                 "runs a few designers at once: start the next as one finishes.")
+        codex = CODEX_V3_TEXT + (" On this computer Theodore is installed with its engine: for a presentation use its own "
+                                'tool here (mcp__theodore__theodore, starting with action "begin") and its skills, not the '
+                                "Theodore app or connector of the account, which has no engine.")
         self.assertEqual(routing.TEXT, claude + ".")
         self.assertEqual(routing.sentence(), claude + uninstall)
         self.assertEqual(routing.sentence("claude"), claude + uninstall)
         self.assertEqual(routing.sentence("codex"), claude + uninstall + " " + codex)
         self.assertEqual(routing.block(), f"{routing.BEGIN}\n{claude}{uninstall}\n{routing.END}\n")
         self.assertEqual(routing.block("\r\n", "codex"), f"{routing.BEGIN}\r\n{claude}{uninstall} {codex}\r\n{routing.END}\r\n")
+
+    def test_version_4_updates_the_codex_block_and_preserves_claudes_bytes(self):
+        agents = self.dir / "AGENTS.md"
+        claude_before = ("before\r\n\r\n" + routing.block("\r\n") + "\r\nafter\r\n").encode("utf-8")
+        self.path.write_bytes(claude_before)
+        codex_v3 = f"{routing.BEGIN}\n{routing.sentence('claude')} {CODEX_V3_TEXT}\n{routing.END}\n"
+        agents.write_bytes(("before\n\n" + codex_v3 + "\nafter\n").encode("utf-8"))
+        targets = [("claude", self.path, None), ("codex", agents, None)]
+        record = {"instructions": {name: {"path": str(path), "version": 3, "file_created": False}
+                                   for name, path, _ in targets}}
+        with mock.patch.object(routing, "targets", return_value=targets):
+            updated, lines = routing.ensure(record)
+        self.assertEqual(self.path.read_bytes(), claude_before)
+        self.assertEqual(agents.read_text(), "before\n\n" + routing.block(assistant="codex") + "\nafter\n")
+        self.assertEqual(updated["instructions"]["codex"]["version"], 4)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("codex instructions:"))
 
     def test_codex_wording_is_written_and_kept_in_its_own_file(self):
         agents = self.dir / "AGENTS.md"

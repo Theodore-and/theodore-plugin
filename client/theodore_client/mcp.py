@@ -66,6 +66,8 @@ DESCRIPTIONS = {
 # (`theodore_report`, `theodore_preference_add`); every answer here is rewritten to name this one tool and its action.
 DESKTOP = "claude-desktop"
 CODEX = "codex"
+CODEX_INSTRUCTIONS = ("This is Theodore's installed engine on this computer. "
+                      'Start presentations with action "begin" on this tool.')
 FOR: str | None = None              # set by serve(): None for the plugin's server (Claude Code, Codex, Cowork)
 # The plugin's own server (no --for) runs in the coding hosts and, when a Claude account has Theodore's plugin on, in the
 # Claude app's chat too. There it serves the chat's one tool. Theodore is never two servers in the app (the
@@ -609,7 +611,7 @@ class Relay:
             result = {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                       "capabilities": {"tools": {"listChanged": True}},
                       "serverInfo": {"name": "theodore", "version": __version__}}
-            instructions = chat_instructions()
+            instructions = CODEX_INSTRUCTIONS if FOR_HOST == CODEX and BLOCKED is None else chat_instructions()
             if instructions:
                 result["instructions"] = instructions
             self.write({"jsonrpc": "2.0", "id": ident, "result": result})

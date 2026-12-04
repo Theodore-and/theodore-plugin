@@ -94,6 +94,23 @@ class McpCase(ClientCase):
         return server
 
 
+class CodexHandshake(unittest.TestCase):
+    def test_codex_plugin_initialize_advertises_the_installed_engine(self):
+        box = Sandbox()
+        self.addCleanup(box.close)
+        message = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                   "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                              "clientInfo": {"name": "codex-mcp-client", "version": "1"}}}
+        done = subprocess.run([sys.executable, "-I", str(CLIENT_DIR), "mcp", "--for", "codex"],
+                              env={**box.env, "THEODORE_RESIDENT": "0"}, cwd=box.tmp,
+                              input=json.dumps(message).encode() + b"\n", capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        instructions = json.loads(done.stdout)["result"]["instructions"]
+        self.assertEqual(instructions, "This is Theodore's installed engine on this computer. "
+                         'Start presentations with action "begin" on this tool.')
+        self.assertLessEqual(len(instructions), 250)
+
+
 class Handshake(McpCase):
     def test_initialize_list_and_the_size_annotation(self):
         server = Server(self)

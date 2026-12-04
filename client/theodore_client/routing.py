@@ -21,7 +21,7 @@ from . import core
 BEGIN = "<!-- theodore:begin -->"
 END = "<!-- theodore:end -->"
 # Version of the wording below; recorded with each file so a later client knows which wording it left there.
-VERSION = 3
+VERSION = 4
 # Measured (2026-11-12, lane HOST): with it, Opus routes "make me a deck" to Theodore 3/3 instead of Claude Slides,
 # and a deck asked for "as a Claude Slides artifact" still goes to the artifact. The skill names are the same in
 # Claude Code and Codex.
@@ -44,11 +44,14 @@ TEXT = ("The user chose Theodore for every presentation, deck or set of slides, 
 # file's `effort: high`, Carl's 22 Nov decision), and the sentence names that effort. With Codex's defaults a fourth
 # sub-agent started while three run is refused (measured in four proof runs; its config's
 # max_concurrent_threads_per_session), and nothing tells the model beforehand: on the 12-scene proof the lead got three
-# designers, a refused fourth, and built 8 of 12 parts itself. The last sentence says so.
+# designers, a refused fourth, and built 8 of 12 parts itself. The sentence on concurrency says so.
+# Version 4: name the installed Codex tool explicitly when the account's Theodore connector is also available.
 CODEX_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
               "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no earlier "
               "turns passed on, and with reasoning effort high, the effort Theodore's designer runs at. Codex runs a few "
-              "designers at once: start the next as one finishes.")
+              "designers at once: start the next as one finishes. On this computer Theodore is installed with its engine: "
+              'for a presentation use its own tool here (mcp__theodore__theodore, starting with action "begin") and its '
+              "skills, not the Theodore app or connector of the account, which has no engine.")
 
 
 def sentence(assistant: str = "claude") -> str:

@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 const PLUGIN_TOOLS: &str = include_str!("../assets/mcp-tools.json");
 const CHAT_TOOLS: &str = include_str!("../assets/chat-tools.json");
-/// The client's words for the person's choice and where it is recorded (front/assets/chat-instructions.json).
+/// The client's initialize instructions for Codex and Claude app chats (front/assets/chat-instructions.json).
 const CHAT_INSTRUCTIONS: &str = include_str!("../assets/chat-instructions.json");
 /// The protocol versions the client's own server accepts (mcp.py PROTOCOL_VERSIONS); the first is the default.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -98,10 +98,9 @@ fn host_for(for_host: Option<&str>, client: &str) -> &'static str {
 
 /// What the client's server tells a Claude app client (its chat, Cowork) in `initialize` (mcp.chat_instructions): the
 /// person's choice of Theodore in the client's words (routing.CHAT_TEXT), while the choice stands on this computer: the
-/// block Theodore wrote in Claude's instructions file is still there (routing.chosen). Claude Code and Codex read the same
-/// choice from their own instructions files and get nothing here. The client's server also says nothing while it is
-/// blocked or is the app's silent entry; the front is neither: it serves the installation its launch.json names, and
-/// lists the chat's tool to every Claude app client.
+/// block Theodore wrote in Claude's instructions file is still there (routing.chosen). The client's server says nothing
+/// while blocked or acting as the app's silent entry; the front serves the installation its launch.json names and lists
+/// the chat's tool to every Claude app client.
 pub fn chat_instructions(home: &Path, client: &str) -> Option<String> {
     if !is_claude_app(client) {
         return None;
@@ -382,7 +381,12 @@ impl Relay {
         let version = info.and_then(|i| i.get("version")).and_then(Json::as_str).unwrap_or("").to_string();
         let asked = params.get("protocolVersion").and_then(Json::as_str).unwrap_or("");
         let protocol = if PROTOCOL_VERSIONS.contains(&asked) { asked } else { PROTOCOL_VERSIONS[0] };
-        let instructions = chat_instructions(&self.home, &name);
+        let instructions = if self.opts.for_host.as_deref() == Some("codex") {
+            json::parse(CHAT_INSTRUCTIONS).ok()
+                .and_then(|asset| asset.get("codex").and_then(Json::as_str).map(str::to_owned))
+        } else {
+            chat_instructions(&self.home, &name)
+        };
         let start = {
             let mut st = lock(&self.st);
             st.chat = self.opts.for_host.is_some() || is_claude_app(&name);

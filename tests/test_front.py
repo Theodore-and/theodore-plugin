@@ -24,7 +24,7 @@ TESTS = Path(__file__).resolve().parent
 IS_WINDOWS = os.name == "nt"
 _BINARY: list[Path | None] = []
 sys.path.insert(0, str(ROOT / "client"))
-from theodore_client import routing  # noqa: E402
+from theodore_client import mcp, routing  # noqa: E402
 
 
 def front_binary() -> Path | None:
@@ -659,23 +659,27 @@ class RelayTests(FrontCase):
         """The client's server tells a Claude app client (its chat, Cowork) the person's choice in `initialize` while it
         stands (mcp.chat_instructions, tests/test_chat_reach.py). The front answers `initialize` itself, wherever the
         plugin's server runs through it (macOS, Linux): until 0.5.14 it said nothing there."""
-        self.start_service()
         self.assertNotIn("instructions", self.initialize_answer("claude-ai"), "no set-up, no choice")
         claude_md = self.choose()
         for args, client, said in (((), "claude-ai", True), ((), "local-agent-mode-plugin:theodore:theodore", True),
                                    (("--for", "claude-desktop"), "claude-ai", True), ((), "claude-code", False),
-                                   (("--for", "codex"), "codex-mcp-client", False), ((), "zed", False)):
+                                   ((), "codex-mcp-client", False), ((), "zed", False)):
             with self.subTest(client=client, args=args):
                 answer = self.initialize_answer(client, *args)
                 if said:
                     self.assertEqual(answer.get("instructions"), routing.CHAT_TEXT, "the client's words, byte for byte")
                 else:
-                    self.assertNotIn("instructions", answer, "Claude Code and Codex read the choice from their own files")
+                    self.assertNotIn("instructions", answer)
                 self.assertEqual(sorted(answer), sorted(["protocolVersion", "capabilities", "serverInfo"] + (["instructions"] if said else [])))
         claude_md.write_text("# mine\n", encoding="utf-8")                  # the person took the line out: no choice
         self.assertNotIn("instructions", self.initialize_answer("claude-ai"))
         claude_md.write_text(f"{routing.END}\n{routing.BEGIN}\n", encoding="utf-8")     # a marker without its pair after it
         self.assertNotIn("instructions", self.initialize_answer("claude-ai"))
+
+    def test_codex_plugin_initialize_advertises_the_installed_engine(self):
+        init = self.initialize_answer("codex-mcp-client", "--for", "codex")
+        self.assertEqual(init["instructions"], mcp.CODEX_INSTRUCTIONS)
+        self.assertLessEqual(len(init["instructions"]), 250)
 
     def test_the_chat_tool_for_codex(self):
         self.start_service()
