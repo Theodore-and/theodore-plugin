@@ -397,7 +397,7 @@ fetch() { # url dest what
       "This workspace's network does not let Theodore reach its sites. In Claude, open Settings > Capabilities, and under \"Use the internet while making files\" > Allowed websites add theodoreand.ai and *.theodoreand.ai, then try again. ChatGPT's ordinary chat has no internet access; ChatGPT Work mode does."
   fi
   status SETUP_FAILED 68 "cause $cause: $3 could not be downloaded from $DL_BASE ($detail)." \
-    "if the download host is blocked, register the plugin directly instead (step 2 of the install page); otherwise check the connection and run the installer again." \
+    "if the download host is blocked, register the plugin directly instead (step 3 of the install page); otherwise check the connection and run the installer again." \
     "Theodore's installer could not download its files. I will try the direct route."
 }
 # The client's truth rule for a flag (core._flag): empty, 0, false and no (any case) are false, anything else is true.

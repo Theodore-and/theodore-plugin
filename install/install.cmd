@@ -847,7 +847,7 @@ exit /b 78
 
 :no_curl
 echo THEODORE UNSUPPORTED_PLATFORM: this Windows has no curl.exe or tar.exe, or is not 64-bit; Theodore needs 64-bit Windows 10 version 1803 or later.
-echo NEXT: do not retry. Register the plugin directly instead (step 2 of the install page).
+echo NEXT: do not retry. Register the plugin directly instead (step 3 of the install page).
 echo TELL THE USER: Theodore's installer needs Windows 10 version 1803 or later.
 exit /b 69
 
@@ -870,7 +870,7 @@ goto :finish
 
 :download_failed
 echo THEODORE SETUP_FAILED: cause NETWORK: %WHAT% could not be downloaded from %DL_BASE% (%DETAIL%).
-echo NEXT: if the download host is blocked, register the plugin directly instead (step 2 of the install page); otherwise check the connection and run the installer again.
+echo NEXT: if the download host is blocked, register the plugin directly instead (step 3 of the install page); otherwise check the connection and run the installer again.
 echo TELL THE USER: Theodore's installer could not download its files. I will try the direct route.
 set "RC=68"
 goto :finish
