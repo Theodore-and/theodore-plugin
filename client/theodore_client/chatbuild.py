@@ -542,7 +542,8 @@ def font_dirs(directory: Path | None = None, home: Path | None = None) -> list[P
         dirs += [user / "Library" / "Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"),
                  Path("/System/Library/Fonts"), user / "Library" / "Group Containers" / "UBF8T346G9.Office" / "FontCache" / "4" / "CloudFonts"]
     elif core.IS_WINDOWS:
-        local = Path(os.environ.get("LOCALAPPDATA") or user / "AppData" / "Local")
+        named = str(os.environ.get("LOCALAPPDATA") or "").strip()      # relative: against the home folder (_from_home)
+        local = _from_home(named) if named else user / "AppData" / "Local"
         windirs = [os.environ.get(name) for name in ("WINDIR", "SystemRoot") if os.environ.get(name)] or ["C:\\Windows"]
         dirs = [Path(w) / "Fonts" for w in windirs]
         dirs += [local / "Microsoft" / "Windows" / "Fonts", user / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"]

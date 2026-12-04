@@ -289,6 +289,26 @@ t("binding", () => process.binding("spawn_sync"));
         self.assertEqual(self.read_as_a_chat(dirs, wanted), {str(p): "ok" for p in wanted})
         self.assertEqual(self.read_as_a_chat([], wanted[:1]), {str(wanted[0]): "ERR_ACCESS_DENIED"}, "the check is real")
 
+    def test_a_relative_localappdata_names_font_folders_under_the_home_folder(self):
+        """N12. font_dirs read a relative LOCALAPPDATA against the server's working folder, where cache_root (and the
+        engine) read it against the home folder: the font folders under the home folder are the ones allowed, and none
+        under the working folder. Windows' branch, run on any system."""
+        from unittest import mock
+        home = self.temp_home()
+        relative = os.path.join("rel", "Local")
+        fonts = ("Microsoft", "Windows", "Fonts")
+        under_home = home.joinpath(relative, *fonts)
+        under_home.mkdir(parents=True)
+        cwd = self.tmp / "server folder"
+        cwd.joinpath(relative, *fonts).mkdir(parents=True)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(cwd)
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": relative}), mock.patch.object(chatbuild.sys, "platform", "win32"), \
+                mock.patch.object(chatbuild.core, "IS_WINDOWS", True):
+            dirs = [str(d) for d in chatbuild.font_dirs()]
+        self.assertIn(str(under_home), dirs)
+        self.assertEqual([d for d in dirs if chatbuild._inside(Path(os.path.realpath(d)), cwd)], [], dirs)
+
     @unittest.skipIf(IS_WINDOWS, "the stand-in engine's Node is a link to this machine's")
     def test_the_engines_own_font_folders_are_asked_of_the_engine(self):
         """The engine's list (render/fonts.js fontDirs) as its Node computes it: the two lists cannot drift apart."""
