@@ -194,12 +194,14 @@ def _inside(path: Path, root: Path) -> bool:
     return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
 
 
-def cache_root(real: bool = True) -> Path:
+def cache_root(real: bool = True, default: bool = False) -> Path:
     """The engine's per-user cache (renders, icons), as the engine computes it (workspace_paths.user_cache_root): its
     real path, or with `real` false as the engine spells it (from the same variables, nothing resolved). The two differ
     where a variable holds another spelling than the disk's: a short 8.3 name, another case, or, inside the Claude app's
-    package, %LOCALAPPDATA%, whose real path is the package's own folder."""
-    override = str(os.environ.get("THEODORE_CACHE_DIR") or "").strip()
+    package, %LOCALAPPDATA%, whose real path is the package's own folder. With `default`, the platform's own place from
+    the home folder alone, no variable read (the one cache inside ~/Library, AppData or a hidden folder check_grants
+    accepts)."""
+    override = "" if default else str(os.environ.get("THEODORE_CACHE_DIR") or "").strip()
     home = Path.home()
     if override:
         path = Path(override).expanduser()
@@ -207,10 +209,10 @@ def cache_root(real: bool = True) -> Path:
     elif sys.platform == "darwin":
         path = home / "Library" / "Caches" / "Theodore"
     elif core.IS_WINDOWS:
-        local = str(os.environ.get("LOCALAPPDATA") or "").strip()
+        local = "" if default else str(os.environ.get("LOCALAPPDATA") or "").strip()
         path = (_from_home(local) if local else home / "AppData" / "Local") / "Theodore" / "Cache"
     else:
-        xdg = str(os.environ.get("XDG_CACHE_HOME") or "").strip()
+        xdg = "" if default else str(os.environ.get("XDG_CACHE_HOME") or "").strip()
         path = (_from_home(xdg) if xdg else home / ".cache") / "theodore"
     return _real(path) if real else Path(os.path.abspath(path))
 
@@ -704,11 +706,35 @@ def _wide(path: Path, home: Path, theodore: Path) -> str | None:
     return None
 
 
-def check_grants(reads: list[Path], writes: list[Path], base: Path) -> None:
+def _cache_wrong(path: Path, homes: list[Path], named: bool) -> str | None:
+    """Why `path`, one spelling of the engine's cache, is not a folder a chat's Node may write, or None. The cache is
+    held to the rules folder_allowed holds a deck's folder to: no hidden folder (.cache, the conventional cache folder,
+    aside), and inside the home folder nothing in ~/Library (macOS) or AppData (Windows), except at the cache's own
+    default place (cache_root(default=True) in either spelling: inside the Claude app's package its real path is the
+    package's LocalCache). `named` (THEODORE_CACHE_DIR is set): the folder itself is named Theodore, in any case. A
+    review, 4 Dec 2026 (N6): THEODORE_CACHE_DIR naming ~/.ssh, ~/Library/LaunchAgents or ~/Documents was granted as a
+    write; a LOCALAPPDATA or XDG_CACHE_HOME that makes the cache is held to the same rules."""
+    same = lambda a, b: _inside(a, b) and _inside(b, a)      # noqa: E731  equal, without case on Windows
+    if any(same(path, place) for place in (cache_root(real=False, default=True), cache_root(default=True))):
+        return None
+    home = next((h for h in homes if _inside(path, h) and not same(path, h)), None)
+    parts = Path(str(path)[len(str(home)):].lstrip("\\/")).parts if home is not None else path.parts[1:]
+    if any(part.startswith(".") and part.lower() != ".cache" for part in parts):
+        return "a hidden folder"
+    system = ("library",) if sys.platform == "darwin" else ("appdata",) if core.IS_WINDOWS else ()
+    if home is not None and parts and parts[0].lower() in system:
+        return "a system folder of the home folder"
+    if named and path.name.lower() != "theodore":
+        return "THEODORE_CACHE_DIR's last folder is not named Theodore"
+    return None
+
+
+def check_grants(reads: list[Path], writes: list[Path], base: Path, caches=()) -> None:
     """The last look before a chat's Node starts: no grant may be a root, the home folder or above it, or Theodore's
-    folder or above it; and nothing inside Theodore's folder may be written but the chat's private home. A list that
-    breaks this (an environment value such as THEODORE_CACHE_DIR=~, an engine that names such a folder) stops the
-    command (Status), rather than being quietly narrowed."""
+    folder or above it; nothing inside Theodore's folder may be written but the chat's private home; and the engine's
+    cache (`caches`, each in both spellings) is held to the deck-folder rules (_cache_wrong). A list that breaks this
+    (an environment value such as THEODORE_CACHE_DIR=~ or ~/.ssh, an engine that names such a folder) stops the command
+    (Status), rather than being quietly narrowed."""
     home, theodore = _real(Path.home()), _real(core.home().root)
     bad: list[str] = []
     for kind, paths in (("read", reads), ("write", writes)):
@@ -720,10 +746,18 @@ def check_grants(reads: list[Path], writes: list[Path], base: Path) -> None:
                     why = "inside Theodore's own folder"
                 if why:
                     bad.append(f"{kind} {spelling} ({why})")
+    named = bool(str(os.environ.get("THEODORE_CACHE_DIR") or "").strip())
+    homes = [home, Path(os.path.abspath(Path.home()))]
+    for cache in caches:
+        for spelling in dict.fromkeys([str(Path(os.path.abspath(cache))), str(_real(Path(cache)))]):
+            why = _cache_wrong(Path(spelling), homes, named)
+            if why:
+                bad.append(f"write {spelling} ({why})")
     if bad:
         core.log("chat: refused a grant list: " + "; ".join(bad[:4]))
         raise Status("SETUP_FAILED", f"Theodore will not let a chat's engine use {bad[0]}. An environment setting of this "
-                                     f"computer (THEODORE_CACHE_DIR, THEODORE_WORK_DIR, LOCALAPPDATA) names a folder that wide.",
+                                     f"computer (THEODORE_CACHE_DIR, LOCALAPPDATA, XDG_CACHE_HOME, THEODORE_WORK_DIR) names "
+                                     f"such a folder.",
                      "do not retry. Tell the user in one sentence, then stop; build the deck with no other tool.",
                      "Theodore stopped: a setting on this computer points it at a folder it must not open for a chat.")
 
@@ -798,7 +832,7 @@ def guard_paths(directory: Path, folder: Path, base: Path, runtime=None) -> tupl
     beside the client's:
     - the chat's private home and the deck's folder, read and written (what a deck may write: nothing inside them is
       listed again, and nothing inside them is resolved, so a link planted there never puts its target on a list);
-    - the engine's cache, read and written;
+    - the engine's cache, read and written (held to the deck-folder rules: check_grants);
     - read only: the engine's scripts, its node_modules (the runtime's modules, through its link), the runtime (a
       folder, or every spelling of it: runtime_folders), the asset packs and the font folders. Not the engine's whole folder: its .runtime and .venv hold links into the
       runtime (a review, 4 Dec 2026).
@@ -825,7 +859,7 @@ def guard_paths(directory: Path, folder: Path, base: Path, runtime=None) -> tupl
     runtimes = [] if runtime is None else list(runtime) if isinstance(runtime, (list, tuple)) else [runtime]
     reads = _spellings([*owned, *caches, *engine, *packs, *runtimes]) + font_dirs(directory, base)
     writes = _spellings([*owned, *caches])
-    check_grants(reads, writes, base)
+    check_grants(reads, writes, base, caches=caches)
     return reads, writes
 
 

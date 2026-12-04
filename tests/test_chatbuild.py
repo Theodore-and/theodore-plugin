@@ -188,6 +188,18 @@ class Guard(unittest.TestCase):
         self.secret.write_text("secret")
         (self.engine / "helper.js").write_text("console.log('helper ran', process.permission.has('fs.read', process.argv[2]))")
 
+    def temp_home(self) -> Path:
+        """A scratch home folder (HOME and USERPROFILE) for the rest of this test, never the user's own: the cache rules
+        are judged against the home folder, and a refused cache must leave nothing in it. On Windows the scratch folders
+        lie in the real home's AppData, where no cache but the default may be."""
+        from unittest import mock
+        home = self.tmp / "user-home"
+        home.mkdir(exist_ok=True)
+        patcher = mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return home
+
     def run_script(self, body: str) -> dict:
         script = self.work / "deck.js"
         script.write_text(body + "\nrequire('fs').writeFileSync(__dirname + '/out.json', JSON.stringify(results));\n")
@@ -342,6 +354,7 @@ t("binding", () => process.binding("spawn_sync"));
 
     def guard(self, cache_env: str) -> tuple[list, list]:
         from unittest import mock
+        self.temp_home()
         engine = self.tmp / "engine-none"           # an engine whose Node cannot be asked: the client's own list alone
         engine.mkdir(exist_ok=True)
         folder = self.tmp / "deck folder"
@@ -355,10 +368,10 @@ t("binding", () => process.binding("spawn_sync"));
         refused at fs.existsSync) and `assets show --render` wrote no picture. The client allowed the cache's real path;
         the engine opens it as its variable spells it (%LOCALAPPDATA% inside the Claude app's package is another folder
         on disk; a short 8.3 name or another case is another string), and Node's permission model matches the string."""
-        real = self.tmp / "Local" / "Theodore" / "Cache"
+        real = self.tmp / "Local" / "Theodore"       # THEODORE_CACHE_DIR names a folder called Theodore (check_grants)
         real.mkdir(parents=True)
         (self.tmp / "Redirected").symlink_to(self.tmp / "Local", target_is_directory=True)
-        spelled = self.tmp / "Redirected" / "Theodore" / "Cache"    # what the engine opens; its real path is `real`
+        spelled = self.tmp / "Redirected" / "Theodore"     # what the engine opens; its real path is `real`
         reads, writes = self.guard(str(spelled))
         self.assertEqual(self.cache_probe(reads, writes, spelled), {"exists": "false", "write": "ok", "read": "png"})
         self.assertEqual(self.cache_probe(reads, writes, real), {"exists": "true", "write": "ok", "read": "png"})
@@ -366,8 +379,8 @@ t("binding", () => process.binding("spawn_sync"));
 
     def test_a_differently_cased_home_still_reaches_the_cache(self):
         """The same with another case of the home folder's name (Windows compares names without case, Node does not)."""
-        (self.tmp / "home" / "Theodore" / "Cache").mkdir(parents=True)
-        spelled = self.tmp / "HOME" / "Theodore" / "Cache"
+        (self.tmp / "home" / "Theodore").mkdir(parents=True)
+        spelled = self.tmp / "HOME" / "Theodore"
         if not spelled.is_dir():
             self.skipTest("this disk tells names apart by case")
         reads, writes = self.guard(str(spelled))
@@ -388,12 +401,12 @@ t("binding", () => process.binding("spawn_sync"));
         from unittest import mock
         (self.tmp / "Cache Real").mkdir()
         (self.tmp / "Cache Link").symlink_to(self.tmp / "Cache Real", target_is_directory=True)
-        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(self.tmp / "Cache Link")}):
+        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(self.tmp / "Cache Link" / "theodore")}):
             found = chatbuild.engine_paths(engine, self.tmp / "chat-home")
             reads, writes = chatbuild.guard_paths(engine, self.tmp, self.tmp / "chat-home")
-        self.assertEqual(found.get("cache"), str(self.tmp / "Cache Link"), found)
+        self.assertEqual(found.get("cache"), str(self.tmp / "Cache Link" / "theodore"), found)
         self.assertTrue(found.get("packs"), found)
-        self.assertEqual(self.cache_probe(reads, writes, self.tmp / "Cache Link")["write"], "ok")
+        self.assertEqual(self.cache_probe(reads, writes, self.tmp / "Cache Link" / "theodore")["write"], "ok")
 
     # --- the review of 4 Dec 2026 (T1 to T8): links, wide grants, the engine's query ---------------------------------
 
@@ -487,6 +500,7 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
         set to ~ or /, stops the command; an empty or relative name is left out; THEODORE_WORK_DIR is pinned."""
         from unittest import mock
         from theodore_client import core as core_
+        self.temp_home()
         base = self.tmp / "chat-home"
         base.mkdir()
         folder = self.tmp / "deck folder"
@@ -509,14 +523,64 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
                     mock.patch.object(chatbuild, "engine_paths", lambda d, h=None: {}), self.assertRaises(chatbuild.core.Status):
                 chatbuild.guard_paths(engine, folder, base)
         with mock.patch.object(chatbuild, "engine_paths", lambda d, h=None: {"packs": ["", ".", "relative/packs"]}), \
-                mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(self.tmp / "cache")}):
+                mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(self.tmp / "theodore")}):
             reads, writes = chatbuild.guard_paths(engine, folder, base)
         listed = [str(p) for p in [*reads, *writes]]
         self.assertNotIn(os.getcwd(), listed)
         self.assertFalse(any(p.endswith("relative" + os.sep + "packs") for p in listed))
-        with mock.patch.dict(os.environ, {"THEODORE_WORK_DIR": str(home), "THEODORE_CACHE_DIR": str(self.tmp / "cache")}):
+        with mock.patch.dict(os.environ, {"THEODORE_WORK_DIR": str(home), "THEODORE_CACHE_DIR": str(self.tmp / "theodore")}):
             reads, writes = chatbuild.guard_paths(engine, folder, base)
         self.assertNotIn(str(home), [str(p) for p in writes], "an inherited THEODORE_WORK_DIR grants nothing")
+
+    def test_a_cache_the_environment_names_is_held_to_the_deck_folder_rules(self):
+        """T14, part 1 (N6). THEODORE_CACHE_DIR naming ~/.ssh, ~/Library/LaunchAgents or ~/Documents passed check_grants
+        as a write grant (LaunchAgents: a plist a deck wrote there runs at the next login). Whoever starts the server
+        sets it, never a deck; still the cache is held to the rules a deck's folder is: no hidden folder, nothing in
+        ~/Library or AppData but the cache's own default place, and THEODORE_CACHE_DIR's last folder named Theodore (a
+        link of that name is judged by where it leads too). A LOCALAPPDATA or XDG_CACHE_HOME that makes the cache is
+        held to the same rules; the default places pass."""
+        from unittest import mock
+        home = self.temp_home()
+        for made in (home / ".ssh", home / "Library" / "LaunchAgents", home / "Documents", home / "Caches"):
+            made.mkdir(parents=True)
+        self.link(home / ".ssh", home / "Caches" / "theodore")
+        base, folder, engine = self.tmp / "chat-home", self.tmp / "deck folder", self.tmp / "engine-none"
+        for made in (base, folder, engine):
+            made.mkdir()
+
+        def grants(**env):
+            """guard_paths with these variables (None: unset), the client's own list alone."""
+            with mock.patch.dict(os.environ, {n: v for n, v in env.items() if v is not None}), \
+                    mock.patch.object(chatbuild, "engine_paths", lambda d, h=None: {}):
+                for name in [n for n, v in env.items() if v is None]:
+                    os.environ.pop(name, None)
+                return chatbuild.guard_paths(engine, folder, base)
+
+        refused = {"~/.ssh": "~/.ssh", "LaunchAgents": str(home / "Library" / "LaunchAgents"), "Documents": "~/Documents",
+                   "a Theodore folder in ~/Library": "~/Library/LaunchAgents/Theodore",
+                   "a Theodore folder in a hidden one": "~/.config/theodore", "a link named theodore": "~/Caches/theodore"}
+        for label, value in refused.items():
+            with self.subTest(label):
+                with self.assertRaises(chatbuild.core.Status) as caught:
+                    grants(THEODORE_CACHE_DIR=value)
+                self.assertIn("will not let a chat's engine use", caught.exception.summary)
+        allowed = ["~/Decks Cache/Theodore", str(self.tmp / "elsewhere" / "theodore")]
+        allowed += [str(home / "Library" / "Caches" / "Theodore")] if sys.platform == "darwin" else []
+        allowed += [str(home / ".cache" / "theodore")] if sys.platform not in ("darwin", "win32") else []
+        for value in allowed:
+            with self.subTest(allowed=value):
+                grants(THEODORE_CACHE_DIR=value)
+        made = {("win32", "LOCALAPPDATA", str(home / ".ssh")): False, ("win32", "LOCALAPPDATA", str(home / "AppData" / "Roaming")): False,
+                ("win32", "LOCALAPPDATA", str(home / "AppData" / "Local")): True, ("linux", "XDG_CACHE_HOME", "~/.ssh"): False,
+                ("linux", "XDG_CACHE_HOME", None): True}
+        for (platform, name, value), passes in made.items():
+            with self.subTest(platform=platform, variable=name, value=value), mock.patch.object(chatbuild.sys, "platform", platform), \
+                    mock.patch.object(chatbuild.core, "IS_WINDOWS", platform == "win32"):
+                if passes:
+                    grants(THEODORE_CACHE_DIR=None, **{name: value})
+                else:
+                    with self.assertRaises(chatbuild.core.Status):
+                        grants(THEODORE_CACHE_DIR=None, **{name: value})
 
     def test_the_engine_query_runs_once_confined_pinned_and_from_files_a_deck_cannot_steer(self):
         """T5, T6 and F3. One Node start per engine and environment (not one more for the fonts); under the permission
@@ -533,6 +597,7 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
         shutil.copyfile(shutil.which("node"), node) if IS_WINDOWS else node.symlink_to(shutil.which("node"))
         chatbuild._ENGINE_FONT_DIRS.clear()
         self.addCleanup(chatbuild._ENGINE_FONT_DIRS.clear)
+        self.temp_home()
         base = self.tmp / "chat-home"
         (base / "work").mkdir(parents=True)
         folder = self.tmp / "deck folder"
@@ -545,7 +610,7 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
                 starts.append(kwargs.get("cwd"))
             return real_run(*args, **kwargs)
         with mock.patch.object(chatbuild.subprocess, "run", counting), \
-                mock.patch.dict(os.environ, {"THEODORE_WORK_DIR": str(Path.home()), "THEODORE_CACHE_DIR": str(self.tmp / "cache")}):
+                mock.patch.dict(os.environ, {"THEODORE_WORK_DIR": str(Path.home()), "THEODORE_CACHE_DIR": str(self.tmp / "theodore")}):
             first = chatbuild.engine_paths(engine, base)
             chatbuild.guard_paths(engine, folder, base)
             (base / "work" / "fonts.js").write_text("module.exports = { fontDirs: () => ['/'] };")
@@ -675,6 +740,7 @@ t("renameSync of the deck's own file, a URL", () => {{ fs.renameSync(url.pathToF
         """T7 (Windows). A short 8.3 %LOCALAPPDATA% is a spelling Node does not match to the long one: both are granted."""
         import ctypes
         from unittest import mock
+        self.temp_home()                # the scratch folder lies in the real home's AppData, which no cache may use
         local = self.tmp / "Local AppData Long Name"
         local.mkdir()
         buffer = ctypes.create_unicode_buffer(1024)
