@@ -33,7 +33,9 @@ class TheServiceTick(unittest.TestCase):
         self.assertEqual(wait(self.service(0, None)), server.IDLE_TICK_S)
         self.assertGreater(server.IDLE_TICK_S, server.TICK_S)
         soon = wait(self.service(0, time.monotonic() + 0.3))
-        self.assertLessEqual(soon, 0.3)
+        # deadline - now is (t + 0.3) - t: on Windows both monotonic() reads can land in the same clock tick, and the
+        # float subtraction then gives 0.30000000000018 (CI windows-x64, 5 Dec 2026), not more time.
+        self.assertLessEqual(soon, 0.3 + 1e-9)
         self.assertGreaterEqual(wait(self.service(0, time.monotonic() - 5)), 0.05)
 
 

@@ -70,7 +70,7 @@ def test_service_relays_the_filter_status_without_forgetting_held_texts():
         assert tools._status(service, call, status) == 71
     printed = call.out.call_args.args[0]
     assert "THEODORE OFFLINE: cause WEB_FILTER" in printed
-    assert "TELL THE USER:" in printed and "/docs/IT-ADMINS.md" in printed
+    assert "TELL THE USER:" in printed and "/install/network" in printed
     service.texts.forget.assert_not_called()
 
 

@@ -41,7 +41,7 @@ rem No PowerShell script file is involved, so the execution policy does not matt
 setlocal EnableExtensions DisableDelayedExpansion
 rem The inbox tools by full path: a Git or MSYS tar.exe or curl.exe earlier on PATH behaves differently (GNU tar
 rem reads C:\... as a remote host name).
-set "IT_URL=https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md"
+set "IT_URL=https://theodoreand.ai/install/network"
 set "REVOKE_SUPPORTED="
 set "SYS32=%SystemRoot%\System32"
 
@@ -165,27 +165,11 @@ call :read_env
 if defined FOREIGN goto :foreign_home
 
 if not defined THEODORE_EPHEMERAL goto :start_job
+rem A hosted chat workspace (ephemeral): one probe with no file of its own, since every launcher of this home may be
+rem running it at once; a refusal there is the chat route (CONNECTOR_REQUIRED), whatever its form.
 call :jget stage1_client_url "%CONF%"
-set "CURL=%SYS32%\curl.exe"
-set "WORK=%B%"
-set "CURL_BODY="
-set "CURL_ARGS=-q -sS -I --connect-timeout 5 -m 10 -o nul"
-set "CURL_ERR=%B%\fetch.err"
-call :curl_host 1 "%JV%"
-set "DETAIL=the HTTPS probe failed"
-call :response_cause nul
-if "%CAUSE%"=="TLS_INTERCEPT" goto :probe_diagnosed
-if "%CAUSE%"=="WEB_FILTER" goto :probe_diagnosed
-if not "%CRC%"=="0" goto :connector_required
-goto :start_job
-:probe_diagnosed
-set "F_CAUSE=%CAUSE%"
-set "F_DETAIL=%DETAIL% (%FETCH_HOST%)"
-set "F_HOST=%FETCH_HOST%"
-set "F_REVOCATION=%REVOCATION_UNAVAILABLE%"
-del /q "%B%\fetch.err" "%B%\http.txt" "%B%\headers.txt" >nul 2>&1
-if "%F_CAUSE%"=="WEB_FILTER" goto :failed_filter
-goto :failed_tls
+"%SYS32%\curl.exe" -q -sS -I --connect-timeout 5 -m 10 -o nul "%JV%" >nul 2>&1
+if errorlevel 1 goto :connector_required
 
 :start_job
 if not exist "%HOME_DIR%\logs" mkdir "%HOME_DIR%\logs" 2>nul

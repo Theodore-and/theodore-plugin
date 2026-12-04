@@ -335,7 +335,7 @@ class Installer(unittest.TestCase):
                 first, _, tell = status_lines(result.stdout)
                 self.assertIn("cause WEB_FILTER", first)
                 self.assertIn("127.0.0.1", tell)
-                self.assertIn("/docs/IT-ADMINS.md", tell)
+                self.assertIn("/install/network", tell)
                 for hidden in ("private block text", "secret=hidden", "ABCD-1234", "this computer is signed in"):
                     self.assertNotIn(hidden, result.stdout + result.stderr)
                 self.assertEqual(pending.read_bytes(), saved)

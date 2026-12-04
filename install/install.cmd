@@ -52,7 +52,7 @@ set "THEODORE_INSTALL_INNER="
 :installer_body
 rem The inbox tools by full path: a Git or MSYS tar.exe or curl.exe earlier on PATH behaves differently (GNU tar
 rem reads C:\... as a remote host name).
-set "IT_URL=https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md"
+set "IT_URL=https://theodoreand.ai/install/network"
 set "REVOKE_SUPPORTED="
 set "SYS32=%SystemRoot%\System32"
 set "CURL=%SYS32%\curl.exe"
@@ -64,7 +64,7 @@ set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
 set "PIN_CLIENT_VERSION=0.5.18"
-set "PIN_CLIENT=client/client-0.5.18.tar 85cf5232ffe1312e9ac354933d84b03e7107d4c6521130f4b43b47fc5d02994c"
+set "PIN_CLIENT=client/client-0.5.18.tar be2ef65632df9616e66bf2f6d4629cf12c171a5c190c47b2aadc371b09168872"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 

@@ -318,7 +318,7 @@ class Failures(LauncherCase):
         first, _, tell = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
         self.assertIn("cause WEB_FILTER", first)
         self.assertIn("127.0.0.1", tell)
-        self.assertIn("/docs/IT-ADMINS.md", tell)
+        self.assertIn("/install/network", tell)
         self.assertNotIn("private block text", tell)
 
     def test_wrong_checksum_is_hash_mismatch_and_clears_for_a_retry(self):

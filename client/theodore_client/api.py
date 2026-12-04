@@ -594,16 +594,21 @@ def _check_response(url: str, status: int, headers, prefix: bytes | None, expect
 
 def _read_bounded(response, limit: int, url: str, status: int, expected: str, method: str = "GET",
                   *, authenticated: bool = False) -> bytes:
-    """Check a fixed-size prefix before enforcing the caller's body limit."""
+    """The whole body, or TooLarge when it is (or says it is) longer than `limit`; never more than limit + 1 bytes
+    read. The first bytes (at most network_diagnosis.PREFIX_LIMIT, and never past limit + 1) are looked at for a
+    network's own page before the body counts as Theodore's."""
     if status == 407:
         _check_response(url, status, response.headers, None, expected)
-    prefix = response.read(network_diagnosis.PREFIX_LIMIT) or b""
-    _check_response(url, status, response.headers, prefix if method != "HEAD" else None, expected)
     declared = str(response.headers.get("Content-Length") or "") if response.headers is not None else ""
-    raw = None
-    if len(prefix) <= limit and not (declared.isdigit() and int(declared) > limit):
-        raw = prefix + (response.read(limit + 1 - len(prefix)) or b"")
-    if raw is None or len(raw) > limit:
+    if declared.isdigit() and int(declared) > limit:
+        _check_response(url, status, response.headers, None, expected)
+        if authenticated and 400 <= status < 500 and not network_diagnosis.from_theodore_edge(response.headers):
+            raise _unexpected_http_error(url, status)
+        raise TooLarge(limit)
+    prefix = response.read(min(network_diagnosis.PREFIX_LIMIT, limit + 1)) or b""
+    _check_response(url, status, response.headers, prefix if method != "HEAD" else None, expected)
+    raw = prefix if len(prefix) > limit else prefix + (response.read(limit + 1 - len(prefix)) or b"")
+    if len(raw) > limit:
         if authenticated and 400 <= status < 500 and not network_diagnosis.from_theodore_edge(response.headers):
             raise _unexpected_http_error(url, status)
         raise TooLarge(limit)
@@ -638,10 +643,9 @@ def request(method: str, url: str, *, bearer: str | None = None, body=None, head
         with _opener(redirects).open(req, timeout=timeout if exact_timeout else _timeout(url, timeout)) as resp:
             return resp.status, resp.headers, _read_bounded(resp, DEFAULT_LIMIT if limit is None else limit, url, resp.status, kind, method)
     except urllib.error.HTTPError as exc:
-        with exc:
-            if exc.code == 304:
-                return 304, exc.headers, b""
-            raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, kind, method, authenticated="Authorization" in hdrs)
+        if exc.code == 304:
+            return 304, exc.headers, b""
+        raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, kind, method, authenticated="Authorization" in hdrs)
         raise _api_error(exc.code, raw, exc.headers, "Authorization" in hdrs, url, bearer, learn_refusals=learn_refusals) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ssl.SSLError, OSError) as exc:
         raise _network_error(exc, url) from None
@@ -1091,8 +1095,7 @@ def _download_once(url: str, dest: Path, *, sha256: str, bearer: str | None = No
                 block = resp.read(1 << 18)
     except urllib.error.HTTPError as exc:
         _unlink(part)
-        with exc:
-            raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, "binary", authenticated="Authorization" in hdrs)
+        raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, "binary", authenticated="Authorization" in hdrs)
         error = _api_error(exc.code, raw, exc.headers, "Authorization" in hdrs, url, bearer)
         raise ApiError(error.http_status, error.code, "", error.retry_after, well_formed=error.well_formed) from None
     except NetworkError:
@@ -1135,7 +1138,9 @@ def setup_network_failed(error: NetworkError, what: str) -> Status:
 
 def setup_failed(cause: str, detail: str) -> Status:
     if cause in network_diagnosis.DIAGNOSTIC_CAUSES:
-        return _diagnosis_status("SETUP_FAILED", cause, detail)
+        if not sandbox_blocked(detail):
+            return _diagnosis_status("SETUP_FAILED", cause, detail)
+        cause = "NETWORK"       # a hosted sandbox's refusal: CONNECTOR_REQUIRED below, as for any refused connection there
     nexts = {
         "NETWORK": "check the internet connection, then run the same command again.",
         "PROXY_AUTH": "the network proxy asks for a sign-in. Ask the user to sign in to the proxy (opening any website in a "
@@ -1169,7 +1174,8 @@ def _diagnosis_status(name: str, cause: str, detail: str) -> Status:
     # The attempted host comes first in diagnosis details, including in persisted setup failures.
     host, _, evidence = detail.partition(" ")
     issued = re.match(r"certificate verification failed, issued by '([^']+)'", evidence)
-    message = network_diagnosis.user_message(cause, host, issued[1] if issued else "")
+    site = core.site_base()
+    message = network_diagnosis.user_message(cause, host, issued[1] if issued else "", f"{site}/install/network" if site else "")
     next_step = "tell the user the message below, word for word; nothing else is needed from them now."
     status = Status(name, f"cause {cause}: {detail}", next_step, message)
     status.cause = cause
@@ -1185,14 +1191,17 @@ def offline(error: NetworkError, what: str) -> Status:
 def _offline(error: NetworkError, what: str) -> Status:
     if error.cause == "LOCAL_FAULT":
         return core.internal(f"{what}: {error.detail}")
+    # A hosted sandbox's proxy refusing Theodore's hosts (claude.ai answers CONNECT with 403) is the chat route's
+    # CONNECTOR_REQUIRED, whatever cause the refusal was given where it was made; a company network's page elsewhere
+    # keeps its own message.
+    if sandbox_blocked(error.detail):
+        return Status("CONNECTOR_REQUIRED", f"{what}: the Theodore service could not be reached from this cloud workspace "
+                      f"({error.detail}), so Theodore's engine cannot run here.", core.SANDBOX_NETWORK_NEXT, core.sandbox_network_tell())
     if error.cause in network_diagnosis.DIAGNOSTIC_CAUSES:
         return _diagnosis_status("OFFLINE", error.cause, f"{error.detail} ({what})")
     if error.cause == "PROXY_AUTH":
         failed = setup_failed(error.cause, f"{what}: {error.detail}")
         return Status("OFFLINE", failed.summary, failed.next_step, failed.tell_user)
-    if sandbox_blocked(error.detail):
-        return Status("CONNECTOR_REQUIRED", f"{what}: the Theodore service could not be reached from this cloud workspace "
-                      f"({error.detail}), so Theodore's engine cannot run here.", core.SANDBOX_NETWORK_NEXT, core.sandbox_network_tell())
     return Status("OFFLINE", f"{what}: the Theodore service could not be reached ({error.detail}).",
                   "check the internet connection, then run the same command again.",
                   "Theodore could not reach its service. Please check the internet connection.")

@@ -6,7 +6,6 @@ from dataclasses import dataclass
 import re
 from urllib.parse import urljoin, urlsplit
 
-IT_URL = "https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md"
 PREFIX_LIMIT = 4096
 DIAGNOSTIC_CAUSES = ("WEB_FILTER", "TLS_INTERCEPT")
 _VENDORS = (
@@ -86,16 +85,14 @@ def issuer_cn(error: Exception) -> str:
     return ""
 
 
-def user_message(cause: str, host: str, issuer: str = "") -> str:
+def user_message(cause: str, host: str, issuer: str = "", page: str = "") -> str:
+    """`page`: the stamped site's page for administrators of a network that allows only listed sites (the client holds
+    no address of its own; api._diagnosis_status builds it from launcher.json's site_base). Without one, no pointer."""
     if cause == "WEB_FILTER":
-        return (
-            f"Your company's network is blocking Theodore's service: {host} answered with the network's own page "
-            "instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at "
-            f"{IT_URL}."
-        )
+        text = (f"Your company's network is blocking Theodore's service: {host} answered with the network's own page "
+                "instead of Theodore's.")
+        return f"{text} If your company allows only listed sites, the steps for its administrators are at {page}." if page else text
     issued = f", issued by '{issuer}'" if issuer else ""
-    return (
-        f"Your company's network inspects secure connections to {host} with a certificate this computer "
-        f"does not trust{issued}, so Theodore stopped rather than connect insecurely. The steps for your company's "
-        f"administrators are at {IT_URL}."
-    )
+    text = (f"Your company's network inspects secure connections to {host} with a certificate this computer "
+            f"does not trust{issued}, so Theodore stopped rather than connect insecurely.")
+    return f"{text} The steps for your company's administrators are at {page}." if page else text

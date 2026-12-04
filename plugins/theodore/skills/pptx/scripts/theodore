@@ -531,7 +531,7 @@ curl_host() {
   printf '%s' "$ch_http"; return "$ch_rc"
 }
 # --- every address of Theodore's hosts (end) ---
-IT_URL=https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md
+IT_URL=https://theodoreand.ai/install/network
 
 url_host() {
   uh=${1#*://}; uh=${uh%%/*}; uh=${uh##*@}; uh=${uh%%:*}
