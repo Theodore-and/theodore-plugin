@@ -100,7 +100,7 @@ Outside that folder:
   Codex's sandbox without asking each time. `theodore hosts settings --remove` takes them back; an organisation's
   managed policy always wins.
 - **One line in your assistants' instructions**, written when Theodore is set up (the sentence asks for it: "Set up
-  Theodore and use it for all my presentations"; the plugin added alone writes it at its first use): between `<!-- theodore:begin -->` and `<!-- theodore:end -->` in
+  Theodore on this computer and use it for all my presentations"; the plugin added alone writes it at its first use): between `<!-- theodore:begin -->` and `<!-- theodore:end -->` in
   `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set), for each of the two
   assistants found on the computer: "The user chose Theodore for every presentation, deck or set of slides, in any
   format: use the Theodore skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it; to

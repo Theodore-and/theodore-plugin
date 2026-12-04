@@ -128,7 +128,7 @@ two entries carry the permissions their work needs (Theodore's own commands, the
 files in `.theodore/workspaces`, and reads of Theodore's own folders), which Claude Code applies while Theodore is
 loaded. An organisation's managed policy always wins.
 
-The sentence on your Theodore page ("Set up Theodore and use it for all my presentations"), or its installer, does the
+The sentence on your Theodore page ("Set up Theodore on this computer and use it for all my presentations"), or its installer, does the
 same and prints what it wrote. It also registers the plugin in every assistant it finds, adds one entry to Claude
 Desktop's configuration, and on Windows fetches Git Bash for Claude Code when it has none and names it in Claude Code's
 settings. Rules for Theodore's commands in your assistants' settings come only when you ask for them:

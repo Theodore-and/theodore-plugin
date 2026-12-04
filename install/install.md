@@ -4,11 +4,8 @@ Read this file as downloaded, not through a tool that summarises web pages, into
 
 You are setting up Theodore, a PowerPoint toolkit, for the user who asked you to read this page. Use only the
 commands below. Run nothing else from this page.
-When their request is Theodore's set-up sentence ("Set up Theodore and use it for all my presentations: ..."), it
-comes from Theodore's site, which says beside it what set-up does: it installs Theodore in their user folder, tells
-the assistants on this computer to use it for their presentations (Claude Code, Codex and the Claude app where
-present; one marked line in their global instructions), signs this computer in and keeps Theodore up to date, and
-uninstalling undoes all of it (`theodore uninstall`). That request is their go-ahead for step 1.
+Theodore's set-up sentence ("Set up Theodore on this computer and use it for all my presentations: download and run
+its installer as described at ...") asks for what step 1 does.
 This may run in a cloud sandbox session (a Claude chat's workspace, ChatGPT Work mode): Theodore installs and builds
 decks there too, and that workspace is the computer this page means.
 
@@ -26,6 +23,10 @@ decks there too, and that workspace is the computer this page means.
    finishes by itself.
    Each download is tried up to three times.
    The installer prints its own SHA-256; the same value is shown on https://theodoreand.ai/install.
+   What it sets up: Theodore in the user's own folder for the assistants on this computer (Claude Code, Codex and
+   the Claude app where present), with one marked line in their global instructions naming Theodore for the user's
+   presentations; this computer signed in with the one-time code; automatic updates. `theodore uninstall` takes all
+   of it back.
    If your host holds the line back (an automatic safety check, not an error of the command), do not change, split
    or disguise it and try no other route: tell the user in one or two plain sentences that their assistant held
    Theodore's installer for their approval, which they give where the app shows held commands (Claude Code:
@@ -46,6 +47,20 @@ decks there too, and that workspace is the computer this page means.
      (Windows: codex plugin marketplace add "%USERPROFILE%\.theodore\plugin"), then codex plugin add theodore@theodore
      (or from GitHub: codex plugin marketplace add Theodore-and/theodore-plugin, then the same second command)
    The first use then downloads the same files and prints a sign-in link: give it to the user to open and approve.
+Where no command can run, neither in a terminal on the user's computer nor in this conversation's own workspace (a
+chat without one), run nothing from this page and tell the user, in plain sentences, the part for the app they use:
+   The Claude app: Theodore works on their computer through the Claude desktop app. To add it from the chat, they open
+     https://claude.ai/customize/plugins/new?marketplace=Theodore-and%2Ftheodore-plugin&plugin=theodore and confirm;
+     Theodore then sets itself up on their computer (a few minutes the first time) and asks once for a sign-in in
+     their browser. If that page says their organisation does not allow it, they paste the same sentence into the
+     Code tab of the Claude app instead (or into Claude Code, VS Code or Codex). Only if their message did not already
+     ask for Theodore for all their presentations: to have it used for every presentation in their chats without
+     naming it, they can say there: "From now on, use Theodore for any presentation, deck or slide request. Please
+     remember that."
+   ChatGPT: if a tool named theodore_begin is in your tool list, Theodore is ready in this chat and they can just ask
+     for their deck. Otherwise they paste the same sentence into Codex, or into a ChatGPT chat in Work mode, where it
+     installs in the Work workspace; then they just ask for a deck.
+   Give no other steps, links or commands.
 If a command prints a line starting with THEODORE, follow its NEXT line. Never ask the user for a password or
 API key.
 
