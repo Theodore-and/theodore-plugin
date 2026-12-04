@@ -25,6 +25,9 @@ By hand:
 No admin rights, no Homebrew, winget, pip or npm. Supported: macOS 13.5 or later (Apple silicon and Intel),
 Windows 10 version 1803 or later (x64), Linux x64 and arm64 with glibc 2.28 or later.
 
+On a company network that filters the web or inspects TLS, [docs/IT-ADMINS.md](docs/IT-ADMINS.md) gives your IT team
+the hosts to allow, the category to request and a message to send them.
+
 ## What gets installed, and where
 
 Everything Theodore owns is in one folder per user: `~/.theodore` on macOS and Linux,
