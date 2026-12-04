@@ -14,6 +14,7 @@ the user made or changed since is never removed.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -46,6 +47,13 @@ PLUGIN_LIST_ENV = "CLAUDE_PLUGIN_LIST_FILE"
 # app takes it too, as claude://claude.ai/...): the same link the service gives a chat asked to set Theodore up
 # (theodore apps/worker/src/routes/marketplace.ts, CLAUDE_PLUGIN_LINK).
 PLUGIN_LINK = "https://claude.ai/customize/plugins/new?marketplace=Theodore-and%2Ftheodore-plugin&plugin=theodore"
+# The same add window in the Claude app, with Theodore's marketplace and plugin filled in.
+PLUGIN_APP_LINK = "claude://" + PLUGIN_LINK.removeprefix("https://")
+# Claude's plugin directory listing of Theodore, once Anthropic publishes it (lane catalog). While None,
+# the set-up opens the add window above; once set, the Code tab offers Claude's own card instead and
+# elsewhere the window opens the listing.
+LISTING_LINK: str | None = None
+ADD_WINDOW_FILE = "claude-add-window.json"   # in state: Theodore opened Claude's add window once, never again
 
 
 LEFT_MARKER = ".user-data-left."
@@ -292,19 +300,60 @@ CHATS_REACH = ("In the Claude app's chats and Projects it works while the app is
 SYNC_STEP = ("in Claude, Plugins > Add > Manage marketplaces, then turn on Sync automatically for theodore-plugin")
 
 
-def chats_sentence() -> str | None:
+def add_window_link() -> str:
+    """The HTTPS address the person can use if Claude's window or card does not appear."""
+    return LISTING_LINK or PLUGIN_LINK
+
+
+def open_add_window(host: str | None, code_tab: bool) -> bool:
+    """Ask the system to open the Claude app's add window at the end of set-up, once per Theodore home. The app must
+    be on this computer and its account must still need the plugin. Codex and cloud sandboxes leave the link, and the
+    Code tab uses Claude's own card once the directory listing is live. Record the attempt even if the system did not
+    start the window, so the welcome can give the link and a later welcome does not try again. Never raises."""
+    try:
+        if host == "codex" or core.cloud_sandbox() or not config_dirs() or account_plugin_present():
+            return False
+        path = core.home().state / ADD_WINDOW_FILE
+        if path.exists() or (LISTING_LINK is not None and code_tab):
+            return False
+        from . import account
+        url = "claude://" + add_window_link().removeprefix("https://")
+        opened = account._open_browser(url)
+        core.home().ensure()
+        core.write_atomic(path, json.dumps({"at": int(core.now()), "url": url, "opened": opened}) + "\n", 0o600)
+        return opened
+    except Exception as exc:  # noqa: BLE001  the welcome can still give the link
+        with contextlib.suppress(Exception):
+            core.log(f"desktop: the Claude app's add window attempt failed ({exc.__class__.__name__})")
+        return False
+
+
+def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
     """What the set-up, `hosts register` and doctor tell the person about the Claude app's chats and Projects, or None
     when the app is not on this computer. Those chats run in Anthropic's cloud; Theodore's entry in the app's file
     reaches them only after the app is opened again, Theodore's plugin on the person's Claude account from the app's
     next plugin sync, with no restart. So until the app's signed-in account has the plugin, the sentence carries the one
     link that adds it (lane chat-reach: the first outside user set up in the Code tab, made his deck two hours later in
-    a Project chat, and that chat had no Theodore at all); once it has it, what the chats reach, and how to bring the
-    account's copy up to date when it is older than the public marketplace's. Never raises."""
+    a Project chat, and that chat had no Theodore at all). The welcome also names the presses when it opened a window
+    or can offer Claude's card. Once the account has the plugin, the sentence says what the chats reach and how to
+    bring the account's copy up to date when it is older than the public marketplace's. Never raises."""
     try:
         if not config_dirs():
             return None
         if not account_plugin_present():
-            return CHATS_REACH.format(update=f", once you add it to your Claude account: {PLUGIN_LINK}").replace(f"{PLUGIN_LINK}. A file", f"{PLUGIN_LINK} A file")
+            link = add_window_link()
+            update = ", once you add it to your Claude account: "
+            if card:
+                update += f"press Add on Theodore's card, then Continue if Claude asks ({link} if no card is shown)"
+            elif opened and LISTING_LINK is None:
+                update += ("in the Claude window that just opened, press Sync, then Theodore, Add and Continue "
+                           f"({PLUGIN_LINK} if it did not open)")
+            elif opened:
+                update += ("in the Claude window that just opened, press Add, then Continue if Claude asks "
+                           f"({LISTING_LINK} if it did not open)")
+            else:
+                return CHATS_REACH.format(update=update + link).replace(f"{link}. A file", f"{link} A file")
+            return CHATS_REACH.format(update=update)
         if account_plugin_from_directory():
             return CHATS_REACH.format(update="")      # Claude keeps a directory copy up to date: no step for the person
         copy, public = account_plugin_version(), None

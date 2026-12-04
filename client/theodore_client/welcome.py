@@ -209,7 +209,9 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     new_session = _new_session_needed(host)
     studio_ = studio_state()
     launcher = quoted_launcher()
-    chats = desktop.chats_sentence()
+    card = desktop.LISTING_LINK is not None and _in_code_tab() and not desktop.account_plugin_present()
+    opened = desktop.open_add_window(host, _in_code_tab())
+    chats = desktop.chats_sentence(opened=opened, card=card)
 
     lines = [WELCOME] + [line for line in (studio_sentence(studio_), packs_sentence()) if line] + [TO_START]
     last = []
@@ -223,8 +225,13 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
         lines.append(chats)
 
     give = ("give the user this welcome now, in this conversation, in at most five short lines, as written or in your "
-            "own words without adding to it" + ("; give the link in it exactly as written" if desktop.PLUGIN_LINK in (chats or "") else "")
-            + "; ask nothing else")
+            "own words without adding to it")
+    if desktop.add_window_link() in (chats or ""):
+        give += "; give the link in it exactly as written"
+    if card:
+        give += ("; then, if SearchPlugins and SuggestPluginInstall are among your tools, call SearchPlugins with the "
+                 "keyword Theodore and show Theodore's card with SuggestPluginInstall")
+    give += "; ask nothing else"
     studio_next = (f"; if they say they want Studio off, run {launcher} studio off ({launcher} studio on turns it back "
                    "on); otherwise do nothing about it") if studio_ in ("on", "off") else ""
     after = (". Apart from that, run no Theodore command in this session: Codex loads Theodore's tool and permissions "
@@ -245,7 +252,8 @@ def _for_a_person(engine_downloading: bool) -> int:
     from . import desktop
     said = [first] + [line for line in (studio_sentence(studio_state()), packs_sentence()) if line]
     said.append("Go back to your assistant (Claude or Codex) and ask for your presentation there.")
-    chats = desktop.chats_sentence()
+    opened = desktop.open_add_window(None, False)
+    chats = desktop.chats_sentence(opened=opened)
     if chats:
         said.append(chats)
     _remember({"owed": True})
