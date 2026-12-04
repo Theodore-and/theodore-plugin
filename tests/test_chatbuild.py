@@ -473,6 +473,42 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
         self.assertEqual(chatbuild.remove_links(whole), 1, "a home that is itself a link goes")
         self.assertTrue((outside / "keep.txt").is_file())
 
+    def test_a_folder_swapped_for_a_link_mid_walk_is_removed_and_never_followed(self):
+        """N10. remove_links saw a folder, then opened it by path, so a link swapped in between was followed and the
+        links of the tree it points to (a home folder's dotfile links, say) were removed. Here the folder becomes a link
+        just as the walk opens it (a hook on os.open and os.scandir): the link goes, and its target is never walked. On
+        POSIX the folder is opened with O_NOFOLLOW; on Windows its identity is checked before and after its listing."""
+        from unittest import mock
+        outside = self.tmp / "outside"
+        (outside / "sub").mkdir(parents=True)
+        self.link(outside / "sub", outside / "dotfile-link")
+        home = self.tmp / "chat-home"
+        swapme = home / "work" / "swapme"
+        (swapme / "inner").mkdir(parents=True)
+        real_open, real_scandir = os.open, os.scandir
+        swapped: list[str] = []
+
+        def swap(path) -> None:
+            if swapped or not isinstance(path, (str, os.PathLike)) or os.path.basename(os.fspath(path)) != "swapme":
+                return
+            swapped.append(os.fspath(path))
+            os.rename(swapme, self.tmp / "moved-away")
+            self.link(outside, swapme)
+
+        def opening(path, *args, **kwargs):
+            swap(path)
+            return real_open(path, *args, **kwargs)
+
+        def listing(path=".", *args, **kwargs):
+            swap(path)
+            return real_scandir(path, *args, **kwargs)
+        with mock.patch.object(chatbuild.os, "open", opening), mock.patch.object(chatbuild.os, "scandir", listing):
+            removed = chatbuild.remove_links(home)
+        self.assertTrue(swapped, "the folder was swapped while the walk ran")
+        self.assertTrue(os.path.lexists(outside / "dotfile-link"), "the swapped link's target was never walked")
+        self.assertFalse(os.path.lexists(swapme), "the link swapped in is removed")
+        self.assertEqual(removed, 1)
+
     def test_links_planted_in_the_private_home_never_reach_the_lists(self):
         """T2. <base>/work, and the engine's store (the same folder), sit inside the deck-writable home: a link planted
         there put its target on both lists by its real path. Nothing inside the home or the deck folder is listed."""

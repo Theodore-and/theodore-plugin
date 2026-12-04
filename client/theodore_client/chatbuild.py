@@ -665,24 +665,83 @@ def _is_link(path: str) -> bool:
 def remove_links(root: Path) -> int:
     """Removes every link (a symbolic link, a junction) in `root` and below, the folder itself included, never following
     one; returns how many. For the folders a chat's engine writes (its private home, the deck folder's .theodore):
-    Node's permission model follows a link wherever it points, so a link there would carry a deck's writes out."""
+    Node's permission model follows a link wherever it points, so a link there would carry a deck's writes out.
+    A folder swapped for a link between being seen and being opened is not followed either (a review, 4 Dec 2026, N10:
+    a walk by path would have removed the links of the tree it points to). On POSIX the walk goes by file descriptor:
+    each folder is opened relative to its parent's descriptor with O_NOFOLLOW, so a link there fails to open and is
+    removed, and everything below is read and removed relative to a descriptor. Windows has no such opening: each folder's
+    identity (st_dev and st_ino from lstat, and not a link) is checked right before it is listed and again after, and a
+    folder that changed is not walked (a link it became is removed). What Windows leaves open: a folder swapped for a
+    junction and back between those two checks, or a parent swapped between its listing and a removal inside it, since
+    every step there goes by path. Either needs a link made or moved while this runs, which deck code cannot do (F1)."""
     removed = 0
+    fd_walk = os.name != "nt" and hasattr(os, "fwalk") and hasattr(os, "O_NOFOLLOW") and os.unlink in os.supports_dir_fd
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_DIRECTORY", 0)
 
-    def drop(path: str) -> None:
+    def drop(path: str, at: int | None = None) -> None:
         nonlocal removed
         try:
-            os.unlink(path)
+            os.unlink(path, dir_fd=at)
         except OSError:
+            if at is not None:
+                return
             try:
                 os.rmdir(path)                  # a junction, or a link to a folder on Windows
             except OSError:
                 return
         removed += 1
 
+    def walk_fd(fd: int) -> None:
+        """POSIX: the folder open at `fd`; each entry looked at, removed and opened relative to it."""
+        try:
+            with os.scandir(fd) as listing:
+                names = [entry.name for entry in listing]
+        except OSError:
+            return
+        for name in names:
+            try:
+                mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            except OSError:
+                continue
+            if stat.S_ISLNK(mode):
+                drop(name, fd)
+            elif stat.S_ISDIR(mode):
+                try:
+                    child = os.open(name, flags, dir_fd=fd)
+                except OSError:                 # swapped for a link since it was looked at: removed, never opened
+                    with contextlib.suppress(OSError):
+                        if stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                            drop(name, fd)
+                    continue
+                try:
+                    walk_fd(child)
+                finally:
+                    os.close(child)
+
+    def identity(path: str):
+        """(st_dev, st_ino) of the folder at `path`, or None when it is a link or no folder."""
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return None
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _LINK_TAGS or not stat.S_ISDIR(info.st_mode):
+            return None
+        return (info.st_dev, info.st_ino)
+
     def walk(folder: str) -> None:
+        """Windows: by path, the folder's identity checked right before it is listed and again after."""
+        seen = identity(folder)
+        if seen is None:
+            if _is_link(folder):
+                drop(folder)
+            return
         try:
             entries = list(os.scandir(folder))
         except OSError:
+            return
+        if identity(folder) != seen:            # changed while listed: the listing may be another folder's
+            if _is_link(folder):
+                drop(folder)
             return
         for entry in entries:
             if _is_link(entry.path):
@@ -692,6 +751,17 @@ def remove_links(root: Path) -> int:
 
     if _is_link(str(root)):
         drop(str(root))
+    elif _is_dir(root) and fd_walk:
+        try:
+            top = os.open(str(root), flags)
+        except OSError:                         # swapped for a link since: removed, never opened
+            if _is_link(str(root)):
+                drop(str(root))
+        else:
+            try:
+                walk_fd(top)
+            finally:
+                os.close(top)
     elif _is_dir(root):
         walk(str(root))
     if removed:
