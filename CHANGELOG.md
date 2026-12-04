@@ -2,6 +2,12 @@
 
 ## 0.5.14
 
+### Security
+
+- In the Claude app's chats, Codex and Cowork, the boundary Theodore puts around a deck's own code is tighter: it
+  can no longer leave its folders through links, threads, other programs or the paths it is given. Deck code in
+  Claude Code runs with your own rights, as before.
+
 - In Codex, the slides of a deck can be designed one per sub-agent, as in Claude Code: Theodore's line in
   `~/.codex/AGENTS.md` now says that its method's request for a designer per slide is a request for sub-agents, which
   Codex starts only where its instructions ask for them. Codex is also told that a Theodore answer reaches it only as
@@ -42,6 +48,10 @@
 - When Theodore's service asks one computer to slow down for a moment (many design steps reading at once), a text or
   sheet call waits that moment out itself and asks again, at most three times within 90 seconds, instead of
   answering at once that the assistant should wait and try again; past that it answers as before.
+- Two installs of the same asset pack at once no longer break each other ("internal error in packs"), and a file
+  that goes missing during an install is fetched again.
+- Theodore's local service wakes less often between calls, so it uses less of the computer while you are not
+  making a deck.
 
 ## 0.5.13
 
