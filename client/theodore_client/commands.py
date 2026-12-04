@@ -2563,14 +2563,8 @@ def _claude_synced_theodore() -> bool:
 
 
 def _claude_directory_copy() -> bool:
-    """Claude Code holds a copy of Theodore that the person added from Claude's plugin directory (synced from their Claude
-    account, marketplaceName core.DIRECTORY_MARKETPLACE). Claude keeps it up to date and it is the person's Theodore in
-    Claude Code: nothing registers a second copy beside it, and it is never turned off."""
-    root = _claude_settings_path().parent / "plugins" / "synced"
-    try:
-        return any(child.is_dir() and core.synced_from_directory(child) for child in root.iterdir())
-    except OSError:
-        return False
+    """Claude Code holds a copy of Theodore from Claude's plugin directory (core.claude_directory_copy)."""
+    return core.claude_directory_copy(_claude_settings_path().parent)
 
 
 def _claude_set_up_copy(enabled: dict) -> bool:

@@ -1014,6 +1014,16 @@ def synced_from_directory(bucket: Path, name: str = "theodore") -> bool:
                                              and p.get("marketplaceName") == DIRECTORY_MARKETPLACE for p in plugins)
 
 
+def claude_directory_copy(claude_dir: Path) -> bool:
+    """Claude Code (its folder `claude_dir`) holds a copy of Theodore that the person added from Claude's plugin directory
+    (synced from their Claude account, marketplaceName DIRECTORY_MARKETPLACE). Claude keeps it up to date and it is the
+    person's Theodore in Claude Code: nothing registers a second copy beside it, and it is never turned off. Never raises."""
+    try:
+        return any(child.is_dir() and synced_from_directory(child) for child in (claude_dir / "plugins" / "synced").iterdir())
+    except OSError:
+        return False
+
+
 def directory_copy() -> bool:
     """The plugin running this command is a copy Claude synced from its plugin directory: Claude brings that copy up to
     date by itself once a version is published there, and the person has no update to make. Read from the plugin's own
