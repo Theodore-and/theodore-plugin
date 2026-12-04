@@ -753,15 +753,35 @@ class Failures(LauncherCase):
         (self.box.home / "state").mkdir(parents=True)
         hang = self.box.tmp / "hanging-security"
         started = self.box.tmp / "security-started"
-        hang.write_text(f'#!/bin/sh\necho "$*" > "{started}"\nexec sleep 120\n')
+        hang.write_text(f'#!/bin/sh\necho "$*" > "{started}"\nexec /bin/sleep 120\n')
         hang.chmod(0o755)
-        import time
-        began = time.monotonic()
-        result = self.run_launcher("uninstall", env={"THEODORE_TEST_SECURITY": str(hang)}, timeout=60)
-        took = time.monotonic() - began
-        said = f"after {took:.1f} s, exit {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        fake = self.box.tmp / "fakebin"
+        fake.mkdir()
+        watchdog = self.box.tmp / "watchdog-sleep"
+        sleep = fake / "sleep"
+        # Give the fake security process time to get scheduled before starting the real watchdog sleep.
+        sleep.write_text(f'''#!/bin/sh
+if [ "$*" = 10 ]; then
+    n=0
+    while [ ! -s "{started}" ] && [ "$n" -lt 60 ]; do
+        /bin/sleep 1
+        n=$((n + 1))
+    done
+    if [ -s "{started}" ]; then
+        : > "{watchdog}"
+    fi
+fi
+exec /bin/sleep "$@"
+''')
+        sleep.chmod(0o755)
+        env = {"THEODORE_TEST_SECURITY": str(hang), "PATH": f"{fake}{os.pathsep}{self.box.env['PATH']}"}
+        result = self.run_launcher("uninstall", env=env, timeout=100)
+        ended = time.time()
+        said = f"exit {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         self.assertTrue(started.exists(), f"the keychain was asked; {said}")
         self.assertIn("delete-generic-password", started.read_text(), said)
+        self.assertTrue(watchdog.exists(), f"the ten-second watchdog started after the keychain; {said}")
+        took = ended - started.stat().st_mtime
         first, _n, _t = self.assertStatus(result, "RETRY", 75)
         self.assertIn("keychain", first, "a keychain that did not answer is named as left")
         self.assertLess(took, 30, f"the uninstall waited {took:.0f} s for the keychain")

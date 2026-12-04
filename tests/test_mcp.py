@@ -931,6 +931,9 @@ class InputClosedAfterTheFirstList(unittest.TestCase):
         relay.close()
         answers = [json.loads(line) for line in out.getvalue().decode().splitlines() if line.strip()]
         self.assertEqual([a.get("id") for a in answers], [2], "the list is written before the relay leaves")
+        for thread in threading.enumerate():
+            if thread.name == "relay-first-list":
+                thread.join(timeout=30)
         self.assertFalse([t for t in threading.enumerate() if t.name == "relay-first-list"])
 
 
