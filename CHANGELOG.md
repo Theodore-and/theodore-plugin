@@ -37,9 +37,7 @@
 
 - Theodore's texts and specimen sheets are read in fewer calls: a guide call takes up to 16 sections (the plugin's
   tool, the chat's guide action and `theodore guide <skill> <section> ...`) and a specimen call up to 8 sheets (one
-  request of the service each; a guide list past what one request takes goes as two sent together). In a chat, begin's
-  answer also names the texts the design steps link, so they can be asked for together; the texts themselves are
-  unchanged.
+  request of the service each; a guide list past what one request takes goes as two sent together).
 
 - When Theodore's service asks one computer to slow down for a moment (many design steps reading at once), a text or
   sheet call waits that moment out itself and asks again, at most three times within 90 seconds, instead of

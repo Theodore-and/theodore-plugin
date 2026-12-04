@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -486,26 +485,20 @@ class ClaudeDesktop(McpCase):
         self.assertIn("up to 16", refused["content"][0]["text"])
         server.close()
 
-    def test_begin_names_the_reading_set_of_its_steps_text(self):
-        """begin's answer names the-deck and every text it links or names of the build skill, in order (a delivery fact,
-        the texts unchanged); the-deck comes in begin's own request and is not in its answer."""
+    def test_begin_is_the_entry_alone(self):
+        """begin answers the deck-design entry and how the build is reached here, nothing else of the client's (the
+        names line was measured and left out: chat-route's four arms, 4 Dec)."""
         from theodore_client import chatbuild
         self.sign_in()
         self.api.guides["deck-design"][""] = ENTRY
-        self.api.guides["deck-design"]["the-deck"] = ("# The deck\n\nRead [argument](argument.md) and [note](note.md); the build "
-                                                      "skill's text slide-parts; [argument](argument.md) once more; its text pptxgenjs.\n")
+        self.api.guides["deck-design"]["the-deck"] = "# The deck\n\nRead [argument](argument.md).\n"
         server = self.server(args=("--for", "claude-desktop"))
         before = len(self.api.batches)
         begin = server.call("theodore", action="begin")["content"][0]["text"].rstrip()
         self.assertTrue(begin.startswith(ENTRY))
-        self.assertTrue(begin.endswith(chatbuild.BUILD_POINTER), "the build pointer is still the last thing begin says")
-        line = next(one for one in begin.splitlines() if one.startswith("Section names of the-deck"))
-        self.assertTrue(line.endswith("(up to 16 in one answer): the-deck, argument, note, slide-parts, pptxgenjs."), line)
-        self.assertIsNone(re.search(r"\b(then|next|after|once|first|steps?|until|before)\b", line, re.I), line)
-        self.assertNotIn("# The deck", begin)
-        sections = [i["section"] for b in self.api.batches[before:] for i in b if i.get("type") == "section"]
-        self.assertEqual(sorted(sections), ["", "the-deck"])
-        self.assertEqual(len([b for b in self.api.batches[before:] if any(i.get("type") == "section" for i in b)]), 1)
+        self.assertTrue(begin.endswith(chatbuild.BUILD_POINTER))
+        self.assertNotIn("Section names", begin)
+        self.assertEqual([i["section"] for b in self.api.batches[before:] for i in b if i.get("type") == "section"], [""])
         server.close()
 
     def test_a_pointer_to_the_remote_connector_keeps_its_tool_names(self):
