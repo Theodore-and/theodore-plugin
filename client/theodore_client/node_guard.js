@@ -167,14 +167,18 @@
   // the copy into the runtime (a review, 4 Dec 2026). cpSync always takes the checked path here (a filter is always
   // given), which refuses a link; and a link is never renamed or moved, so none can be put where writes go.
   // Each guarded call reads its paths once, as fs reads them (a string, a Buffer, or a file: URL: an object whose
-  // href is one), checks that string and hands the same string on, so the check and the call see one path; any other
-  // value is refused. A file: URL once got past the link check: lstat of "file:///..." fails (a review, 4 Dec 2026).
+  // href is one), resolves it (absolute, no trailing separator, no . or ..), checks that string and hands the same
+  // string on, so the check and the call see one path; any other value is refused. A file: URL once got past the link
+  // check (lstat of "file:///..." fails), and so did a trailing slash: lstat of "link/" follows the link, and the
+  // rename then moved the folder it points to (reviews of 4 Dec 2026).
   const { fileURLToPath } = require("url");
   const asPath = (value) => {
-    if (typeof value === "string") return value;
-    if (value instanceof Uint8Array) return Buffer.from(value).toString();
-    if (value && typeof value === "object" && typeof value.href === "string") return fileURLToPath(new URL(value.href));
-    throw refusal(`a path given as ${value === null ? "null" : typeof value}`);
+    let file;
+    if (typeof value === "string") file = value;
+    else if (value instanceof Uint8Array) file = Buffer.from(value).toString();
+    else if (value && typeof value === "object" && typeof value.href === "string") file = fileURLToPath(new URL(value.href));
+    else throw refusal(`a path given as ${value === null ? "null" : typeof value}`);
+    return path.resolve(file);
   };
   const cpSync = fs.cpSync;
   fix(fs, "cpSync", function (src, dest, given) {
