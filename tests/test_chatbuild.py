@@ -161,13 +161,14 @@ class Paths(unittest.TestCase):
         folder = str(self.folder)
         with self.assertRaises(core.Status):
             chatbuild._writable("run.sh", self.folder)
-        with self.assertRaises(core.Status):
-            chatbuild._writable("deck.pptx", self.folder)
+        with self.assertRaises(core.Status) as refused:
+            chatbuild.write("deck.pptx", "x", folder)
+        self.assertIn("Theodore writes only " + ", ".join(chatbuild.WRITABLE) + " files from a chat", refused.exception.summary)
+        self.assertIn("NEXT: choose a file with one of those extensions. The engine writes the .pptx.", refused.exception.render())
         with self.assertRaises(core.Status):
             chatbuild._writable(str(self.home / "Documents" / "other.js"), self.folder)
         path = chatbuild._writable(".theodore/workspaces/d/deck.js", self.folder)
         self.assertEqual(path, self.folder / ".theodore" / "workspaces" / "d" / "deck.js")
-        del folder
 
 
 @unittest.skipUnless(shutil.which("node"), "Node is not installed here")

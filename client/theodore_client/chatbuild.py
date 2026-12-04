@@ -1227,7 +1227,7 @@ def _writable(path_in, folder: Path) -> Path:
     path = resolve(path_in, folder, write=True)
     if path.suffix.lower() not in WRITABLE:
         raise _refuse(f"Theodore writes only {', '.join(WRITABLE)} files from a chat; {path.name} is not one.",
-                      "write the deck's script, its note and its parts; the engine writes the .pptx.")
+                      "choose a file with one of those extensions. The engine writes the .pptx.")
     if path.exists() and not path.is_file():
         raise _refuse(f"{path} is not a file.", "name a file.")
     return path
@@ -1329,7 +1329,7 @@ def bindings(docs: Path | None) -> str:
         (f'  <pptx-skill-dir> = {where}   (read pptxgenjs.md and references/ there with action "read", path)'
          if docs is None or (docs / "pptxgenjs.md").is_file() else       # an engine from 1.0.0-rc.29: the manual is served
          f'  theodore guide pptx <name>  ->  {TOOL} with action "guide", section "<name>" (the build API is section "pptxgenjs")'),
-        '  edit <wd>/deck.js, design.md or a part  ->  action "edit" (path, old, new) or "write" (path, content); "read" a file',
+        '  text files  ->  action "edit" (path, old, new) or "write" (path, content); "read" a file',
         '                             or an image path, "list" a folder. "reveal" shows a file in Finder, only when the user asks.',
         "  python3 ...  ->  not available here; every step the instructions give runs as an engine command.",
         "  When finish has run, tell the user the delivered file's full path (OUTPUT).",

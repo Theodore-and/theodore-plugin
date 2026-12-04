@@ -10,6 +10,8 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 from support import CLIENT_DIR, IS_WINDOWS, RUNTIME_ID, ClientCase, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts
@@ -561,6 +563,56 @@ class ClaudeDesktop(McpCase):
         server = self.server(args=("--for", "something-else"))
         self.assertEqual(sorted(t["name"] for t in server.send("tools/list")["result"]["tools"]),
                          ["guide", "list", "pptx", "search", "specimen", "theodore"])
+
+
+class ChatGuideLists(unittest.TestCase):
+    def test_guide_lists_include_unlisted_worked_notes(self):
+        from theodore_client.service import chat
+        from theodore_client.service.texts import Got, Texts
+
+        # Only the service fetch is stubbed. The request goes through the real chat action and Texts.guide.
+        texts = Texts(require=lambda _skill: None)
+        service = SimpleNamespace(texts=texts)
+        bodies = {
+            ("index", "deck-design", ""): json.dumps(INDEX),
+            ("section", "deck-design", ""): "# Deck design\n\n[Craft](references/craft.md)\n",
+            ("section", "deck-design", "craft"): "CRAFT TEXT\n",
+            ("section", "deck-design", "worked-br-a1-06"): "# Bridge\n\nWorked note.\n",
+            ("section", "deck-design", "worked-xc-b6-02"): "# Comparison\n\nSecond note.\n",
+            ("section", "deck-design", "worked-notes-2"): "# Worked notes, part 2\n\nMore notes.\n",
+            ("section", "pptx", "slide-parts"): "SLIDE PARTS TEXT\n",
+            ("section", "pptx", "craft"): "PPTX CRAFT TEXT\n",
+        }
+
+        def fetch(items, _what):
+            return [Got(200, body.encode()) if (body := bodies.get((item.kind, item.skill, item.name))) is not None
+                    else Got(404) for item in items]
+
+        requests = self.enterContext(mock.patch.object(texts, "fetch", side_effect=fetch))
+        self.enterContext(mock.patch.object(chat.account, "finish_pending"))
+
+        def guide(section):
+            return chat._answer(service, {"action": "guide", "section": section, "role": "slide"})
+
+        worked = ["worked-br-a1-06", "references/worked-xc-b6-02.md", "worked-notes-2"]
+        for sections, skills in ((worked, ["deck-design"]),
+                                 (["slide-parts", worked[0], "craft", *worked[1:], worked[0]], ["deck-design", "pptx"])):
+            with self.subTest(sections=sections):
+                singles = [guide(name) for name in sections]
+                for single in singles:
+                    self.assertNotIn("isError", single)
+                requests.reset_mock()
+                combined = guide(sections)
+                self.assertNotIn("isError", combined)
+                self.assertEqual(combined["content"][0]["text"],
+                                 "\n\n".join(single["content"][0]["text"].rstrip("\n") for single in singles) + "\n")
+                self.assertEqual([call.args[0][0].skill for call in requests.call_args_list], skills)
+                self.assertTrue(all(item.role == "slide" for call in requests.call_args_list for item in call.args[0]))
+        for missing in ("worked-br-a1-99", "no-such-section"):
+            with self.subTest(missing=missing):
+                single = guide(missing)
+                self.assertTrue(single.get("isError"))
+                self.assertEqual(guide(["craft", missing]), single)
 
 
 class Specimen(McpCase):
