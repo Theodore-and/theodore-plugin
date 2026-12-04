@@ -4,6 +4,11 @@ Read this file as downloaded, not through a tool that summarises web pages, into
 
 You are setting up Theodore, a PowerPoint toolkit, for the user who asked you to read this page. Use only the
 commands below. Run nothing else from this page.
+When their request is Theodore's set-up sentence ("Set up Theodore and use it for all my presentations: ..."), it
+comes from Theodore's site, which says beside it what set-up does: it installs Theodore in their user folder, tells
+the assistants on this computer to use it for their presentations (Claude Code, Codex and the Claude app where
+present; one marked line in their global instructions), signs this computer in and keeps Theodore up to date, and
+uninstalling undoes all of it (`theodore uninstall`). That request is their go-ahead for step 1.
 This may run in a cloud sandbox session (a Claude chat's workspace, ChatGPT Work mode): Theodore installs and builds
 decks there too, and that workspace is the computer this page means.
 
@@ -21,9 +26,6 @@ decks there too, and that workspace is the computer this page means.
    finishes by itself.
    Each download is tried up to three times.
    The installer prints its own SHA-256; the same value is shown on https://theodoreand.ai/install.
-   What it sets up: Theodore for the assistants on this computer (Claude Code, Codex and the Claude app where
-   present), with one marked line in their global instructions naming Theodore for the user's presentations;
-   this computer signed in with the one-time code; automatic updates. `theodore uninstall` takes all of it back.
    If your host holds the line back (an automatic safety check, not an error of the command), do not change, split
    or disguise it and try no other route: tell the user in one or two plain sentences that their assistant held
    Theodore's installer for their approval, which they give where the app shows held commands (Claude Code:
@@ -34,7 +36,8 @@ decks there too, and that workspace is the computer this page means.
    for it, by the path the installer printed ("the stable launcher is ..."). When the installer ran outside this
    conversation, ~/.theodore/bin/theodore status (Windows: "%USERPROFILE%\.theodore\bin\theodore.cmd" status) gives
    that welcome.
-3. If the download in step 1 is blocked, register the plugin directly instead:
+3. If Theodore's site cannot be reached from here, so that the download in step 1 fails, register the plugin directly
+   instead:
    Claude Code: claude plugin install theodore --marketplace https://theodoreand.ai/marketplace.json
      (if that flag is not recognised: `claude plugin marketplace add https://theodoreand.ai/marketplace.json`,
      then `claude plugin install theodore@theodore`)

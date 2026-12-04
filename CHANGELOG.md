@@ -10,6 +10,10 @@
 - At the end of set-up, where the Claude app is on the computer and your Claude account lacks Theodore's plugin,
   Theodore opens the app's window for adding it to your account once, and says the three presses it takes (Sync, Add
   Theodore and Continue), with the link in case the window did not open.
+- Set-up from the sentence no longer stops to ask whether to run the installer. Theodore's site now says beside the
+  sentence what set-up does, and the set-up page tells the assistant so: the request is the go-ahead. The plugin-only
+  route on that page is for a computer that cannot reach Theodore's site, and the installer's own message for that
+  case names it as step 3, where it is.
 - The plugin's hooks name their paths from the plugin's own folder only, as Claude's plugin directory requires. A copy
   of Theodore installed from Claude's directory is recognised as your Theodore: nothing asks you to register or update
   it.
