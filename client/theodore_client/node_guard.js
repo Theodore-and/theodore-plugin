@@ -318,8 +318,8 @@
   // measurement, 4 Dec 2026, SIG-1). Only this process's own pid may be signalled (the engine's worker ends itself so).
   const PID = process.pid;
   const own = (pid) => (typeof pid === "number" && pid === PID) || (typeof pid === "string" && pid === StringCtor(PID));
-  for (let i = 0; i < 3; i++) {
-    const name = ["kill", "_kill", "_debugProcess"][i];
+  for (let i = 0; i < 2; i++) {
+    const name = ["kill", "_kill"][i];
     const original = process[name];
     if (typeof original !== "function") continue;
     fix(process, name, function (pid, ...rest) {
@@ -327,6 +327,18 @@
       const args = [pid];
       for (let j = 0; j < rest.length; j++) ArrayPrototypePush(args, rest[j]);
       return ReflectApply(original, process, args);
+    });
+  }
+  // process._debugProcess opens a Node process's inspector, its own too: on Windows by a remote thread, which
+  // --disable-sigusr1 does not stop (a review, 4 Dec 2026). No pid at all.
+  if (typeof process._debugProcess === "function") fix(process, "_debugProcess", function () { throw refusal("process._debugProcess"); });
+  // os.setPriority on another process would change a program of the user's: only this process (no pid, 0 or its own).
+  const os = ReflectApply(load, Module, ["os", null, false]);
+  const setPriority = os.setPriority;
+  if (typeof setPriority === "function") {
+    fix(os, "setPriority", function (pid, priority) {
+      if (priority !== undefined && !(pid === 0 || own(pid))) throw refusal("the priority of another process (os.setPriority)");
+      return priority === undefined ? ReflectApply(setPriority, os, [pid]) : ReflectApply(setPriority, os, [pid, priority]);
     });
   }
   // process.execve replaces this process with any program, unconfined (a review, 4 Dec 2026): no use for the engine.
@@ -413,6 +425,29 @@
   for (let i = 0; i < sockets.length; i++) {
     const what = sockets[i][1];
     fix(sockets[i][0], what, function () { throw refusal(`the network (a socket's ${what})`); });
+  }
+  // Below net.Socket, the native handle classes are reachable from the standard streams: process.stdout._handle's
+  // constructor is Node's Pipe class, and `new Pipe(1)` with bind and listen gave a listening unix socket outside every
+  // grant that accepted a local client (a review, 4 Dec 2026, N0-1). The standard streams are made now, and on each of
+  // their handle classes (Pipe, TTY, or TCP if one is ever there) the constructor only refuses, as X1's, and bind,
+  // bind6, listen, connect and connect6 refuse. open stays: Node's own net code builds these handles from its binding
+  // (never through .constructor) and opens them on a descriptor, which net.Socket({ fd }) needs and which reaches no
+  // network; a deck holds no handle of its own to open.
+  const handleRefusal = function Handle() { throw refusal("a native socket handle"); };
+  const lockedClasses = [];
+  for (let i = 0; i < 3; i++) {
+    let stream = null;
+    try { stream = process[["stdin", "stdout", "stderr"][i]]; } catch (_e) { stream = null; }
+    const handle = stream && stream._handle;
+    const proto = handle && typeof handle === "object" ? ObjectGetPrototypeOf(handle) : null;
+    if (!proto || ArrayPrototypeIncludes(lockedClasses, proto)) continue;
+    ArrayPrototypePush(lockedClasses, proto);
+    ObjectDefineProperty(proto, "constructor", { value: handleRefusal, writable: false, configurable: false, enumerable: false });
+    const methods = ["bind", "bind6", "listen", "connect", "connect6"];
+    for (let j = 0; j < methods.length; j++) {
+      const what = methods[j];
+      if (typeof proto[what] === "function") fix(proto, what, function () { throw refusal(`the network (a native handle's ${what})`); });
+    }
   }
   for (const name of ["fetch", "WebSocket", "EventSource"]) {
     const gone = () => { throw refusal(name); };

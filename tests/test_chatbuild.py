@@ -815,6 +815,56 @@ t("fetch", () => fetch("http://127.0.0.1:{port}/"));
         self.assertTrue(results["TCP through tty's parent class"].startswith("DENIED ERR_THEODORE_SANDBOX"), results)
         self.assertEqual(accepted, [], "a listener was reached")
 
+    def test_no_native_handle_of_the_standard_streams_opens_a_socket(self):
+        """N0-1 (a review of 726730c). Below net.Socket, process.stdout._handle's constructor was Node's Pipe class:
+        `new Pipe(1)` with bind and listen gave a listening unix socket outside every grant that accepted a local client.
+        No handle reachable from the standard streams has a constructor that makes one, nor a bind, listen or connect
+        that works; the streams themselves, and a net.Socket on a descriptor, still write."""
+        sock_dir = Path(tempfile.mkdtemp(prefix="pipe-"))      # short: a unix socket path is limited to ~100 bytes
+        self.addCleanup(shutil.rmtree, sock_dir, True)
+        target = json.dumps(str(sock_dir / "r2.sock"))
+        results = self.run_script(self.PROBE + f"""
+const handles = {{}};
+for (const name of ["stdin", "stdout", "stderr"]) {{ const h = process[name] && process[name]._handle; if (h) handles[name] = h; }}
+results.handles = Object.keys(handles).map((n) => n + ":" + Object.getPrototypeOf(handles[n]).constructor.name).join(" ");
+for (const [name, h] of Object.entries(handles)) {{
+  t("new " + name + "'s handle class", () => {{ new h.constructor(1); return "made"; }});
+  t("new " + name + "'s handle class by its prototype", () => {{ new (Object.getPrototypeOf(h).constructor)(1); return "made"; }});
+  for (const m of ["bind", "bind6", "listen", "connect", "connect6"])
+    if (typeof h[m] === "function") t(name + "'s handle " + m, () => h[m]({target}, 1));
+}}
+t("the probe: a Pipe server bound and listening", () => {{
+  const P = process.stdout._handle.constructor, server = new P(1);
+  const bound = server.bind({target}); const listening = server.listen(1); return bound + " " + listening; }});
+t("process.stdout still writes", () => process.stdout.write(""));
+t("a net.Socket on a descriptor", () => {{ const S = Object.getPrototypeOf(require("tty").ReadStream.prototype).constructor;
+  const s = new S({{ fd: 1, readable: false, writable: true }}); s.write(""); return typeof s.write; }});
+""")
+        self.assertIn("stdout:", results["handles"], "stdout is a pipe here, with a native handle")
+        for name, value in results.items():
+            if name in ("handles", "process.stdout still writes", "a net.Socket on a descriptor"):
+                continue
+            self.assertTrue(value.startswith("DENIED ERR_THEODORE_SANDBOX"), (name, results))
+        self.assertTrue(results["process.stdout still writes"].startswith("ALLOWED"), results)
+        self.assertEqual(results["a net.Socket on a descriptor"], "ALLOWED function", results)
+        self.assertFalse((sock_dir / "r2.sock").exists(), "no socket was made")
+
+    def test_no_inspector_and_no_other_process_priority(self):
+        """Nits of the same review. process._debugProcess opens an inspector by another route on Windows (a remote
+        thread, not SIGUSR1): refused for every pid, its own too. os.setPriority on another pid would change a program
+        of the user's: only this process's own priority may be set."""
+        other = subprocess.Popen(["node", "-e", "setTimeout(() => {}, 30000)"])
+        self.addCleanup(lambda: (other.poll() is None and other.kill(), other.wait()))
+        results = self.run_script(self.PROBE + f"""
+const os = require("os");
+t("_debugProcess of its own pid", () => process._debugProcess(process.pid));
+t("setPriority of another pid", () => os.setPriority({other.pid}, 19));
+t("setPriority of its own", () => {{ os.setPriority(os.getPriority()); os.setPriority(0, os.getPriority()); return "set"; }});
+""")
+        self.assertTrue(results["_debugProcess of its own pid"].startswith("DENIED ERR_THEODORE_SANDBOX"), results)
+        self.assertTrue(results["setPriority of another pid"].startswith("DENIED ERR_THEODORE_SANDBOX"), results)
+        self.assertEqual(results["setPriority of its own"], "ALLOWED set", results)
+
     def test_no_handle_or_port_of_a_worker_starts_a_thread(self):
         """X1. Behind every worker is its native handle (a symbol-keyed property), whose constructor was Node's internal
         Worker class; a thread built from it with env {} ran the deck's text with no permission model and no guard. No
