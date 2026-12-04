@@ -382,10 +382,13 @@ def _main(argv: list[str]) -> int:
         return core.emit(status)
     _newest_launcher()
     if argv[:1] and argv[0] in ("pptx", "guide", "specimen", "search", "skill", "wait"):
-        from .service import endpoint, shell        # through the running service; None: run here, as before
+        from .service import shell                  # through the running service; None: run here, as before
         try:
             code = shell.run(argv)
-        except (OSError, endpoint.StateUnavailable) as exc:
+        except Exception as exc:
+            from .service import endpoint           # only on this path: an engine command's start loads no socket module
+            if not isinstance(exc, (OSError, endpoint.StateUnavailable)):
+                raise
             status = core.internal(f"the Theodore service could not be started: {exc}")
             if isinstance(exc, endpoint.StateUnavailable):
                 status.auto_report = False
