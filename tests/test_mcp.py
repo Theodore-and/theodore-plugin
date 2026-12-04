@@ -693,7 +693,15 @@ class Reuse(McpCase):
         for inst in self.api.installations.values():           # signed in again: nothing was kept, fetched afresh
             inst["revoked"] = False
         self.sign_in()
-        self.assertEqual([b["type"] for b in server.call("specimen", file=SHEETS[0])["content"]], ["image"])
+        again = server.call("specimen", file=SHEETS[0])
+        said = "".join(b.get("text", "") for b in again["content"] if b["type"] == "text")
+        if said.startswith(("THEODORE OFFLINE", "THEODORE RETRY")):
+            # A loaded test machine (linux-x64, 4 Dec 2026, the first failure in this test's life): the local service's
+            # answer did not come in time, once. A transient network status is asked again once; a sign-in status (a new
+            # sign-in not seen) is never, and fails with its text.
+            again = server.call("specimen", file=SHEETS[0])
+            said = "".join(b.get("text", "") for b in again["content"] if b["type"] == "text")
+        self.assertEqual([b["type"] for b in again["content"]], ["image"], said[:800])
         self.assertEqual(self.api.served["specimen", SHEETS[0], 200], 2)
 
     def test_a_changed_sheet_comes_new_at_the_next_call(self):
