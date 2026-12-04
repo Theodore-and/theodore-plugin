@@ -25,6 +25,8 @@
   // both go through Array.prototype[Symbol.iterator], which a deck can replace. Methods are taken uncurried, as Node's
   // own primordials are, and called through the captured Reflect.apply.
   const ReflectApply = Reflect.apply;
+  const ReflectConstruct = Reflect.construct;
+  const ObjectCreate = Object.create;
   const ReflectOwnKeys = Reflect.ownKeys;
   const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
   const uncurry = (fn) => (self, ...args) => ReflectApply(fn, self, args);
@@ -93,7 +95,7 @@
 
   const BLOCKED = new Set([
     "net", "tls", "http", "https", "http2", "dgram", "dns", "dns/promises", "cluster", "child_process", "worker_threads",
-    "inspector", "inspector/promises", "wasi", "trace_events", "repl", "sqlite", "_http_agent", "_http_client",
+    "inspector", "inspector/promises", "wasi", "trace_events", "repl", "sqlite", "test", "test/reporters", "_http_agent", "_http_client",
     "_http_common", "_http_incoming", "_http_outgoing", "_http_server", "_tls_common", "_tls_wrap",
   ]);
   const bare = (request) => (typeof request === "string" && StringPrototypeStartsWith(request, "node:") ? StringPrototypeSlice(request, 5) : request);
@@ -224,19 +226,49 @@
     if (!scriptRoot || !real || !inside(real, scriptRoot + PATH_SEP) || !StringPrototypeEndsWith(real, ".js")) throw refusal(`a worker thread on ${StringCtor(filename)}`);
     return real;
   };
-  class GuardedWorker extends workerThreads.Worker {
-    constructor(filename, given) {
-      const options = given && typeof given === "object" ? { __proto__: null, ...given } : { __proto__: null };
-      if (options.eval) throw refusal("a worker thread on code given as text");
-      delete options.execArgv;
-      // Always the guard's own environment: a thread reads its permission model from the NODE_OPTIONS of the
-      // environment it is given, and one given env: {}, or started after the deck emptied process.env, ran with no
-      // permission model and no guard (a review, 4 Dec 2026).
-      options.env = { ...ENV };
-      super(workerScript(filename), options);
-    }
-  }
+  // Not a subclass: `class extends Worker` left the real class one prototype step away (Object.getPrototypeOf(Worker),
+  // or an instance's prototype's prototype's constructor), and through it a thread on text with env: {} ran with no
+  // guard and no permission model (a review, 4 Dec 2026). GuardedWorker is a plain function whose own prototype
+  // inherits the real one, the thread is built through the captured Reflect.construct, and the real prototype's
+  // constructor is GuardedWorker, fixed.
+  const RealWorker = workerThreads.Worker;
+  const GuardedWorker = function Worker(filename, given) {
+    if (new.target === undefined) throw new TypeError("Class constructor Worker cannot be invoked without 'new'");
+    const options = given && typeof given === "object" ? { __proto__: null, ...given } : { __proto__: null };
+    if (options.eval) throw refusal("a worker thread on code given as text");
+    delete options.execArgv;
+    // Always the guard's own environment: a thread reads its permission model from the NODE_OPTIONS of the
+    // environment it is given, and one given env: {}, or started after the deck emptied process.env, ran with no
+    // permission model and no guard (a review, 4 Dec 2026).
+    options.env = { ...ENV };
+    return ReflectConstruct(RealWorker, [workerScript(filename), options], new.target);
+  };
+  const guardedPrototype = ObjectCreate(RealWorker.prototype);
+  ObjectDefineProperty(guardedPrototype, "constructor", { value: GuardedWorker, writable: false, configurable: false, enumerable: false });
+  ObjectDefineProperty(GuardedWorker, "prototype", { value: guardedPrototype, writable: false, configurable: false, enumerable: false });
+  ObjectDefineProperty(RealWorker.prototype, "constructor", { value: GuardedWorker, writable: false, configurable: false, enumerable: false });
+  ObjectFreeze(GuardedWorker);
   const wtFacade = ObjectFreeze({ ...workerThreads, Worker: GuardedWorker });
+  // node:module (register, registerHooks, createRequire), vm and v8 for code that is not the engine's: a requester
+  // whose real path is outside the engine's scripts and the runtime's node_modules, or none (G1 of the N1 plan).
+  const DECK_REFUSED = new Set(["module", "vm", "v8"]);
+  const trustedRoots = [];
+  if (scriptRoot) ArrayPrototypePush(trustedRoots, scriptRoot + PATH_SEP);
+  const addonRoots = StringPrototypeSplit(StringCtor(process.env.THEODORE_NODE_ADDON_ROOTS || ""), PATH_DELIMITER);
+  for (let i = 0; i < addonRoots.length; i++) {
+    const real = addonRoots[i] ? realOrNull(addonRoots[i]) : null;
+    if (real) ArrayPrototypePush(trustedRoots, real + PATH_SEP);
+  }
+  // Node's own `node -e` (the engine resolves an icon named by words that way) asks for node:module with the inline
+  // code's module as the parent, before any of that code runs. Only node:module is let through for it: whoever can
+  // name such a parent already holds Module, and register and registerHooks are fixed below whatever the way in.
+  const evalParent = (parent) => parent && typeof parent === "object" && (parent.id === "<eval>" || parent.id === "[eval]") &&
+    (parent.filename === null || parent.filename === undefined);
+  const trusted = (parent) => {
+    const file = parent && typeof parent === "object" && typeof parent.filename === "string" ? realOrNull(parent.filename) : null;
+    for (let i = 0; file && i < trustedRoots.length; i++) if (inside(file, trustedRoots[i])) return true;
+    return false;
+  };
   const standInOf = (request) => {
     const name = bare(request);
     if (name === "child_process") return cpFacade;
@@ -246,12 +278,20 @@
 
   fix(Module, "_load", function (request, parent, isMain) {
     if (blocked(request)) return standInOf(request);
+    if (typeof request === "string" && SetPrototypeHas(DECK_REFUSED, bare(request)) && isBuiltin(request) && !trusted(parent) &&
+        !(bare(request) === "module" && evalParent(parent))) throw refusal(`node:${bare(request)}`);
     return ReflectApply(load, this, [request, parent, isMain]);
   });
   if (typeof process.getBuiltinModule === "function") {
     const builtin = process.getBuiltinModule;
-    fix(process, "getBuiltinModule", (id) => (blocked(id) ? standInOf(id) : builtin(id)));
+    fix(process, "getBuiltinModule", (id) => {
+      if (blocked(id)) return standInOf(id);
+      if (typeof id === "string" && SetPrototypeHas(DECK_REFUSED, bare(id))) throw refusal(`node:${bare(id)}`);
+      return builtin(id);
+    });
   }
+  // process.execve replaces this process with any program, unconfined (a review, 4 Dec 2026): no use for the engine.
+  if (typeof process.execve === "function") fix(process, "execve", function execve() { throw refusal("process.execve"); });
   // import() and ESM `import` do not go through Module._load: a blocked module imported that way resolves to a module
   // whose default export is the same stand-in (pptxgenjs imports node:https's default for media given by URL).
   if (typeof Module.registerHooks !== "function") throw refusal("this Node version (no module.registerHooks)");
@@ -261,6 +301,13 @@
   Module.registerHooks({
     resolve(specifier, context, next) {
       if (blocked(specifier) && !ArrayPrototypeIncludes(context.conditions || [], "require")) return { url: SCHEME + bare(specifier), shortCircuit: true };
+      // An import (a require is checked in Module._load, where its parent is known).
+      if (typeof specifier === "string" && SetPrototypeHas(DECK_REFUSED, bare(specifier)) && isBuiltin(specifier) &&
+          !ArrayPrototypeIncludes(context.conditions || [], "require")) {
+        let parentFile = null;
+        try { parentFile = context.parentURL ? fileURLToPath(new URLCtor(context.parentURL)) : null; } catch (_e) { parentFile = null; }
+        if (!trusted(parentFile ? { filename: parentFile } : null)) throw refusal(`node:${bare(specifier)}`);
+      }
       return next(specifier, context);
     },
     load(url, context, next) {
@@ -271,6 +318,11 @@
       return next(url, context);
     },
   });
+  // No more hooks after the guard's own: Module.register starts a loader-hooks thread that runs a module without this
+  // guard (a review, 4 Dec 2026), and a hook registered later runs before the guard's and could resolve a blocked
+  // module to the real one.
+  fix(Module, "register", function register() { throw refusal("module.register"); });
+  fix(Module, "registerHooks", function registerHooks() { throw refusal("module.registerHooks"); });
 
   // Links: Node's permission model follows a link to wherever it points, and refuses to make one (symlinkSync, linkSync),
   // but fs.cpSync of a folder without a filter takes a native path that copies the links inside it as links, unchecked:

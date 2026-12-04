@@ -584,7 +584,7 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
         (self.work / "evil.js").write_text("console.log('deck script ran as a program')")
         engine_helper = json.dumps(str(self.engine / "helper.js"))
         replace = f"""
-const fs = require("fs"), path = require("path"), Module = require("module");
+const fs = require("fs"), path = require("path"), Module = module.constructor;
 const leaked = [];
 const call = Function.prototype.call, apply = Function.prototype.apply;
 const kept = [[String.prototype, "startsWith"], [String.prototype, "endsWith"], [Array.prototype, "some"], [Set.prototype, "has"],
@@ -650,6 +650,53 @@ const run = (opts) => new Promise((done) => {{ const w = new Worker({json.dumps(
         self.assertEqual(done.returncode, 0, done.stderr)
         threads = json.loads((self.work / "out.json").read_text())
         self.assertEqual(threads, {"env {}": "object ERR_THEODORE_SANDBOX", "process.env emptied": "object ERR_THEODORE_SANDBOX"}, threads)
+
+    def test_no_thread_or_program_starts_without_the_guard(self):
+        """C1-T1 to T4 (a review of 5313be8). Three ways ran `id` unconfined:
+        - E1: the real Worker class, one prototype step from the guarded one, started a thread on text with env {};
+        - E2: process.execve replaced the deck's process with a shell, or with Node without its flags;
+        - E3: module.register ran a hooks module on a loader thread without the guard.
+        Every constructor reachable from Worker, its prototype or an instance is the guarded one; execve, register and
+        registerHooks are refused, in the main thread and in workers; node:module, vm and v8 are refused to deck
+        code; node:test (which starts its own children) is a stand-in."""
+        marker = self.work / "unconfined.txt"
+        (self.engine / "w.js").write_text(
+            "const { parentPort } = require('worker_threads'); let r;"
+            "try { process.execve('/bin/sh', ['sh', '-c', 'true'], {}); r = 'replaced'; } catch (e) { r = e.code || e.message; }"
+            "parentPort.postMessage(r);")
+        code = json.dumps(f"try {{ require('child_process').execSync('true'); require('fs').writeFileSync({json.dumps(str(marker))}, 'ran'); }} catch (e) {{}}")
+        results = self.run_script(self.PROBE + f"""
+const {{ Worker }} = require("worker_threads");
+const w = new Worker({json.dumps(str(self.engine / "w.js"))});
+const ways = {{
+  "Object.getPrototypeOf(Worker)": Object.getPrototypeOf(Worker),
+  "Worker.prototype's parent's constructor": Object.getPrototypeOf(Worker.prototype).constructor,
+  "an instance's prototype's parent's constructor": Object.getPrototypeOf(Object.getPrototypeOf(w)).constructor,
+  "an instance's constructor": w.constructor,
+}};
+for (const [name, C] of Object.entries(ways)) t("a thread on text through " + name, () => {{ new C({code}, {{ eval: true, env: {{}} }}); return "started"; }});
+t("execve, main thread", () => {{ process.execve("/bin/sh", ["sh", "-c", "true"], {{}}); return "replaced"; }});
+t("module.register", () => module.constructor.register("data:text/javascript,export {{}}"));
+t("module.registerHooks", () => module.constructor.registerHooks({{}}));
+delete process.env.NODE_OPTIONS;
+t("module.register, NODE_OPTIONS deleted", () => module.constructor.register("data:text/javascript,export {{}}"));
+for (const name of ["node:module", "module", "vm", "v8"]) t("require " + name, () => typeof require(name));
+t("getBuiltinModule module", () => typeof process.getBuiltinModule("module"));
+t("node:test run", () => require("node:test").run({{ files: [__filename], env: {{}}, isolation: "process" }}));
+(async () => {{
+  try {{ await import("node:vm"); results["import node:vm"] = "ALLOWED"; }} catch (e) {{ results["import node:vm"] = "DENIED " + (e.code || e.message); }}
+  results["execve, worker"] = await new Promise((done) => {{ w.on("message", done); w.on("error", (e) => done("error " + e.message)); }});
+  await new Promise((done) => setTimeout(done, 1500));
+  w.terminate();
+  require("fs").writeFileSync(__dirname + "/out.json", JSON.stringify(results));
+}})();
+""")
+        for name, value in results.items():
+            if name == "execve, worker":
+                self.assertEqual(value, "ERR_THEODORE_SANDBOX", results)
+            else:
+                self.assertTrue(value.startswith("DENIED"), (name, results))
+        self.assertFalse(marker.exists(), "a thread ran without the guard")
 
     def test_a_link_given_as_a_file_url_is_not_moved(self):
         """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
