@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.16
+
+- In the Claude app's chats, Codex and Cowork, the assistant can open several worked slides of the design guidance in
+  one call again: such a list always failed, so the folder chat's lead built without them.
+- A file a chat may not write is refused with the extensions it may use, and the engine writes the .pptx. The refusal
+  no longer tells the assistant to write the deck's script and parts itself.
+
 ## 0.5.15
 
 - In a claude.ai chat that runs code, Theodore now works on files attached to the chat. Once your account allows
