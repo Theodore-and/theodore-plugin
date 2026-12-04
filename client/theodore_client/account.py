@@ -237,6 +237,8 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
         answer = api.call_json("licence_refresh", bearer=cred["installation_secret"], body=body, timeout=timeout,
                                headers=proof_headers or None)
     except api.ApiError as error:
+        if not error.well_formed:
+            raise
         if error.code == "device_proof_required":
             raise                   # the proof could not be made this time (no nonce): the licence stays until it expires
         if error.code in DELETE_TOKEN_ON or error.http_status in (401, 403):
@@ -819,14 +821,24 @@ def computer_limit_status(message: str, via: str, installed: bool = False) -> St
 
 
 def activation_refused(path: str) -> Status:
-    """`login --refused FILE`: the installers' last status when the service refused their one-time code for the
-    account's computer limit (they saved its answer, which holds no secret). Anything else in the file: the sign-in link."""
+    """`login --refused FILE`: report the service's saved refusal of a one-time code."""
     try:
         with open(path, "rb") as handle:
             error = json.loads(handle.read(64 * 1024).decode("utf-8")).get("error")
         details = error.get("details") if isinstance(error, dict) else None
         if isinstance(details, dict) and error.get("code") == "conflict" and details.get("reason") == "computer_limit":
             return computer_limit_status(str(error.get("message") or ""), via="code", installed=True)
+        code = error.get("code") if isinstance(error, dict) else None
+        if code == "account_suspended":
+            return Status("NO_ENTITLEMENT", "the Theodore service refused activation (account_suspended): the account is suspended.",
+                          "do not retry or start a sign-in. Tell the user the message below.",
+                          f"Your Theodore account is suspended. Please contact Theodore at {SUPPORT_EMAIL}.")
+        if code in ("entitlement_inactive", "forbidden"):
+            return Status("NO_ENTITLEMENT", f"the Theodore service refused activation ({code}): the account's plan is not active.",
+                          "do not retry or start a sign-in. Tell the user the message below.",
+                          f"Your Theodore plan is not active at the moment. You can check it at {core.site_name('/app/plan')}.")
+        if isinstance(code, str) and code.strip():
+            return api.status_from(api.ApiError(403, code, str(error.get("message") or "")), "activation")
     except (OSError, ValueError, AttributeError):
         pass
     return login_start()

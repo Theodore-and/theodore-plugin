@@ -64,7 +64,7 @@ set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
 set "PIN_CLIENT_VERSION=0.5.16"
-set "PIN_CLIENT=client/client-0.5.16.tar 006b963d1961d5ec08d347a0dcc7dba74e208f9d771115f9f75b6b935e59299b"
+set "PIN_CLIENT=client/client-0.5.16.tar b06ff48713a1b28e57c57f2240bd9ccac55544534c666cb42d08c5f999d47a32"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 
@@ -244,12 +244,13 @@ set "CURL_ERR=%SAFE%\curl.err"
 call :curl_host 1 "%API_BASE%/v1/device/activate"
 set "CURL_BODY="
 set "DETAIL=sign-in"
-call :response_cause "%ANSWER%"
+call :response_cause "%ANSWER%" activation
 if not "%CAUSE%"=="NETWORK" goto :code_network_failed
-"%SYS32%\findstr.exe" /i /r /c:"CONNECT.*failed" /c:"CONNECT.*refused" /c:"HTTP code [45][0-9][0-9] from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :code_filter
+"%SYS32%\findstr.exe" /i /r /c:"CONNECT tunnel failed" /c:"Proxy CONNECT aborted" /c:"Received HTTP code [45][0-9][0-9] from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :code_filter
+if "%HTTP%"=="000" if "%CRC%"=="7" goto :code_unreachable
 if not "%CRC%"=="0" goto :code_network_failed
 if "%HTTP:~0,1%"=="5" goto :code_refused
-if "%HTTP%"=="403" goto :code_filter
+if "%HTTP%"=="403" goto :code_account_refused
 "%SYS32%\findstr.exe" /i /b /r /c:"application/json$" /c:"application/json;" "%WORK%\http.txt" >nul 2>&1 || goto :code_filter
 call :activation_object "%ANSWER%"
 if errorlevel 1 goto :code_filter
@@ -269,6 +270,21 @@ echo THEODORE SETUP_FAILED: cause DISK: the one-time code was accepted but this 
 echo NEXT: the one-time code was accepted but this computer could not save the login (cause DISK); fix the folder's permissions and run the same line again within 30 minutes: the same code works again on this computer until it has been used.
 echo TELL THE USER: Theodore could not save its login on this computer. Its folder may be protected; once that is fixed, the same install line works again for 30 minutes.
 exit /b 68
+:code_unreachable
+rmdir /s /q "%SAFE%" >nul 2>&1
+set "CODE="
+echo theodore-install: the Theodore service could not be reached, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end
+goto :stage1
+:code_account_refused
+call :activation_object "%ANSWER%"
+if errorlevel 1 goto :code_filter
+"%SYS32%\findstr.exe" /r /c:"\"error\"[ 	]*:[ 	]*{" "%ANSWER%" >nul 2>&1 || goto :code_filter
+"%SYS32%\findstr.exe" /r /c:"\"code\"[ 	]*:[ 	]*\"[A-Za-z0-9_.-][A-Za-z0-9_.-]*\"" "%ANSWER%" >nul 2>&1 || goto :code_filter
+move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 || goto :code_network_failed
+set "LIMIT_REFUSED=%WORK%\activation.refused"
+rmdir /s /q "%SAFE%" >nul 2>&1
+set "CODE="
+goto :stage1
 :code_filter
 if defined EDGE_RESPONSE set "DETAIL=sign-in (HTTP %HTTP%)"
 if defined EDGE_RESPONSE goto :code_network_failed
@@ -525,7 +541,7 @@ call "%%T%%" login --start
 set "RC=%ERRORLEVEL%"
 goto :finish
 :limit_last
-rem W-17: the computer limit, never a sign-in link (it would be refused the same way). As install.sh.
+rem Report the service's refusal instead of starting a browser sign-in. As install.sh.
 call "%%T%%" login --refused "%%LIMIT_REFUSED%%"
 set "RC=%ERRORLEVEL%"
 goto :finish
@@ -701,7 +717,6 @@ call :curl_host 3 "%~1"
 set "DETAIL=curl exit %CRC%, HTTP %HTTP%"
 call :response_cause "%~2"
 if not "%CAUSE%"=="NETWORK" goto :fetch_delete
-if "%CRC%"=="35" set "CAUSE=TLS_INTERCEPT"
 if "%CRC%"=="0" if "%HTTP%"=="200" exit /b 0
 if "%HTTP:~0,1%"=="3" set "DETAIL=it answered with a redirect, which is not followed"
 :fetch_delete
@@ -803,7 +818,6 @@ set "REVOKE_TRIED=1"
 set "REVOCATION_ERROR="
 call :curl_transfer %* --retry 0 --ssl-revoke-best-effort
 if "%CRC%"=="35" call :revocation_error
-if "%CRC%"=="35" if not defined REVOCATION_ERROR set "REVOCATION_ERROR=the HTTPS handshake still failed after the revocation retry"
 exit /b 0
 
 :revoke_support
@@ -866,9 +880,11 @@ if "%HTTP%"=="407" goto :response_proxy
 if defined REVOCATION_ERROR set "CAUSE=TLS_INTERCEPT"
 if defined REVOCATION_ERROR set "DETAIL=%REVOCATION_ERROR% for %FETCH_HOST%"
 if defined REVOCATION_ERROR exit /b 0
-for %%C in (51 53 58 59 60 77 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
+for %%C in (51 60 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
+if not "%CRC%"=="0" "%SYS32%\findstr.exe" /i /l /c:"SEC_E_UNTRUSTED_ROOT" /c:"CERT_E_UNTRUSTEDROOT" /c:"unable to get local issuer certificate" /c:"self signed certificate in certificate chain" "%CURL_ERR%" >nul 2>&1 && set "CAUSE=TLS_INTERCEPT"
 if "%CRC%"=="23" set "CAUSE=DISK"
 if defined EDGE_RESPONSE exit /b 0
+if "%~2"=="activation" if "%HTTP%"=="403" exit /b 0
 if "%HTTP:~0,1%"=="3" call :check_redirect
 if "%CAUSE%"=="WEB_FILTER" exit /b 0
 "%SYS32%\findstr.exe" /i /b /l /c:"text/html" "%WORK%\http.txt" >nul 2>&1 && goto :response_filter
@@ -896,28 +912,34 @@ set "DETAIL=unexpected response or redirect from %FETCH_HOST%"
 exit /b 0
 
 :html_prefix
-rem Inspect only the first few lines. Delayed expansion keeps file contents out of cmd's command syntax.
-if not exist "%~1" exit /b 1
-<"%~1" call :read_html_prefix
-exit /b %ERRORLEVEL%
-:read_html_prefix
+rem Copy only the first nonblank line in the bounded prefix. Match the doctype with delayed expansion disabled.
+setlocal DisableDelayedExpansion
+if not exist "%~1" (endlocal & exit /b 1)
+<"%~1" >"%~1.prefix" call :copy_html_prefix
+"%SYS32%\findstr.exe" /i /b /r /c:"<!doctype[ 	][ 	]*html" /c:"<html" "%~1.prefix" >nul 2>&1
+set "HTML_RC=%ERRORLEVEL%"
+del /q "%~1.prefix" >nul 2>&1
+endlocal & exit /b %HTML_RC%
+
+:copy_html_prefix
 setlocal EnableDelayedExpansion
 for /l %%N in (1,1,8) do (
   set "LINE="
   set /p "LINE="
-  if defined LINE goto :match_html_prefix
+  if defined LINE call :trim_html_prefix
+  if defined LINE goto :write_html_prefix
 )
 endlocal & exit /b 1
-:match_html_prefix
-if "!LINE:~0,1!"==" " goto :trim_html_prefix
-if "!LINE:~0,1!"=="	" goto :trim_html_prefix
-if /i "!LINE:~0,5!"=="<html" (endlocal & exit /b 0)
-if /i "!LINE:~0,14!"=="<!doctype html" (endlocal & exit /b 0)
-endlocal & exit /b 1
-
+:write_html_prefix
+echo(!LINE!
+endlocal & exit /b 0
 :trim_html_prefix
+if "!LINE:~0,1!"==" " goto :strip_html_space
+if "!LINE:~0,1!"=="	" goto :strip_html_space
+exit /b 0
+:strip_html_space
 set "LINE=!LINE:~1!"
-goto :match_html_prefix
+goto :trim_html_prefix
 
 :fetch_checked
 rem %1 url, %2 file, %3 expected sha256. A damaged download (a flaky network) is fetched afresh, three times at most.

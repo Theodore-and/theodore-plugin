@@ -314,7 +314,7 @@ class Failures(LauncherCase):
         self.api.cf_ray = False
         python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
         key = python["url"].split("/dl/", 1)[1]
-        self.api.files[key] = b" \r\n<!doctype html>private block text"
+        self.api.files[key] = b" \t \r\n<!doctype html>private block text"
         first, _, tell = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
         self.assertIn("cause WEB_FILTER", first)
         self.assertIn("127.0.0.1", tell)
@@ -1285,6 +1285,21 @@ class BootstrapNetworkContract(unittest.TestCase):
                             capture_output=True, check=False,
                         )
                         self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_windows_proxy_fallback_writes_the_file_without_passthru(self):
+        text = (ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore.cmd").read_text()
+        fallback = text.split("\n:fetch_powershell\n", 1)[1].split("\n:fetch_bits\n", 1)[0]
+        self.assertIn("Invoke-WebRequest @a; exit 0 } catch", fallback)
+        self.assertNotIn("-PassThru", fallback)
+        self.assertNotIn("exit 69", fallback)
+
+    def test_windows_doctype_is_checked_on_the_file_outside_delayed_expansion(self):
+        for path in (ROOT / "install" / "install.cmd", ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore.cmd"):
+            with self.subTest(script=path.name):
+                body = path.read_text().split("\n:html_prefix\n", 1)[1]
+                line = next(line for line in body.splitlines() if "<!doctype" in line)
+                self.assertIn("findstr.exe", line)
+                self.assertIn("DisableDelayedExpansion", body.split(line, 1)[0])
 
     def test_macos_bootstrap_uses_inbox_curl_when_present(self):
         for path in (ROOT / "install" / "install.sh",

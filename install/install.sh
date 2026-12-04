@@ -32,7 +32,7 @@ PIN_DL_BASE="https://dl.theodoreand.ai"
 PIN_MANIFEST_KEYS="man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 PIN_RUNTIME_ID="3108bb5a4cd09b58"
 PIN_CLIENT_VERSION="0.5.16"
-PIN_CLIENT="client/client-0.5.16.tar 006b963d1961d5ec08d347a0dcc7dba74e208f9d771115f9f75b6b935e59299b"
+PIN_CLIENT="client/client-0.5.16.tar b06ff48713a1b28e57c57f2240bd9ccac55544534c666cb42d08c5f999d47a32"
 PIN_PYTHON_darwin_arm64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-apple-darwin-install_only_stripped.tar.gz 353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e"
 PIN_PYTHON_darwin_x64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-apple-darwin-install_only_stripped.tar.gz 37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734"
 PIN_PYTHON_linux_arm64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d"
@@ -439,6 +439,10 @@ network_status() { # cause, attempted URL, safe detail
   esac
   status SETUP_FAILED 68 "cause $1: $ns_host ($3)." "$ns_next" "$ns_tell"
 }
+certificate_error() { # curl exit, stderr file
+  case "$1" in 51|60|83|90|91) return 0 ;; esac
+  grep -Eqi 'SEC_E_UNTRUSTED_ROOT|CERT_E_UNTRUSTEDROOT|unable to get local issuer certificate|self signed certificate in certificate chain' "$2"
+}
 unexpected_activation_response() {
   if edge_response "$WORK/headers"; then
     network_status NETWORK "$activate_url" "sign-in (HTTP $http)"
@@ -450,7 +454,8 @@ fetch() { # url dest what
     -D "$WORK/headers" -o "$2" >"$WORK/http" 2>"$WORK/err"
   rc=$?; http=$(cat "$WORK/http")
   cause=NETWORK
-  case "$rc" in 35|51|53|58|59|60|77|83|90|91) cause=TLS_INTERCEPT ;; 23) cause=DISK ;; esac
+  [ "$rc" -eq 23 ] && cause=DISK
+  if [ "$rc" -ne 0 ] && certificate_error "$rc" "$WORK/err"; then cause=TLS_INTERCEPT; fi
   if [ "$http" = 407 ] || grep -Eqi 'CONNECT.*[^0-9:]407([^0-9]|$)|HTTP code 407 from proxy after CONNECT' "$WORK/err"; then
     cause=PROXY_AUTH
   elif filter_response "$1" "$http" "$WORK/headers" "$2" ||
@@ -530,13 +535,15 @@ if [ -n "$CODE" ]; then
   if [ "$http" = 407 ] || grep -Eqi 'CONNECT.*[^0-9:]407([^0-9]|$)|HTTP code 407 from proxy after CONNECT' "$WORK/err"; then
     network_status PROXY_AUTH "$activate_url" "sign-in"
   fi
-  if filter_response "$activate_url" "$http" "$WORK/headers" "$answer" ||
-     grep -Eqi 'CONNECT.*(failed|refused|aborted)|HTTP code [45][0-9][0-9] from proxy after CONNECT' "$WORK/err"; then
+  if { [ "$http" != 403 ] && filter_response "$activate_url" "$http" "$WORK/headers" "$answer"; } ||
+     grep -Eqi 'CONNECT tunnel failed|Received HTTP code [45][0-9][0-9] from proxy after CONNECT|Proxy CONNECT aborted' "$WORK/err"; then
     unexpected_activation_response
   fi
+  if [ "$rc" -ne 0 ] && certificate_error "$rc" "$WORK/err"; then
+    network_status TLS_INTERCEPT "$activate_url" "sign-in"
+  fi
   case "$rc:$http" in
-    0:*) ;;
-    51:*|60:*|83:*|90:*|91:*) network_status TLS_INTERCEPT "$activate_url" "sign-in" ;;
+    0:*|7:000) ;;
     *) network_status NETWORK "$activate_url" "sign-in" ;;
   esac
   json=
@@ -596,7 +603,17 @@ if [ -n "$CODE" ]; then
         say "the one-time code was not accepted (it may have expired or been used); if this computer is not logged in already, a login link follows at the end"
       fi
       CODE= ;;
-    403) unexpected_activation_response ;;
+    403)
+      LC_ALL=C head -c 65536 "$answer" | LC_ALL=C awk '{ body=body " " $0 } END {
+        exit !(body ~ /^[[:space:]]*\{[[:space:]]*"error"[[:space:]]*:[[:space:]]*\{[^{}]*"code"[[:space:]]*:[[:space:]]*"[A-Za-z0-9_.-]+"/ &&
+               body ~ /\}[[:space:]]*$/)
+      }' || unexpected_activation_response
+      mv -f "$answer" "$WORK/activation.refused" && LIMIT_REFUSED=$WORK/activation.refused
+      CODE= ;;
+    000)
+      rm -f "$answer"
+      say "the Theodore service could not be reached, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end"
+      CODE= ;;
     *) network_status NETWORK "$activate_url" "sign-in (HTTP $http)" ;;
   esac
 fi
@@ -715,7 +732,7 @@ if [ -n "$RATE_WAIT" ] && ! theodore whoami >/dev/null 2>&1; then
     "There have been too many Theodore log-ins on your account in the last hour. Please try again in about $RATE_WAIT minutes; your code was not used."
 fi
 if [ -n "$LIMIT_REFUSED" ] && ! theodore whoami >/dev/null 2>&1; then
-  # W-17: the computer limit, never a sign-in link (it would be refused the same way)
+  # The client reports the service's refusal instead of starting a browser sign-in.
   theodore login --refused "$LIMIT_REFUSED"
   exit $?
 fi

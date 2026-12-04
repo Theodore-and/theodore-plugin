@@ -547,7 +547,6 @@ set "REVOKE_TRIED=1"
 set "REVOCATION_ERROR="
 call :curl_transfer %* --retry 0 --ssl-revoke-best-effort
 if "%CRC%"=="35" call :revocation_error
-if "%CRC%"=="35" if not defined REVOCATION_ERROR set "REVOCATION_ERROR=the HTTPS handshake still failed after the revocation retry"
 exit /b 0
 
 :revoke_support
@@ -610,9 +609,11 @@ if "%HTTP%"=="407" goto :response_proxy
 if defined REVOCATION_ERROR set "CAUSE=TLS_INTERCEPT"
 if defined REVOCATION_ERROR set "DETAIL=%REVOCATION_ERROR% for %FETCH_HOST%"
 if defined REVOCATION_ERROR exit /b 0
-for %%C in (51 53 58 59 60 77 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
+for %%C in (51 60 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
+if not "%CRC%"=="0" "%SYS32%\findstr.exe" /i /l /c:"SEC_E_UNTRUSTED_ROOT" /c:"CERT_E_UNTRUSTEDROOT" /c:"unable to get local issuer certificate" /c:"self signed certificate in certificate chain" "%CURL_ERR%" >nul 2>&1 && set "CAUSE=TLS_INTERCEPT"
 if "%CRC%"=="23" set "CAUSE=DISK"
 if defined EDGE_RESPONSE exit /b 0
+if "%~2"=="activation" if "%HTTP%"=="403" exit /b 0
 if "%HTTP:~0,1%"=="3" call :check_redirect
 if "%CAUSE%"=="WEB_FILTER" exit /b 0
 "%SYS32%\findstr.exe" /i /b /l /c:"text/html" "%WORK%\http.txt" >nul 2>&1 && goto :response_filter
@@ -640,28 +641,34 @@ set "DETAIL=unexpected response or redirect from %FETCH_HOST%"
 exit /b 0
 
 :html_prefix
-rem Inspect only the first few lines. Delayed expansion keeps file contents out of cmd's command syntax.
-if not exist "%~1" exit /b 1
-<"%~1" call :read_html_prefix
-exit /b %ERRORLEVEL%
-:read_html_prefix
+rem Copy only the first nonblank line in the bounded prefix. Match the doctype with delayed expansion disabled.
+setlocal DisableDelayedExpansion
+if not exist "%~1" (endlocal & exit /b 1)
+<"%~1" >"%~1.prefix" call :copy_html_prefix
+"%SYS32%\findstr.exe" /i /b /r /c:"<!doctype[ 	][ 	]*html" /c:"<html" "%~1.prefix" >nul 2>&1
+set "HTML_RC=%ERRORLEVEL%"
+del /q "%~1.prefix" >nul 2>&1
+endlocal & exit /b %HTML_RC%
+
+:copy_html_prefix
 setlocal EnableDelayedExpansion
 for /l %%N in (1,1,8) do (
   set "LINE="
   set /p "LINE="
-  if defined LINE goto :match_html_prefix
+  if defined LINE call :trim_html_prefix
+  if defined LINE goto :write_html_prefix
 )
 endlocal & exit /b 1
-:match_html_prefix
-if "!LINE:~0,1!"==" " goto :trim_html_prefix
-if "!LINE:~0,1!"=="	" goto :trim_html_prefix
-if /i "!LINE:~0,5!"=="<html" (endlocal & exit /b 0)
-if /i "!LINE:~0,14!"=="<!doctype html" (endlocal & exit /b 0)
-endlocal & exit /b 1
-
+:write_html_prefix
+echo(!LINE!
+endlocal & exit /b 0
 :trim_html_prefix
+if "!LINE:~0,1!"==" " goto :strip_html_space
+if "!LINE:~0,1!"=="	" goto :strip_html_space
+exit /b 0
+:strip_html_space
 set "LINE=!LINE:~1!"
-goto :match_html_prefix
+goto :trim_html_prefix
 
 :fetch
 rem %1 url, %2 destination. Errorlevel 0 on success; otherwise CAUSE and DETAIL are set. Every route speaks HTTPS only
@@ -697,11 +704,10 @@ rem Second try: Windows' own HTTP stack with the signed-in user's proxy credenti
 rem -Proxy, so the system proxy for this URL is named, unless the URL bypasses it. No redirect (MaximumRedirection 0).
 set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PWSH%" goto :fetch_bits
-"%PWSH%" -NoProfile -NonInteractive -Command "$ProgressPreference='SilentlyContinue'; try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $u = [Uri]$env:THEODORE_FETCH_URL; $p = [Net.WebRequest]::GetSystemWebProxy(); $a = @{ UseBasicParsing = $true; TimeoutSec = 120; MaximumRedirection = 0; Uri = $u; OutFile = $env:THEODORE_FETCH_OUT }; if (-not $p.IsBypassed($u)) { $a.Proxy = $p.GetProxy($u); $a.ProxyUseDefaultCredentials = $true }; $r = Invoke-WebRequest @a -PassThru; if ($null -ne $r.Headers['CF-RAY']) { exit 69 }; if ($r.Headers['Content-Type'] -match '^text/html(?:;|$)') { exit 68 }; exit 0 } catch { $r = $_.Exception.Response; if ($r) { if ($null -ne $r.Headers['CF-RAY']) { exit 1 }; $location = $r.Headers['Location']; if ($r.ContentType -match '^text/html(?:;|$)' -and [int]$r.StatusCode -ne 407) { exit 68 }; if ($location -and [int]$r.StatusCode -ge 300 -and [int]$r.StatusCode -lt 400) { $target = [Uri]::new($u, $location); if ($target.Host -ne $u.Host -and $target.Host -notmatch '(^|\.)theodoreand\.ai$') { exit 68 } } }; exit 1 }" >nul 2>&1
+"%PWSH%" -NoProfile -NonInteractive -Command "$ProgressPreference='SilentlyContinue'; try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $u = [Uri]$env:THEODORE_FETCH_URL; $p = [Net.WebRequest]::GetSystemWebProxy(); $a = @{ UseBasicParsing = $true; TimeoutSec = 120; MaximumRedirection = 0; Uri = $u; OutFile = $env:THEODORE_FETCH_OUT }; if (-not $p.IsBypassed($u)) { $a.Proxy = $p.GetProxy($u); $a.ProxyUseDefaultCredentials = $true }; Invoke-WebRequest @a; exit 0 } catch { $r = $_.Exception.Response; if ($r) { if ($null -ne $r.Headers['CF-RAY']) { exit 1 }; $location = $r.Headers['Location']; if ($r.ContentType -match '^text/html(?:;|$)' -and [int]$r.StatusCode -ne 407) { exit 68 }; if ($location -and [int]$r.StatusCode -ge 300 -and [int]$r.StatusCode -lt 400) { $target = [Uri]::new($u, $location); if ($target.Host -ne $u.Host -and $target.Host -notmatch '(^|\.)theodoreand\.ai$') { exit 68 } } }; exit 1 }" >nul 2>&1
 set "PS_RC=%ERRORLEVEL%"
 if "%PS_RC%"=="68" goto :fetch_filter
-if "%PS_RC%"=="69" if exist "%~2" exit /b 0
-if "%PS_RC%"=="0" if exist "%~2" goto :fetch_check_body
+if "%PS_RC%"=="0" if exist "%~2" exit /b 0
 del /q "%~2" >nul 2>&1
 rem PowerShell failed too. Only a proxy that wants a sign-in is worth BITS (its own proxy handling); for anything
 rem else BITS would add a minute of retries to a failure that is already known.

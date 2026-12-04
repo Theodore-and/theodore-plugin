@@ -37,13 +37,14 @@ def folder() -> Path:
 
 
 def later(error: Exception) -> bool:
-    """True when the service said "later" (429, 503) or could not be reached on an ordinary network; every other
-    answer is final and is not kept."""
+    """True for a temporary service response or a network failure that permits retrying later."""
     from . import api
     if isinstance(error, api.ApiError):
-        return error.http_status in (429, 503)
+        return not error.well_formed or error.http_status in (429, 503)
     if isinstance(error, api.NetworkError):
-        return error.cause == "NETWORK" and not api.sandbox_blocked(error.detail)
+        return error.cause in ("WEB_FILTER", "TLS_INTERCEPT") or (
+            error.cause == "NETWORK" and not api.sandbox_blocked(error.detail)
+        )
     return False
 
 
@@ -172,7 +173,7 @@ def _flush(deadline: float, limit: int) -> None:
                                                       timeout=max(0.5, min(SEND_TIMEOUT_S, deadline - time.monotonic())),
                                                       exact_timeout=True, learn_refusals=False)
                 except (api.ApiError, api.NetworkError) as error:
-                    if later(error):
+                    if isinstance(error, api.NetworkError) or later(error):
                         _later(error)
                         core.log(f"outbox: the service is not taking reports yet ({error}); {report_id} waits")
                         return
@@ -181,9 +182,9 @@ def _flush(deadline: float, limit: int) -> None:
                     core.log(f"outbox: report {report_id} refused ({error}); removed")
                     core.remove_tree(path)
                     continue
-                except api.TooLarge:
-                    core.remove_tree(path)
-                    continue
+                except api.TooLarge as error:
+                    _later(error)
+                    return
                 with contextlib.suppress(Exception):
                     answer = json.loads(raw.decode("utf-8") or "{}")
                     report_id = f"{report_id} as {str(answer.get('ref') or answer.get('id') or 'received')[:64]}"

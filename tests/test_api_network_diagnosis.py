@@ -169,3 +169,51 @@ def test_connection_detail_preserves_dns_reason_and_strips_credentials_and_query
     assert "proxy https://example.com/check failed" in error.detail
     assert "name:pass" not in error.detail and "hidden" not in error.detail
     assert len(error.detail) == 200
+
+
+@pytest.mark.parametrize("kind", ["markdown", "zip", "jpeg", "binary", "json"])
+@pytest.mark.parametrize("body", [b"Access denied", b'{"error":{}}', b'{"error":"installation_revoked"}'])
+def test_authenticated_non_envelope_403_is_web_filter(monkeypatch, kind, body):
+    serve(monkeypatch, 403, "text/plain", body)
+    with mock.patch.object(api, "_signed_out") as signed_out, pytest.raises(api.NetworkError) as caught:
+        api.request("GET", URL + "/test", expected=kind, bearer="held")
+    assert caught.value.cause == "WEB_FILTER"
+    signed_out.assert_not_called()
+
+
+@pytest.mark.parametrize("status, body", [(401, b"<html>Denied"), (403, b"Denied")])
+def test_edge_error_without_envelope_does_not_sign_out(monkeypatch, status, body):
+    serve(monkeypatch, status, "text/plain", body, edge=True)
+    with mock.patch.object(api, "_still_held", return_value=True), mock.patch.object(api, "_signed_out") as signed_out:
+        with pytest.raises(api.ApiError) as caught:
+            api.request("GET", URL + "/test", bearer="held")
+        assert caught.value.http_status == status
+    signed_out.assert_not_called()
+
+
+def test_authenticated_download_missing_at_edge_is_an_api_error(monkeypatch, tmp_path):
+    serve(monkeypatch, 404, "text/plain", b"not found", edge=True)
+    with pytest.raises(api.ApiError) as caught:
+        api.download(URL + "/missing", tmp_path / "file", sha256="0" * 64, bearer="held")
+    assert caught.value.http_status == 404
+
+
+def test_bare_pooled_and_wrapped_cert_errors_have_the_same_diagnosis(monkeypatch):
+    error = ssl.SSLCertVerificationError("certificate rejected")
+    error.reason = "CERTIFICATE_VERIFY_FAILED"
+    monkeypatch.setattr(core, "_CONFIG", {"api_base": URL})
+    pool = api.KeptAlive()
+    with mock.patch.object(pool, "_proxy", return_value=None), mock.patch.object(pool, "_open", side_effect=error):
+        with pytest.raises(api.NetworkError) as caught:
+            pool.request("GET", URL + "/test")
+    wrapped = api._network_error(urllib.error.URLError(error), URL)
+    assert caught.value.cause == wrapped.cause == "TLS_INTERCEPT"
+    assert caught.value.detail == wrapped.detail
+
+
+
+def test_oversized_unverified_403_is_a_filter_for_an_authenticated_download(monkeypatch, tmp_path):
+    serve(monkeypatch, 403, "text/plain", b"x" * (api.ERROR_LIMIT + 1))
+    with pytest.raises(api.NetworkError) as caught:
+        api.download(URL + "/denied", tmp_path / "file", sha256="0" * 64, bearer="held")
+    assert caught.value.cause == "WEB_FILTER"

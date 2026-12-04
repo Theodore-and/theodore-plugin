@@ -74,5 +74,19 @@ def test_service_relays_the_filter_status_without_forgetting_held_texts():
     service.texts.forget.assert_not_called()
 
 
+def test_explicit_setup_retries_a_failed_engine_download_once(tmp_path, monkeypatch):
+    from theodore_client import commands, install
+
+    monkeypatch.setattr(core, "_HOME", core.Home(tmp_path))
+    monkeypatch.setattr(install, "require_runtime", lambda wait: "ready-runtime")
+    monkeypatch.setattr(install, "current_engine", lambda: None)
+    monkeypatch.setattr(core, "emit", lambda status: status.code)
+    for cause in ("WEB_FILTER", "TLS_INTERCEPT"):
+        core.Job("setup").fail(cause, "api.theodoreand.ai refused the engine download")
+        with mock.patch.object(core.Job, "spawn", side_effect=lambda argv: core.Job("setup").update(done=True, failed=None)) as spawn:
+            assert commands.setup(1) == 0
+        spawn.assert_called_once_with(["setup", "--job"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,9 +29,11 @@ from .core import Status, quoted_launcher
 class ApiError(Exception):
     """The server answered with an error body: {"error": {"code", "message", ...}} or the RFC 6749 device form."""
 
-    def __init__(self, http_status: int, code: str, message: str = "", retry_after: str | None = None, reason: str = ""):
+    def __init__(self, http_status: int, code: str, message: str = "", retry_after: str | None = None,
+                 reason: str = "", *, well_formed: bool = False):
         super().__init__(f"{http_status} {code}")
         self.http_status, self.code, self.message, self.retry_after = http_status, code, message, retry_after
+        self.well_formed = well_formed
         self.reason = reason        # details.reason of the standard shape, e.g. conflict's computer_limit (W-17)
 
 
@@ -512,7 +514,9 @@ def _opener(redirects: bool = True):
 
 
 def _network_error(exc: Exception, url: str = "") -> NetworkError:
-    reason = getattr(exc, "reason", exc)
+    reason = exc
+    if not isinstance(exc, ssl.SSLCertVerificationError) and isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
     text = " ".join(str(reason).split())
     # Exception messages can quote URLs from a proxy or redirect.
     text = re.sub(r"""((?:[\w+.-]+:)?//)[^/\s@'"<>]+@""", r"\1", text)
@@ -588,17 +592,20 @@ def _check_response(url: str, status: int, headers, prefix: bytes | None, expect
         raise NetworkError(diagnosis.detail, diagnosis.cause)
 
 
-def _read_bounded(response, limit: int, url: str, status: int, expected: str, method: str = "GET") -> bytes:
+def _read_bounded(response, limit: int, url: str, status: int, expected: str, method: str = "GET",
+                  *, authenticated: bool = False) -> bytes:
     """Check a fixed-size prefix before enforcing the caller's body limit."""
     if status == 407:
         _check_response(url, status, response.headers, None, expected)
     prefix = response.read(network_diagnosis.PREFIX_LIMIT) or b""
     _check_response(url, status, response.headers, prefix if method != "HEAD" else None, expected)
     declared = str(response.headers.get("Content-Length") or "") if response.headers is not None else ""
-    if len(prefix) > limit or (declared.isdigit() and int(declared) > limit):
-        raise TooLarge(limit)
-    raw = prefix + (response.read(limit + 1 - len(prefix)) or b"")
-    if len(raw) > limit:
+    raw = None
+    if len(prefix) <= limit and not (declared.isdigit() and int(declared) > limit):
+        raw = prefix + (response.read(limit + 1 - len(prefix)) or b"")
+    if raw is None or len(raw) > limit:
+        if authenticated and 400 <= status < 500 and not network_diagnosis.from_theodore_edge(response.headers):
+            raise _unexpected_http_error(url, status)
         raise TooLarge(limit)
     if (expected == "json" and raw and (200 <= status < 300 or 400 <= status < 500)
             and not network_diagnosis.from_theodore_edge(response.headers)):
@@ -634,31 +641,39 @@ def request(method: str, url: str, *, bearer: str | None = None, body=None, head
         with exc:
             if exc.code == 304:
                 return 304, exc.headers, b""
-            raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, kind, method)
-        raise _api_error(exc.code, raw, exc.headers, "Authorization" in hdrs and learn_refusals, url, bearer) from None
+            raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, kind, method, authenticated="Authorization" in hdrs)
+        raise _api_error(exc.code, raw, exc.headers, "Authorization" in hdrs, url, bearer, learn_refusals=learn_refusals) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ssl.SSLError, OSError) as exc:
         raise _network_error(exc, url) from None
 
 
-def _api_error(http_status: int, raw: bytes, headers, signed: bool, url: str, bearer: str | None) -> ApiError:
-    """The error an answer of `http_status` (not 304 or 407) with body `raw` stands for; `signed`: the request carried
-    this installation's bearer (and may learn a refusal), so a refusal of it changes this computer at once, while
-    `bearer` is still the credential stored here."""
-    code, message, reason, err = f"http_{http_status}", "", "", None
+def _unexpected_http_error(url: str, status: int) -> NetworkError:
+    host = network_diagnosis.hostname(url)
+    return NetworkError(f"{host} returned an unexpected HTTP {status} response", "WEB_FILTER")
+
+
+def _api_error(http_status: int, raw: bytes, headers, authenticated: bool, url: str, bearer: str | None,
+               *, learn_refusals: bool = True) -> ApiError:
+    """Read the service's error envelope. Only a verified refusal changes the stored login."""
+    code, message, reason, well_formed = f"http_{http_status}", "", "", False
     try:
         parsed = json.loads(raw.decode("utf-8"))
         err = parsed.get("error")
-        if isinstance(err, dict):
-            code, message = str(err.get("code") or code), str(err.get("message") or "")
+        if isinstance(err, dict) and isinstance(err.get("code"), str) and err["code"].strip():
+            well_formed = True
+            code, message = err["code"], str(err.get("message") or "")
             details = err.get("details")
             reason = str(details.get("reason") or "") if isinstance(details, dict) else ""
-        elif isinstance(err, str):
+        elif isinstance(err, str) and not authenticated:
             code, message = err, str(parsed.get("error_description") or "")
     except (ValueError, AttributeError):
         pass
-    if signed and _still_held(bearer):
-        _signed_out(http_status, code, url, isinstance(err, dict))
-    return ApiError(http_status, code, message, headers.get("Retry-After") if headers is not None else None, reason)
+    if authenticated and not well_formed and 400 <= http_status < 500 and not network_diagnosis.from_theodore_edge(headers):
+        raise _unexpected_http_error(url, http_status)
+    if authenticated and well_formed and learn_refusals and _still_held(bearer):
+        _signed_out(http_status, code, url, True)
+    retry_after = headers.get("Retry-After") if headers is not None else None
+    return ApiError(http_status, code, message, retry_after, reason, well_formed=well_formed)
 
 
 def _still_held(bearer: str | None) -> bool:
@@ -685,6 +700,8 @@ def _signed_out(http_status: int, code: str, url: str = "", well_formed: bool = 
     account that is refused (403) loses the stored licence. Automatic reports being off is not a refusal of the account.
     A definitive refusal in the service's own error envelope also marks Theodore's engine, manual and packs for removal
     (withdraw.py; made at the end of the command, never while the engine runs)."""
+    if not well_formed:
+        return
     from . import account, credentials, specimens, withdraw
     withdraw.note_refusal(http_status, code, url, well_formed)
     if code in DELETE_CREDENTIAL_ON or code in ("account_suspended", "entitlement_inactive"):
@@ -997,7 +1014,7 @@ class KeptAlive:
                 return request(method, url, bearer=bearer, body=body, headers=headers, timeout=timeout, redirects=redirects,
                                limit=limit, exact_timeout=exact_timeout, learn_refusals=learn_refusals, expected=expected)
             bound = (DEFAULT_LIMIT if limit is None else limit) if 200 <= status < 300 else ERROR_LIMIT
-            raw = _read_bounded(response, bound, url, status, kind, method)
+            raw = _read_bounded(response, bound, url, status, kind, method, authenticated="Authorization" in hdrs)
         except (TooLarge, NetworkError):
             connection.close()
             raise
@@ -1007,7 +1024,7 @@ class KeptAlive:
         self._give(route, connection, response)
         if 200 <= status < 300:
             return status, response.headers, raw
-        raise _api_error(status, raw, response.headers, "Authorization" in hdrs and learn_refusals, url, bearer)
+        raise _api_error(status, raw, response.headers, "Authorization" in hdrs, url, bearer, learn_refusals=learn_refusals)
 
 
 KEPT = KeptAlive()              # this process's pool: the tool server's calls and the service's
@@ -1075,9 +1092,9 @@ def _download_once(url: str, dest: Path, *, sha256: str, bearer: str | None = No
     except urllib.error.HTTPError as exc:
         _unlink(part)
         with exc:
-            raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, "binary")
+            raw = _read_bounded(exc, ERROR_LIMIT, url, exc.code, "binary", authenticated="Authorization" in hdrs)
         error = _api_error(exc.code, raw, exc.headers, "Authorization" in hdrs, url, bearer)
-        raise ApiError(error.http_status, error.code, "", error.retry_after) from None
+        raise ApiError(error.http_status, error.code, "", error.retry_after, well_formed=error.well_formed) from None
     except NetworkError:
         _unlink(part)
         raise

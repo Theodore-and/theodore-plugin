@@ -410,6 +410,13 @@ def setup_diagnosis() -> Status | None:
     return None
 
 
+def retry_setup_diagnosis() -> None:
+    if setup_diagnosis():
+        with core.lock("setup-retry"):
+            if setup_diagnosis():
+                Job("setup").spawn(["setup", "--job"])
+
+
 def require_runtime(wait: float = 0.0) -> str:
     """The id of a complete runtime, or raise SETUP_IN_PROGRESS / SETUP_FAILED."""
     rid = read_text_by_stat(core.home().runtime / "current.txt")

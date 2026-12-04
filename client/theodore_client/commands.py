@@ -91,6 +91,8 @@ def _api(route: str, what: str, *, passing: tuple[str, ...] = (), keep=None, **k
     except api.ApiError as error:
         if error.code in passing or (keep is not None and keep(error)):
             raise
+        if not error.well_formed:
+            raise api.status_from(error, what) from None
         if error.code in ("installation_revoked", "unauthenticated"):
             credentials.delete()
             account.delete_token()
@@ -1259,6 +1261,7 @@ def setup_job() -> int:
 
 def setup(wait: float) -> int:
     started = time.monotonic()
+    install.retry_setup_diagnosis()
     install.require_runtime(wait=wait)
     Job("setup").wait(max(0.0, wait - (time.monotonic() - started)))
     if failure := install.setup_diagnosis():

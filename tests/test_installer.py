@@ -1090,12 +1090,17 @@ curl_host() {
             ("200", "application/json", "{invalid}", "", "", "0", "WEB_FILTER"),
             ("429", "text/html", "<html>private page", "cF-rAy: fake-limit", "", "0", "NETWORK"),
             ("429", "text/html", "<html>private page", "", "", "0", "WEB_FILTER"),
-            ("403", "application/json", '{"error":{"code":"future_code"}}', "CF-RAY: fake-forbidden", "", "0", "NETWORK"),
+            ("403", "application/json", '{"error":{"code":"account_suspended"}}', "CF-RAY: fake-forbidden", "", "0", "REFUSED"),
+            ("403", "application/json", '{"error":{"code":"entitlement_inactive"}}', "", "", "0", "REFUSED"),
+            ("403", "application/json", '{"unrelated":"not an error envelope"}', "CF-RAY: fake-forbidden", "", "0", "NETWORK"),
             ("400", "application/json", '{"error":"future_code"}', "CF-RAY: fake-bad", "", "0", "NETWORK"),
             ("409", "application/json", '{"error":{"code":"future_code"}}', "CF-RAY: fake-conflict", "", "0", "NETWORK"),
             ("200", "application/json", valid, "", "", "18", "NETWORK"),
             ("302", "text/plain", "", "Location: https://foreign.invalid/?secret=hidden", "", "0", "WEB_FILTER"),
             ("000", "", "", "", "CONNECT tunnel failed, response 403", "56", "WEB_FILTER"),
+            ("000", "", "", "", "Failed to connect to api.theodoreand.ai port 443: Connection refused", "7", "UNREACHABLE"),
+            ("000", "", "", "", "OpenSSL SSL_connect: Connection reset by peer", "35", "NETWORK"),
+            ("000", "", "", "", "SSL certificate problem: unable to get local issuer certificate", "35", "TLS_INTERCEPT"),
             ("000", "", "", "", "Received HTTP code 407 from proxy after CONNECT", "56", "PROXY_AUTH"),
             ("201", "application/json; charset=utf-8", valid, "", "", "0", ""),
         )
@@ -1114,16 +1119,60 @@ curl_host() {
                              "MOCK_BODY": body, "MOCK_HEADERS": headers, "MOCK_ERROR": error, "MOCK_EXIT": exit_code},
                         capture_output=True, text=True, check=False,
                     )
-                    self.assertEqual(result.returncode, 68 if cause else 0, result.stdout + result.stderr)
-                    if cause:
+                    continued = cause in ("REFUSED", "UNREACHABLE", "")
+                    self.assertEqual(result.returncode, 0 if continued else 68, result.stdout + result.stderr)
+                    if not continued:
                         self.assertIn(f"cause {cause}", result.stdout)
-                        self.assertNotIn("signed in", result.stdout)
-                    if headers.lower().startswith("cf-ray:"):
-                        self.assertIn(f"sign-in (HTTP {http})", result.stdout)
+                    if cause == "REFUSED":
+                        self.assertEqual((home / "activation.refused").read_text(), body)
                         self.assertNotIn("WEB_FILTER", result.stdout)
+                    if cause == "UNREACHABLE":
+                        self.assertIn("the Theodore service could not be reached", result.stdout)
+                        self.assertNotIn("WEB_FILTER", result.stdout)
+                    if headers.lower().startswith("cf-ray:") and not continued:
+                        self.assertIn(f"sign-in (HTTP {http})", result.stdout)
                     self.assertEqual(pending.read_text(), saved if cause else valid)
                     for private in ("private page", "secret=hidden", "ABCD-1234"):
                         self.assertNotIn(private, result.stdout + result.stderr)
+
+
+class InstallerNetworkRegressions(unittest.TestCase):
+    def test_the_client_reports_the_account_state_from_a_saved_403(self):
+        import tempfile
+        from unittest.mock import patch
+        from theodore_client import account, core
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(core, "_CONFIG", {"site_base": "https://theodoreand.ai"}):
+            response = Path(folder) / "activation.refused"
+            for code, detail in (("account_suspended", "suspended"), ("entitlement_inactive", "not active")):
+                with self.subTest(code=code):
+                    response.write_text(json.dumps({"error": {"code": code}}))
+                    result = account.activation_refused(str(response))
+                    self.assertEqual(result.name, "NO_ENTITLEMENT")
+                    self.assertIn(code, result.summary)
+                    self.assertIn(detail, result.tell_user)
+
+    def test_windows_activation_requires_specific_connect_tunnel_evidence(self):
+        source = (ROOT / "install" / "install.cmd").read_text()
+        activation = source.split('call :response_cause "%ANSWER%"', 1)[1].split("\n:code_not_saved", 1)[0]
+        self.assertNotIn("CONNECT.*failed", activation)
+        self.assertNotIn("CONNECT.*refused", activation)
+        self.assertIn("CONNECT tunnel failed", activation)
+        self.assertIn('if "%CRC%"=="7" goto :code_unreachable', activation)
+
+    def test_windows_installer_does_not_infer_certificate_failure_from_exit_35(self):
+        source = (ROOT / "install" / "install.cmd").read_text()
+        fetch = source.split("\n:fetch\n", 1)[1].split("\n:curl_host\n", 1)[0]
+        self.assertNotIn('if "%CRC%"=="35" set "CAUSE=TLS_INTERCEPT"', fetch)
+        self.assertIn("SEC_E_UNTRUSTED_ROOT", source)
+
+    def test_windows_activation_403_checks_the_refusal_before_calling_it_a_filter(self):
+        source = (ROOT / "install" / "install.cmd").read_text()
+        self.assertNotIn('if "%HTTP%"=="403" goto :code_filter', source)
+        self.assertIn('if "%HTTP%"=="403" goto :code_account_refused', source)
+        refusal = source.split("\n:code_account_refused\n", 1)[1].split("\n:code_filter\n", 1)[0]
+        self.assertIn('call :activation_object "%ANSWER%"', refusal)
+        self.assertIn('"%WORK%\\activation.refused"', refusal)
 
 
 if __name__ == "__main__":

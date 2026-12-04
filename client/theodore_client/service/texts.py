@@ -257,6 +257,8 @@ class Texts:
 
     def _refused(self, error: api.ApiError, what: str) -> Status:
         """A refusal of the service as the status the assistant acts on (commands._api's rules); every held body goes."""
+        if not error.well_formed:
+            return api.status_from(error, what)
         self.forget(refused=error.code in ("installation_revoked", "unauthenticated", "account_suspended", "entitlement_inactive",
                                            "device_proof_invalid"))
         if error.code in ("installation_revoked", "unauthenticated"):
@@ -334,7 +336,8 @@ class Texts:
             raise api.sign_in_required()
         for item, answer in zip(items, got):
             if answer.status == 403:
-                error = api.ApiError(403, answer.code or "entitlement_inactive", f"{item.skill} is not in this account's plan")
+                error = api.ApiError(403, answer.code or "entitlement_inactive", f"{item.skill} is not in this account's plan",
+                                     well_formed=True)
                 api._signed_out(403, error.code, api.url_for("guide_batch"), True)
                 raise self._refused(error, f"guide {item.skill}")
         return got
