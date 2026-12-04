@@ -838,7 +838,8 @@ def guard_paths(directory: Path, folder: Path, base: Path, runtime=None) -> tupl
       runtime (a review, 4 Dec 2026).
     Its icons were refused once: the client allowed the cache's real path, and the engine opened it as %LOCALAPPDATA%
     spells it (inside the Claude app's package another folder), so no pack icon could be placed (Windows, 4 Dec 2026).
-    check_grants has the last word."""
+    check_grants looks at the cache before any folder of it is made (a refused value once made ~/.ssh: a review, 4 Dec
+    2026, N7), and has the last word."""
     eng = engine_paths(directory, base)
     owned = [Path(base), Path(folder)]
     written = [Path(os.path.abspath(o)) for o in owned]
@@ -849,6 +850,7 @@ def guard_paths(directory: Path, folder: Path, base: Path, runtime=None) -> tupl
 
     named = lambda value: isinstance(value, str) and value != "" and os.path.isabs(value)       # noqa: E731  absolute only
     caches = outside([cache_root(real=False), cache_root(), *([eng["cache"]] if named(eng.get("cache")) else [])])
+    check_grants([], _spellings(caches), base, caches=caches)      # first look, then make
     for cache in caches:
         with contextlib.suppress(OSError):
             cache.mkdir(parents=True, exist_ok=True)

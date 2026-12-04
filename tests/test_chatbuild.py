@@ -582,6 +582,25 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
                     with self.assertRaises(chatbuild.core.Status):
                         grants(THEODORE_CACHE_DIR=None, **{name: value})
 
+    def test_a_refused_cache_makes_no_folder(self):
+        """T14, part 2 (N7). guard_paths made the cache's folders before check_grants looked at them: a refused value
+        still created ~/.ssh, ~/Library/LaunchAgents and ~/Documents in the review's lab. The cache is looked at first and
+        made only once it passes."""
+        from unittest import mock
+        home = self.temp_home()
+        base, folder, engine = self.tmp / "chat-home", self.tmp / "deck folder", self.tmp / "engine-none"
+        for made in (base, folder, engine):
+            made.mkdir()
+        for value in ("~/.ssh", "~/Library/LaunchAgents", "~/Documents", "~/.config/theodore"):
+            with self.subTest(value), mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": value}), \
+                    mock.patch.object(chatbuild, "engine_paths", lambda d, h=None: {}), self.assertRaises(chatbuild.core.Status):
+                chatbuild.guard_paths(engine, folder, base)
+        self.assertEqual(sorted(p.name for p in home.iterdir()), [], "nothing was made in the home folder")
+        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": "~/Decks Cache/Theodore"}), \
+                mock.patch.object(chatbuild, "engine_paths", lambda d, h=None: {}):
+            chatbuild.guard_paths(engine, folder, base)
+        self.assertTrue((home / "Decks Cache" / "Theodore").is_dir(), "a cache that passes is made")
+
     def test_the_engine_query_runs_once_confined_pinned_and_from_files_a_deck_cannot_steer(self):
         """T5, T6 and F3. One Node start per engine and environment (not one more for the fonts); under the permission
         model, in the engine's folder, with THEODORE_WORK_DIR pinned to the private home's work folder; what is added
