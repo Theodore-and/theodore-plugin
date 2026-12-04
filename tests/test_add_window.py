@@ -21,7 +21,8 @@ from theodore_client import account, core, desktop
 
 APP_LINK = "claude://claude.ai/customize/plugins/new?marketplace=Theodore-and%2Ftheodore-plugin&plugin=theodore"
 LISTING = "https://claude.ai/directory/plugins/theodore"
-STEPS = "in the Claude window that just opened, press Sync, then Theodore, Add and Continue"
+STEPS = "in the Claude window that just opened, wait a few seconds, then press Sync, Add Theodore and Continue"
+CHAT_MODE = "claude://claude.ai/new"
 FALLBACK = "once you add it to your Claude account: " + LINK
 
 
@@ -47,11 +48,14 @@ class TheSetUpsAddWindow(AppCase):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
     def assertOpenedOnce(self):
-        """The opener is detached, so it may write its line after the welcome returns."""
+        """Chat mode first, then the add link: from Code mode the add link alone opens the window for this computer,
+        not the account's (app-rig, Windows app, 4 Dec 2026). The opener is detached, so its lines may come after the
+        welcome returns."""
         deadline = time.monotonic() + 10
-        while not self.urls() and time.monotonic() < deadline:
+        while len(self.urls()) < 2 and time.monotonic() < deadline:
             time.sleep(0.1)
-        self.assertEqual(self.urls(), [APP_LINK])
+        self.assertEqual(self.urls(), [CHAT_MODE, APP_LINK])
+        self.assertEqual(desktop.CHAT_MODE_LINK, CHAT_MODE)
         self.assertEqual(desktop.PLUGIN_APP_LINK, APP_LINK)
         self.assertEqual(core.read_json(self.marker).get("url"), APP_LINK)
         self.assertIs(core.read_json(self.marker).get("opened"), True)
@@ -70,7 +74,7 @@ class TheSetUpsAddWindow(AppCase):
         _first, nxt, _tell = self.assertStatus(self.client("doctor", env=self.opener), "OK", 0)
         self.assertIn(FALLBACK, nxt)
         self.assertNotIn("just opened", nxt)
-        self.assertEqual(self.urls(), [APP_LINK])
+        self.assertEqual(self.urls(), [CHAT_MODE, APP_LINK])
 
     @APP_ONLY
     def test_a_person_in_a_terminal_gets_the_window_and_the_presses_too(self):
@@ -126,7 +130,15 @@ class TheDirectoryListing(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.opener = self.enterContext(mock.patch.object(account, "_open_browser", return_value=True))
+        self.slept = self.enterContext(mock.patch.object(desktop.time, "sleep"))
         self.marker = core.home().state / "claude-add-window.json"
+
+    def test_when_chat_mode_cannot_be_opened_nothing_else_is(self):
+        self.opener.return_value = False
+        self.assertFalse(desktop.open_add_window(None, False))
+        self.assertEqual([c.args for c in self.opener.call_args_list], [(CHAT_MODE,)])
+        self.slept.assert_not_called()
+        self.assertIs(core.read_json(self.marker).get("opened"), False)
 
     def test_the_code_tab_offers_the_card_without_opening_the_window(self):
         self.assertFalse(desktop.open_add_window("claude-code", True))
@@ -137,7 +149,8 @@ class TheDirectoryListing(unittest.TestCase):
 
     def test_elsewhere_the_window_opens_the_listing(self):
         self.assertTrue(desktop.open_add_window(None, False))
-        self.opener.assert_called_once_with("claude://claude.ai/directory/plugins/theodore")
+        self.assertEqual([c.args for c in self.opener.call_args_list], [(CHAT_MODE,), ("claude://claude.ai/directory/plugins/theodore",)])
+        self.slept.assert_called_once_with(desktop.CHAT_MODE_WAIT_S)
         chats = desktop.chats_sentence(opened=True)
         self.assertIn(f"in the Claude window that just opened, press Add, then Continue if Claude asks "
                       f"({LISTING} if it did not open)", chats)

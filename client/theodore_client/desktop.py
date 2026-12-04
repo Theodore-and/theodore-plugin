@@ -54,6 +54,13 @@ PLUGIN_APP_LINK = "claude://" + PLUGIN_LINK.removeprefix("https://")
 # elsewhere the window opens the listing.
 LISTING_LINK: str | None = None
 ADD_WINDOW_FILE = "claude-add-window.json"   # in state: Theodore opened Claude's add window once, never again
+# Which add window a claude:// plugin link opens depends on the app's mode at that moment (app-rig, Windows app
+# 18.19841.1, 4 Dec 2026, no model): in Code mode, where the person is after the set-up, it is the window for this
+# computer ("Add to this computer" installs Theodore into Claude Code only and leaves the account, so the app's chats
+# never get it); in chat mode it is the account's ("Sync", then "Add Theodore", then "Continue"). claude://claude.ai/new
+# switches the app to chat mode; the add link, opened about 4 s later, then reaches the account's window.
+CHAT_MODE_LINK = "claude://claude.ai/new"
+CHAT_MODE_WAIT_S = 4.0
 
 
 LEFT_MARKER = ".user-data-left."
@@ -318,7 +325,10 @@ def open_add_window(host: str | None, code_tab: bool) -> bool:
             return False
         from . import account
         url = "claude://" + add_window_link().removeprefix("https://")
-        opened = account._open_browser(url)
+        opened = account._open_browser(CHAT_MODE_LINK)       # chat mode first: the account's window, not this computer's
+        if opened:
+            time.sleep(CHAT_MODE_WAIT_S)
+            opened = account._open_browser(url)
         core.home().ensure()
         core.write_atomic(path, json.dumps({"at": int(core.now()), "url": url, "opened": opened}) + "\n", 0o600)
         return opened
@@ -346,8 +356,8 @@ def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
             if card:
                 update += f"press Add on Theodore's card, then Continue if Claude asks ({link} if no card is shown)"
             elif opened and LISTING_LINK is None:
-                update += ("in the Claude window that just opened, press Sync, then Theodore, Add and Continue "
-                           f"({PLUGIN_LINK} if it did not open)")
+                update += ("in the Claude window that just opened, wait a few seconds, then press Sync, Add Theodore and "
+                           f"Continue ({PLUGIN_LINK} if it did not open)")
             elif opened:
                 update += ("in the Claude window that just opened, press Add, then Continue if Claude asks "
                            f"({LISTING_LINK} if it did not open)")
