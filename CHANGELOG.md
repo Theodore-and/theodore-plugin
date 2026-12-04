@@ -1,12 +1,14 @@
 # Changes
 
-## Unreleased
+## 0.5.18
 
-- Setup and installed commands name the affected host when a company network blocks Theodore or presents an untrusted
-  certificate. Companies that allow only listed sites get a link to the administrator instructions. Responses from
-  Theodore's Cloudflare edge retain their normal error handling, and connection errors retain the reason. Setup
-  validates the activation response before saving a login. Windows setup and its download commands retry once when
-  Schannel reports missing or offline revocation information.
+- On a company network that inspects TLS, Windows set-up and Theodore's downloads now work when the inspecting proxy's
+  certificates carry no reachable revocation data: Windows' curl tries once more, checking revocation as far as it can,
+  and only on that error. A revoked or untrusted certificate still stops it.
+- When a company network blocks Theodore or presents a certificate this computer does not trust, set-up and Theodore's
+  commands say so in one line and name the host. A web filter's block page is never taken for a download or a sign-in,
+  and nothing is saved from it.
+- Set-up checks the sign-in answer before it saves it.
 
 ## 0.5.17
 
