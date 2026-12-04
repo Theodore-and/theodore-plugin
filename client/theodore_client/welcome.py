@@ -171,16 +171,24 @@ def _host() -> str | None:
 
 
 def _new_session_needed(host: str | None, first_deck: bool = True) -> bool:
-    """Codex loads plugins, tools and rules only when a session starts. So does Claude Code: a plugin's skills, agents
-    and tool, its skills' allowed-tools, and the instructions line, load when a conversation starts, and the Claude
-    app's Code tab keeps one process for a conversation, so the conversation that installed Theodore has none of them.
-    There the first deck ran through Theodore's launcher with general-purpose agents instead of Studio's designers,
-    and in default mode every command asked (212 allow-once prompts for two slides; lane L3, 25 November 2026). The
-    welcome (`first_deck`) sends the first deck to a new session in both; doctor, which also runs in conversations
-    that have Theodore, says it only for Codex."""
-    if host == "codex":
-        return True
-    return first_deck and host == "claude-code"
+    """Codex loads plugins, tools and rules only when a session starts: its first deck goes to a new session (doctor,
+    which also runs in conversations that have Theodore, says so too). Claude Code: _reload_needed."""
+    return host == "codex"
+
+
+def _reload_needed(host: str | None) -> bool:
+    """Claude Code loads a plugin's skills, agents and hooks, its skills' allowed-tools, and the instructions line, when
+    a conversation starts, so the conversation that installed Theodore has none of them. There the first deck ran
+    through Theodore's launcher with general-purpose agents instead of Studio's designers, and in default mode every
+    command asked (212 allow-once prompts for two slides; lane L3, 25 November 2026), so until 0.5.17 the welcome sent
+    the first deck to a new session, and a person who asked for it in the same session was refused (mac-rehearse, 4 Dec
+    2026). Claude Code's /reload-plugins, a command the person types, loads a plugin added during a conversation into it
+    (code.claude.com/docs/en/plugins/install: "plugins it installs load the next time you start Claude Code, or when you
+    run /reload-plugins in a session that's already open"; the Claude app's Code tab included, without plugin MCP
+    servers, which Theodore's skills do without). Measured on Claude Code 2.1.292 (4 Dec): a plugin installed by the
+    command line during a conversation was not there until /reload-plugins, then its skill and its agent ran in that
+    conversation. The welcome names it, so the first deck is made where the person already is."""
+    return host == "claude-code"
 
 
 def _downloading() -> bool:
@@ -194,6 +202,7 @@ CLOSING = ("This welcome is your whole closing message: say nothing about permis
 WELCOME = ("Welcome to Theodore: it is set up and signed in on this computer, and from now on I build your presentations "
            "with it, as PowerPoint files.")
 TO_START = "To start, share a document or your notes, say who the deck is for, and attach your template if you have one."
+RELOAD = "To use it in this session, type /reload-plugins first: it loads Theodore here."
 
 
 def _in_code_tab() -> bool:
@@ -216,6 +225,7 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     from . import desktop
     host = _host()
     new_session = _new_session_needed(host)
+    reload_ = _reload_needed(host)
     studio_ = studio_state()
     launcher = quoted_launcher()
     card = desktop.LISTING_LINK is not None and _in_code_tab() and not desktop.account_plugin_present()
@@ -228,6 +238,8 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
         last.append("A last download finishes by itself in the next few minutes.")
     if new_session:
         last.append(new_session_line())
+    if reload_:
+        last.append(RELOAD)
     if last:
         lines.append(" ".join(last))
     if chats:
@@ -246,9 +258,10 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     after = (". Apart from that, run no Theodore command in this session: Codex loads Theodore's tool and permissions "
              "only when a session starts, so here each Theodore command would ask for approval; if they ask for a deck "
              "here, ask them to start a new session first") if host == "codex" else (
-        ". If they ask for a deck in this conversation anyway, ask them to start a new session first: Claude Code loads "
-        "Theodore's skills and instructions only when a conversation starts, so here the deck would be made without "
-        "them") if new_session else ""
+        ". If they ask for a deck in this conversation before Theodore's skills are listed in it, ask them to type "
+        "/reload-plugins first, then make the deck here with Theodore's skills: Claude Code loads a plugin added during a "
+        "conversation when the person types that command (where their Claude Code does not know it, a new session does "
+        "the same)") if reload_ else ""
     _remember({"owed": False, "given": True})
     return Status(name, summary, give + studio_next + after + ". " + CLOSING, " ".join(lines))
 

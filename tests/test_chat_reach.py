@@ -8,7 +8,8 @@ account had no Theodore plugin. The chat took Claude's own pptx skill.
 - Where the Claude app is on the computer, the set-up's last words give the one link that adds Theodore's plugin to the
   Claude account (no restart: the app runs an account plugin's server from its next sync), until the app's signed-in
   account has it; then they say the app's chats and Projects work too. `hosts register` and doctor say the same.
-- "Start a new session" names the Code tab when the set-up ran there.
+- The first deck stays in the set-up's session once the person has typed /reload-plugins (0.5.17; until then "Start a
+  new session" named the Code tab when the set-up ran there).
 - Theodore's server tells the Claude app's chats the person's choice (MCP `initialize` instructions) while it stands on
   the computer: the block in Claude's instructions file.
 - A chat's own workspace signs in with a cloud pass from the Theodore connector (`login --pass`), outside the account's
@@ -85,8 +86,9 @@ class TheSetUpsLastWords(AppCase):
         self.app()
         _first, nxt, tell = self.welcome()
         text = tell.removeprefix("TELL THE USER: ")
-        self.assertIn("Start a new session in the Code tab, then ask for your first deck.", text,
-                      "'a new session' read as a new chat (3 Dec): the place is named")
+        self.assertIn("To use it in this session, type /reload-plugins first: it loads Theodore here.", text,
+                      "the first deck in the Code tab's set-up session (0.5.17), not a new chat")
+        self.assertNotIn("new session", text)
         self.assertTrue(text.endswith(CHATS_LINK), text)
         self.assertNotIn(LINK + ".", text, "no full stop glued to the link")
         self.assertEqual(text.count(LINK), 1)
@@ -114,7 +116,7 @@ class TheSetUpsLastWords(AppCase):
         _f, nxt, tell = self.welcome(env=ASSISTANT)
         self.assertNotIn("Claude app", tell)
         self.assertNotIn(LINK, tell + nxt)
-        self.assertTrue(tell.endswith("Start a new session, then ask for your first deck."), "a terminal: as before")
+        self.assertTrue(tell.endswith("To use it in this session, type /reload-plugins first: it loads Theodore here."), "a terminal: the same session")
 
     @APP_ONLY
     def test_a_person_who_ran_the_installer_gets_the_link_in_plain_words(self):

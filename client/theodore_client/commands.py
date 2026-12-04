@@ -1634,9 +1634,9 @@ def _doctor_verdict(checks: list, snap: dict, home) -> Status:
     if "rasteriser" in warned or "launcher" in warned:
         notes.append("See the check list above for details.")
     note = (" " + " ".join(notes)) if notes else ""
-    # "Start a new session" only in Codex here: doctor also runs in conversations that have Theodore (the welcome sends
-    # Claude Code's first deck to a new session, welcome._new_session_needed); the Claude app's chats only when asked,
-    # and then what the set-up said about them (desktop.chats_sentence: the link that adds Theodore's plugin to the
+    # "Start a new session" only in Codex here: doctor also runs in conversations that have Theodore (in Claude Code's
+    # set-up conversation the welcome asks for /reload-plugins, welcome._reload_needed); the Claude app's chats only when
+    # asked, and then what the set-up said about them (desktop.chats_sentence: the link that adds Theodore's plugin to the
     # Claude account, which reaches them with no restart, where the app's signed-in account does not have it yet).
     new_session = welcome._new_session_needed(welcome._host(), first_deck=False)
     chats = desktop.chats_sentence()

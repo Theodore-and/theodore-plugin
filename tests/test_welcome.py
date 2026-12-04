@@ -91,7 +91,8 @@ class Welcome(ClientCase):
         self.assertIn(STUDIO_ON, text)
         self.assertIn(PACKS_READY, text)
         self.assertNotIn("?", text, "a state, never a question (24 Nov: he asked 'can you turn studio on?' 10 s later)")
-        self.assertTrue(text.endswith("Start a new session, then ask for your first deck."), "Claude Code: the first deck in a new session")
+        self.assertTrue(text.endswith("To use it in this session, type /reload-plugins first: it loads Theodore here."),
+                        "Claude Code: the first deck in the same session, once /reload-plugins has loaded the plugin")
         self.assertNotIn("quit the app", text, "the app's chats only when the user asks")
         self.assertNotRegex(text, MECHANISM)
         self.assertNotRegex(text, NO_TIME_CLAIM)
@@ -167,14 +168,20 @@ class Welcome(ClientCase):
         self.assertIn("Apart from that, run no Theodore command in this session", nxt)
         self.assertIn("ask them to start a new session first", nxt)
 
-    def test_claude_code_sends_the_first_deck_to_a_new_session(self):
+    def test_claude_code_keeps_the_first_deck_in_the_same_session_after_reload_plugins(self):
         """Lane L3 (25 Nov): the conversation that installed Theodore has neither its plugin nor its instructions line
         (Claude Code loads them when a conversation starts); there the first deck ran without Studio's designers, and
-        in default mode every command asked. Whatever the installer's own `guide pptx` recorded for the session."""
+        in default mode every command asked, so the welcome sent the first deck to a new session, and a person who asked
+        for it in the same session was refused (mac-rehearse, 4 Dec). Claude Code's /reload-plugins, typed by the
+        person, loads the plugin into that conversation: the welcome names it, and the deck stays there. Whatever the
+        installer's own `guide pptx` recorded for the session."""
         for sid in ("s-new", "s-loaded"):
             _f, nxt, tell = self.assertStatus(self.welcome(env={"CLAUDE_CODE_SESSION_ID": sid}), "OK", 0)
-            self.assertIn("Start a new session, then ask for your first deck.", tell, sid)
-            self.assertIn("If they ask for a deck in this conversation anyway, ask them to start a new session first", nxt, sid)
+            self.assertIn("To use it in this session, type /reload-plugins first: it loads Theodore here.", tell, sid)
+            self.assertNotIn("new session, then", tell, sid)
+            self.assertIn("If they ask for a deck in this conversation before Theodore's skills are listed in it, ask them "
+                          "to type /reload-plugins first, then make the deck here with Theodore's skills", nxt, sid)
+            self.assertNotIn("ask them to start a new session first", nxt, sid)
             self.assertNotIn("run no Theodore command", nxt, "Studio on or off still runs here")
 
     def test_still_downloading_the_welcome_waits_for_the_first_status_that_says_ok(self):
