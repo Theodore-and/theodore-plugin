@@ -489,13 +489,9 @@ def save_update_state(**fields) -> None:
         core.write_json(core.home().state / "update.json", state)
 
 
-def note_heartbeat() -> None:
+def note_heartbeat() -> bool:
     """Record the heartbeat's time before sending it, when the state permits writes."""
-    try:
-        save_update_state(last_heartbeat=int(core.now()))
-    except OSError as exc:
-        if not core.read_only_state_error(exc):
-            raise
+    return _save_check_state(last_heartbeat=int(core.now()))
 
 
 def nudge_update(version: str | None = None) -> bool:
@@ -1375,8 +1371,8 @@ def _check_update_lock():
             yield True
 
 
-def _record_channel_check(manifest: dict, attempt: dict) -> bool:
-    """Enforce the verified channel rules and record the check. Without writable state, enforce against the installed engine."""
+def _record_channel_check(manifest: dict, attempt: dict, timeout: float) -> bool:
+    """Record and enforce the verified channel rules. Without writable state, enforce against the installed engine."""
     write_error = None
     with contextlib.ExitStack() as stack:
         try:
@@ -1388,24 +1384,22 @@ def _record_channel_check(manifest: dict, attempt: dict) -> bool:
 
         seen = _freshness_record("channel", manifest, "release manifest")
         rules = _manifest_restrictions(manifest, update_state().get("restrictions") or {})
-        try:
-            enforce_restrictions(rules=rules)   # engine replacement, when possible, is decided below
-        finally:
-            if write_error is None:
-                try:
-                    if seen is not None:
-                        core.write_json(_manifest_times_path(), seen)
-                    save_update_state(**attempt, restrictions=rules, last_check=int(core.now()),
-                                      latest=(manifest.get("engine") or {}).get("version"),
-                                      guides=manifest.get("guides") or {}, tools=manifest.get("tools") or {},
-                                      latest_notes=_first_line((manifest.get("engine") or {}).get("notes")),
-                                      client_notes=_first_line((manifest.get("client") or {}).get("notes")))
-                except OSError as exc:
-                    if not core.write_denied(exc):
-                        raise
-                    write_error = exc
+        if write_error is None:
+            try:
+                if seen is not None:
+                    core.write_json(_manifest_times_path(), seen)
+                save_update_state(**attempt, restrictions=rules, last_check=int(core.now()),
+                                  latest=(manifest.get("engine") or {}).get("version"),
+                                  guides=manifest.get("guides") or {}, tools=manifest.get("tools") or {},
+                                  latest_notes=_first_line((manifest.get("engine") or {}).get("notes")),
+                                  client_notes=_first_line((manifest.get("client") or {}).get("notes")))
+            except OSError as exc:
+                if not core.write_denied(exc):
+                    raise
+                write_error = exc
 
     if write_error is not None:
+        enforce_restrictions(rules=rules)
         enforce_restrictions(current_engine(), rules=rules)
         version = selected_engine()
         enforce_restrictions(version, rules=rules)
@@ -1413,6 +1407,12 @@ def _record_channel_check(manifest: dict, attempt: dict) -> bool:
             raise write_error
         enforce_restrictions(version)
         return False
+    try:
+        refresh_plugin_latest(timeout)
+        start_plugin_update()
+    finally:
+        enforce_restrictions(rules=rules)   # engine replacement, when possible, is decided below
+        enforce_restrictions()             # include restrictions recorded during the plugin check
     return True
 
 
@@ -1451,8 +1451,12 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
     if new_session:
         attempt["checked_session"] = session
     try:
-        manifest = fetch_channel_manifest(timeout=timeout, record=False)
-        if not _record_channel_check(manifest, attempt):
+        try:
+            manifest = fetch_channel_manifest(timeout=timeout, record=False)
+        except Status:
+            _save_check_state(**attempt)
+            raise
+        if not _record_channel_check(manifest, attempt, timeout):
             return manifest
     except api.NetworkError:
         _save_check_state(**attempt)
@@ -1466,13 +1470,14 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
         enforce_restrictions(enforced_engine())
         return None
     except api.ApiError as error:
-        if error.http_status < 500 or (error.code in api.API_ERRORS and error.code != "internal_error"):
+        if core.refused() or error.code in ("update_required", "installation_revoked", "unauthenticated",
+                                           "account_suspended", "entitlement_inactive") or (
+            error.http_status in (401, 403) and error.code in ("forbidden", "device_proof_invalid")
+        ):
             raise api.status_from(error, "update check") from None
         _save_check_state(**attempt)
         enforce_restrictions(enforced_engine())
         return None
-    refresh_plugin_latest(timeout)
-    start_plugin_update()
     engine = engine_artifact(manifest)
     client = manifest.get("client") or {}
     client_floor = (update_state().get("floor") or {}).get("client")

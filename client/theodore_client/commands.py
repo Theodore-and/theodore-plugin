@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -899,18 +900,28 @@ def specimen(files: list[str], sheet: str | None = None) -> int:
     return 0
 
 
+_HEARTBEAT_LOCK = threading.Lock()
+_LAST_HEARTBEAT = 0.0
+
+
 def _heartbeat(engine_version: str) -> None:
-    if core.now() - float(install.update_state().get("last_heartbeat") or 0) < 3600:
-        return
-    if not (cred := credentials.load()):
-        return
-    install.note_heartbeat()
+    global _LAST_HEARTBEAT
+    with _HEARTBEAT_LOCK:
+        recorded = float(install.update_state().get("last_heartbeat") or 0)
+        if core.now() - max(recorded, _LAST_HEARTBEAT) < 3600:
+            return
+        if not (cred := credentials.load()):
+            return
+        if not install.note_heartbeat():
+            _LAST_HEARTBEAT = core.now()
     body = {"engine_version": engine_version, "plugin_version": core.plugin_version(),
             "client_version": __version__, "host": core.host_name()}
     try:
         api.call("heartbeat", bearer=cred["installation_secret"], body=body, timeout=2.0)
     except api.ApiError as err:
-        if core.read_only_call() and (err.http_status < 500 or core.refused() or err.code == "service_disabled"):
+        if core.read_only_call() and err.http_status in (401, 403) and (
+            err.code in api.DELETE_TOKEN_ON or err.code in api.DELETE_CREDENTIAL_ON or err.code == f"http_{err.http_status}"
+        ):
             raise api.status_from(err, "heartbeat") from None
     except api.NetworkError:
         pass

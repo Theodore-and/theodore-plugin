@@ -14,7 +14,7 @@ from unittest import mock
 
 from fake_api import b64u, iso, public_key, sign
 from service_support import install_engine, make_runtime
-from theodore_client import account, api, cli, core, credentials, device, install, mcp
+from theodore_client import account, api, cli, commands, core, credentials, device, install, mcp, usage
 from theodore_client.contract import CHANNEL_MANIFEST_SCHEMA, ENTITLEMENT_AUD, ENTITLEMENT_FILE_KEY
 from theodore_client.service import endpoint, server, texts
 
@@ -27,6 +27,7 @@ class GuideStartLock(unittest.TestCase):
         self.enterContext(mock.patch.object(core, "_HOME", core.Home(self.home)))
         self.enterContext(mock.patch.object(core, "_CONFIG", None))
         self.enterContext(mock.patch.object(account, "_REFUSAL_STATUS", None))
+        self.enterContext(mock.patch.object(commands, "_LAST_HEARTBEAT", 0.0))
         self.real_require = account.require
         self.enterContext(mock.patch.object(account, "require", return_value={"plan": "test"}))
         self.enterContext(mock.patch.object(credentials, "load", return_value={"installation_secret": "test"}))
@@ -71,6 +72,12 @@ class GuideStartLock(unittest.TestCase):
         self.assertIn(body, stdout)
         self.assertEqual(stderr, "")
 
+    def assert_pptx_blocked(self, status, code):
+        actual, stdout, stderr = self.run_cli("guide", "pptx")
+        self.assertEqual(actual, code, stdout + stderr)
+        self.assertIn(status, stdout)
+        self.assertNotIn("Served PowerPoint text.", stdout)
+
     def deny_writes(self, error, directory):
         real_open = builtins.open
 
@@ -105,6 +112,102 @@ class GuideStartLock(unittest.TestCase):
         self.assertEqual(code, 70, stdout + stderr)
         self.assertIn("NO_ENTITLEMENT", stdout)
         self.assertNotIn("Served PowerPoint text.", stdout)
+
+    def test_manifest_api_failures_count_as_attempts_and_allow_the_guide(self):
+        for status, error in ((503, "service_disabled"), (429, "rate_limited"), (404, "not_found"),
+                              (401, "device_proof_required")):
+            with (self.subTest(error=error), mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
+                  mock.patch.object(api, "call_json", side_effect=api.ApiError(status, error)) as request):
+                core.write_json(self.update_path, {"last_heartbeat": core.now()})
+                self.assert_guide("pptx", "Served PowerPoint text.")
+                self.assertFalse(install.update_due())
+                self.assertEqual(install.update_state()["checked_session"], "test-session")
+                request.assert_called_once()
+
+    def test_manifest_refusals_still_stop_the_guide(self):
+        for status, error, expected, code in ((403, "forbidden", "NO_ENTITLEMENT", 70),
+                                              (426, "update_required", "UPDATE_REQUIRED", 72)):
+            with (self.subTest(error=error), mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
+                  mock.patch.object(api, "call_json", side_effect=api.ApiError(status, error))):
+                core.write_json(self.update_path, {})
+                self.assert_pptx_blocked(expected, code)
+
+    def test_a_bad_manifest_signature_blocks_the_guide_and_counts_as_an_attempt(self):
+        envelope, keys = self.signed_channel()
+        envelope["manifest"] += " "
+        core.write_json(self.update_path, {})
+        with (mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
+              mock.patch.object(core, "manifest_keys", return_value=keys),
+              mock.patch.object(api, "call_json", return_value=envelope)):
+            code, stdout, stderr = self.run_cli("guide", "pptx")
+        self.assertNotEqual(code, 0)
+        self.assertIn("signature of the release manifest is not valid", stdout + stderr)
+        self.assertNotIn("Served PowerPoint text.", stdout)
+        self.assertFalse(install.update_due())
+
+    def test_a_manifest_check_that_requires_sign_in_counts_as_an_attempt(self):
+        core.write_json(self.update_path, {})
+        with (mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
+              mock.patch.object(credentials, "load", return_value=None)):
+            self.assert_pptx_blocked("SIGN_IN_REQUIRED", 65)
+        self.assertFalse(install.update_due())
+
+    def test_heartbeat_api_failures_allow_the_guide(self):
+        for status, error in ((429, "rate_limited"), (503, "service_disabled"), (422, "validation_failed")):
+            with (self.subTest(error=error), mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
+                  mock.patch.object(api, "call", side_effect=api.ApiError(status, error)) as request):
+                core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session"})
+                self.assert_guide("pptx", "Served PowerPoint text.")
+                self.assertEqual(request.call_args.args, ("heartbeat",))
+
+    def test_read_only_guides_send_one_heartbeat_per_process_interval(self):
+        core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session"})
+        with (self.deny_writes(errno.EROFS, self.home / "state"),
+              mock.patch.object(api, "call", return_value=(200, {}, b"")) as request):
+            for _ in range(13):
+                self.assert_guide("pptx", "Served PowerPoint text.")
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args, ("heartbeat",))
+        self.assertNotIn("last_heartbeat", install.update_state())
+
+    def test_plugin_update_starts_even_when_a_verified_manifest_blocks_the_guide(self):
+        for kill, expected, code in ((False, "UPDATE_REQUIRED", 72), (True, "BLOCKED_BY_POLICY", 73)):
+            with self.subTest(kill=kill):
+                envelope, keys = self.signed_channel(shim_min="9.0.0", kill=kill)
+                core.write_json(self.update_path, {})
+                steps = mock.Mock()
+                with (mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
+                      mock.patch.object(core, "plugin_version", return_value="1.0.0"),
+                      mock.patch.object(core, "manifest_keys", return_value=keys),
+                      mock.patch.object(api, "call_json", return_value=envelope),
+                      mock.patch.object(install, "refresh_plugin_latest", steps.refresh),
+                      mock.patch.object(install, "start_plugin_update", steps.start)):
+                    self.assert_pptx_blocked(expected, code)
+                self.assertEqual(steps.mock_calls, [mock.call.refresh(3.0), mock.call.start()])
+
+    def test_usage_switch_refresh_failure_allows_the_guide_with_a_current_licence(self):
+        self.check_usage_refresh(api.ApiError(503, "service_disabled"))
+
+    def test_usage_switch_refresh_refusal_still_stops_the_guide(self):
+        self.check_usage_refresh(api.ApiError(403, "forbidden"), refused=True)
+
+    def check_usage_refresh(self, error, *, refused=False):
+        now = core.now()
+        claims = {"aud": ENTITLEMENT_AUD, "exp": now + 3600, "rfa": now + 1800, "feat": ["pptx"]}
+        token = f"header.{b64u(json.dumps(claims).encode())}.signature"
+        core.write_json(account._token_path(), {ENTITLEMENT_FILE_KEY: token})
+        self.assertTrue(usage.should_ask())
+        with (mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
+              mock.patch.object(account, "require", self.real_require),
+              mock.patch.object(device, "for_refresh", return_value=({}, {})),
+              mock.patch.object(api, "call_json", side_effect=error) as request):
+            if refused:
+                self.assert_pptx_blocked("NO_ENTITLEMENT", 70)
+            else:
+                self.assert_guide("pptx", "Served PowerPoint text.")
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args, ("licence_refresh",))
+        self.assertFalse(usage.should_ask())
 
     def test_verified_channel_restrictions_hold_when_replay_time_cannot_be_written(self):
         envelope, keys = self.signed_channel(kill=True, kill_message="publisher pause")
@@ -160,19 +263,23 @@ class GuideStartLock(unittest.TestCase):
         interpreter.write_text("#!/bin/sh\n", encoding="utf-8")
         interpreter.chmod(0o600)
         with (mock.patch.object(endpoint, "service_command", return_value=([str(interpreter)], None)),
+              mock.patch.object(commands, "report_internal", side_effect=lambda status: status) as report,
               mock.patch.object(cli, "_run") as one_shot):
             code, stdout, stderr = self.run_cli("pptx", "apply")
         self.assertNotEqual(code, 0)
         self.assertIn("Permission denied", stdout + stderr)
         self.assertIn(str(interpreter), stdout + stderr)
         one_shot.assert_not_called()
+        report.assert_called_once()
 
     def test_pptx_apply_does_not_fall_back_when_start_state_is_read_only(self):
-        with (self.deny_writes(errno.EROFS, self.run_dir), mock.patch.object(cli, "_run") as one_shot):
+        with (self.deny_writes(errno.EROFS, self.run_dir), mock.patch.object(cli, "_run") as one_shot,
+              mock.patch.object(commands, "report_internal") as report):
             code, stdout, stderr = self.run_cli("pptx", "apply")
         self.assertNotEqual(code, 0)
         self.assertIn("start.lock", stdout + stderr)
         one_shot.assert_not_called()
+        report.assert_not_called()
 
     def test_a_service_log_permission_error_does_not_fall_back_even_for_guide(self):
         with (self.deny_writes(errno.EACCES, self.home / "logs"), mock.patch.object(cli, "_run") as one_shot):

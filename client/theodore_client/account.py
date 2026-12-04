@@ -401,8 +401,8 @@ def require(feature: str, *, allow_refresh: bool = True) -> dict:
                         token, claims = _required_refresh(8.0, nudge_updates=False)
                     else:
                         refresh(timeout=8.0, nudge_updates=False)
-            except Status:
-                if core.read_only_call():
+            except Status as status:
+                if core.read_only_call() and (core.refused() or status.name in core.SHEET_REFUSALS):
                     raise
                 core.log("usage: first refresh not made (Status)")
             except Exception as exc:        # noqa: BLE001  never in the way of the licence

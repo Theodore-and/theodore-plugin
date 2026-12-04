@@ -92,7 +92,7 @@ def run(argv: list[str]) -> int | None:
         client.connect(start=True)
     except endpoint.Unreachable as exc:
         if isinstance(exc, endpoint.StateUnavailable) and argv[0] not in core.READ_ONLY_VERBS:
-            raise exc.error
+            raise
         core.log(f"front: no Theodore service ({exc}); running here")
         return None
     env = {k: v for k, v in os.environ.items() if context.ALLOWED.match(k) and k not in context.FIXED}
@@ -110,7 +110,7 @@ def run(argv: list[str]) -> int | None:
         client.send_call(frame)
     except endpoint.Unreachable as exc:
         if isinstance(exc, endpoint.StateUnavailable) and argv[0] not in core.READ_ONLY_VERBS:
-            raise exc.error
+            raise
         return None
     try:
         while not done.wait(0.5):
