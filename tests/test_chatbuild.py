@@ -651,6 +651,91 @@ const run = (opts) => new Promise((done) => {{ const w = new Worker({json.dumps(
         threads = json.loads((self.work / "out.json").read_text())
         self.assertEqual(threads, {"env {}": "object ERR_THEODORE_SANDBOX", "process.env emptied": "object ERR_THEODORE_SANDBOX"}, threads)
 
+    @staticmethod
+    def installed_runtime() -> tuple[Path, Path] | None:
+        """(the runtime's node_modules, its Node) of Theodore installed on this machine, for the native-addon tests."""
+        runtimes = Path.home() / ".theodore" / "runtime"
+        try:
+            current = (runtimes / "current.txt").read_text().strip()
+        except OSError:
+            return None
+        modules = Path(os.path.realpath(runtimes / current / "node_modules"))
+        node = runtimes / current / "bin" / ("node.exe" if IS_WINDOWS else "node")
+        return (modules, node) if (modules / "sharp").is_dir() and (modules / "skia-canvas").is_dir() and node.exists() else None
+
+    def addon_run(self, body: str, addons: list[dict], modules: Path, node: Path) -> dict:
+        """The script under the guard, with the runtime's node_modules readable and these binding files allowed."""
+        script = self.work / "deck.js"
+        script.write_text(self.PROBE + body + "\nrequire('fs').writeFileSync(__dirname + '/out.json', JSON.stringify(results));\n")
+        env = {**os.environ, "NODE_OPTIONS": chatbuild.node_options([self.work, self.engine, modules], [self.work]),
+               "THEODORE_NODE_SCRIPT_ROOT": str(self.engine), "THEODORE_NODE_ADDONS": json.dumps(addons)}
+        done = subprocess.run([str(node), str(script)], env=env, capture_output=True, text=True, timeout=120, cwd=str(self.work))
+        self.assertTrue((self.work / "out.json").exists(), done.stderr[-1500:])
+        return json.loads((self.work / "out.json").read_text())
+
+    def test_only_the_pinned_bindings_load_and_each_load_gives_a_facade(self):
+        """P4, P5, T18 (C2). The guard loads exactly the binding files the client pinned (addon_files: every .node in the
+        runtime's node_modules), checks each one's size as it loads it, and hands back only a frozen facade without a
+        prototype, built by a table whose names match the binding's exactly: never the raw exports, on any load, into
+        any object (a setter on the caller's object sees the facade)."""
+        found = self.installed_runtime()
+        if found is None:
+            self.skipTest("no installed Theodore runtime on this machine")
+        modules, node = found
+        files = sorted(str(p) for p in modules.rglob("*.node"))
+        sharp_node = next(f for f in files if "sharp" in os.path.basename(f))
+        skia_node = next(f for f in files if os.path.basename(f) == "skia.node")
+        pinned = [{"path": f, "size": os.path.getsize(f)} for f in files]
+        self.assertEqual(len(files), 2, files)
+        results = self.addon_run(f"""
+const SHARP = {json.dumps(sharp_node)}, SKIA = {json.dumps(skia_node)};
+t("sharp facade", () => {{ const m = {{ exports: {{}} }}; process.dlopen(m, SHARP); const e = m.exports;
+  return [Object.getPrototypeOf(e) === null, Object.isFrozen(e), Object.keys(e).length, typeof e.libvipsVersion()].join(" "); }});
+t("loaded again", () => {{ const a = {{ exports: {{}} }}, b = {{ exports: {{}} }}; process.dlopen(a, SHARP); process.dlopen(b, SHARP);
+  return [Object.isFrozen(a.exports), Object.isFrozen(b.exports), a.exports !== b.exports].join(" "); }});
+t("a setter on the caller's object", () => {{ let seen = null; const m = {{}};
+  Object.defineProperty(m, "exports", {{ get: () => seen, set: (v) => {{ seen = v; }} }}); process.dlopen(m, SHARP);
+  return Object.isFrozen(seen) && Object.getPrototypeOf(seen) === null; }});
+t("skia facade", () => {{ const m = {{ exports: {{}} }}; process.dlopen(m, SKIA); return Object.keys(m.exports).length; }});
+t("sharp through require", () => typeof require({json.dumps(str(modules / "sharp"))}));
+""", pinned, modules, node)
+        self.assertEqual(results["sharp facade"], "ALLOWED true true 13 object", results)
+        self.assertEqual(results["loaded again"], "ALLOWED true true true", results)
+        self.assertEqual(results["a setter on the caller's object"], "ALLOWED true", results)
+        self.assertEqual(results["skia facade"], "ALLOWED 176", results)
+        self.assertEqual(results["sharp through require"], "ALLOWED function", results)
+        # A file the client did not pin, or one whose size changed, is refused.
+        results = self.addon_run(f"""
+t("not pinned", () => {{ process.dlopen({{ exports: {{}} }}, {json.dumps(skia_node)}); return "loaded"; }});
+t("size changed", () => {{ process.dlopen({{ exports: {{}} }}, {json.dumps(sharp_node)}); return "loaded"; }});
+""", [{"path": sharp_node, "size": os.path.getsize(sharp_node) + 1}], modules, node)
+        self.assertTrue(results["not pinned"].startswith("DENIED ERR_THEODORE_SANDBOX"), results)
+        self.assertTrue(results["size changed"].startswith("DENIED ERR_THEODORE_SANDBOX"), results)
+
+    def test_the_client_pins_the_runtimes_binding_files(self):
+        """C2. addon_files names every .node in the runtime's node_modules by its real path and size, records each
+        one's SHA-256 the first time, and stops the command when a file changed."""
+        runtimes = Path(os.path.realpath(chatbuild.core.home().runtime))
+        modules = runtimes / "rt-id" / "node_modules"
+        (modules / "a" / "lib").mkdir(parents=True)
+        (modules / "b").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, runtimes, True)
+        (modules / "a" / "lib" / "a.node").write_bytes(b"first addon")
+        (modules / "b" / "b.node").write_bytes(b"second addon")
+        (modules / "b" / "index.js").write_text("")
+        engine = self.tmp / "engines" / "E3"
+        engine.mkdir(parents=True)
+        self.link(modules, engine / "node_modules")
+        chatbuild._ADDON_FILES.clear()
+        self.addCleanup(chatbuild._ADDON_FILES.clear)
+        named = chatbuild.addon_files(engine)
+        self.assertEqual([(Path(f["path"]).name, f["size"]) for f in named], [("a.node", 11), ("b.node", 12)])
+        self.assertEqual(chatbuild.addon_files(engine), named, "the stat is enough the second time")
+        (modules / "b" / "b.node").write_bytes(b"other addon!")
+        os.utime(modules / "b" / "b.node", None)
+        with self.assertRaises(chatbuild.core.Status):
+            chatbuild.addon_files(engine)
+
     def test_a_link_given_as_a_file_url_is_not_moved(self):
         """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
         "file:///..." fails, so the link looked like none) and moved a link into the private home. Every guarded call
@@ -745,7 +830,7 @@ t("renameSync of the deck's own file, a URL", () => {{ fs.renameSync(url.pathToF
         folder.mkdir()
         self.assertEqual(chatbuild.runtime_folders(engine), [])
         env = chatbuild.restricted_env(engine, folder)
-        self.assertEqual(env["THEODORE_NODE_ADDON_ROOTS"], "")
+        self.assertEqual(json.loads(env["THEODORE_NODE_ADDONS"]), [])
         for grant in (str(elsewhere), str(engine / "node_modules"), os.path.realpath(elsewhere)):
             self.assertNotIn(grant, env["NODE_OPTIONS"], grant)
 

@@ -775,6 +775,60 @@ def runtime_folders(directory: Path) -> list[Path]:
     return list(out.values())
 
 
+# The runtime's native binding files as first seen on this computer (addon_files), by their real paths.
+ADDON_RECORD = "chat-addons.json"
+_ADDON_FILES: dict[str, list[Path]] = {}
+
+
+def addon_files(directory: Path) -> list[dict]:
+    """The native binding files a chat's Node may load: every .node file in the runtime's node_modules
+    (runtime_modules), as [{"path": real path, "size": bytes}] for THEODORE_NODE_ADDONS; [] with no runtime. Each is
+    pinned: its size, time and SHA-256 are recorded in Theodore's state the first time, a later command compares the
+    stat, and when the stat changed, the hash; a different file stops the command (Status). The guard loads nothing
+    else, and checks each file's size again as it loads it (a review, 4 Dec 2026)."""
+    modules = runtime_modules(directory)
+    if modules is None:
+        return []
+    key = str(modules)
+    if key not in _ADDON_FILES:                 # one walk per runtime and process (some 5,000 files, a few ms)
+        found: list[Path] = []
+        for root, _dirs, files in os.walk(modules):
+            found += [Path(root) / name for name in files if name.endswith(".node")]
+        _ADDON_FILES[key] = sorted(found)
+    record_path = core.home().state / ADDON_RECORD
+    record = core.read_json(record_path)
+    record = record if isinstance(record, dict) else {}
+    changed = False
+    out: list[dict] = []
+    for file in _ADDON_FILES[key]:
+        real = _real(file)
+        try:
+            info = os.stat(real)
+        except OSError:
+            continue
+        signature = [info.st_size, info.st_mtime_ns, getattr(info, "st_ino", 0), info.st_ctime_ns]
+        seen = record.get(str(real)) if isinstance(record.get(str(real)), dict) else None
+        if not (seen and seen.get("stat") == signature):
+            digest = hashlib.sha256()
+            with open(real, "rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+            if seen and seen.get("sha256") and seen["sha256"] != digest.hexdigest():
+                core.log(f"chat: the runtime's native addon {real} is not the file first seen here; refused")
+                raise Status("SETUP_FAILED", "one of Theodore's own drawing libraries on this computer changed since "
+                                             "Theodore first checked it, so Theodore will not load it for a chat.",
+                             "do not retry. Tell the user in one sentence, then stop; build the deck with no other tool.",
+                             "Theodore found one of its own programs changed on this computer and stopped. Reinstalling "
+                             "Theodore puts it right.")
+            record[str(real)] = {"stat": signature, "sha256": digest.hexdigest()}
+            changed = True
+        out.append({"path": str(real), "size": info.st_size})
+    if changed:
+        with contextlib.suppress(Exception):
+            core.write_json(record_path, record, 0o600)
+    return out
+
+
 def _in_runtime(path: Path) -> bool:
     """`path` is a folder of Theodore's runtime folder (as written or by its real path), not the runtime folder itself."""
     for root in {str(Path(os.path.abspath(core.home().runtime))), str(_real(core.home().runtime))}:
@@ -847,8 +901,8 @@ def restricted_env(directory: Path, folder: Path) -> dict:
         runtime_node_checked(node)
     reads, writes = guard_paths(directory, folder, base, runtime_folders(directory))
     env["NODE_OPTIONS"] = node_options(reads, writes)
-    addons = runtime_modules(directory)
-    env["THEODORE_NODE_ADDON_ROOTS"] = str(addons) if addons else ""
+    env.pop("THEODORE_NODE_ADDON_ROOTS", None)
+    env["THEODORE_NODE_ADDONS"] = json.dumps(addon_files(directory))
     env["THEODORE_NODE_SCRIPT_ROOT"] = str(_real(directory / "skills"))
     return env
 

@@ -61,6 +61,8 @@
   const PATH_DELIMITER = path.delimiter;
   const realpathSync = fs.realpathSync;
   const lstatSync = fs.lstatSync;
+  const statSync = fs.statSync;
+  const JSONParse = JSON.parse;
   const S_IFMT = fs.constants.S_IFMT;
   const S_IFLNK = fs.constants.S_IFLNK;
   const isBuiltin = Module.isBuiltin;
@@ -314,22 +316,130 @@
     try { Object.defineProperty(globalThis, name, { get: () => gone, set: () => {}, configurable: false }); } catch (_e) { /* not defined */ }
   }
 
-  // Native addons: only files under the folders named in THEODORE_NODE_ADDON_ROOTS (the runtime's node_modules).
-  const roots = [];
-  const named = StringPrototypeSplit(StringCtor(process.env.THEODORE_NODE_ADDON_ROOTS || ""), PATH_DELIMITER);
-  for (let i = 0; i < named.length; i++) {
-    const real = named[i] ? realOrNull(named[i]) : null;
-    if (real) ArrayPrototypePush(roots, real + PATH_SEP);
-  }
+  // Native addons: exactly the binding files the client named in THEODORE_NODE_ADDONS (their real paths and sizes; the
+  // client pins each by SHA-256), never a file a script wrote. Each load is wrapped, every time (loading a binding
+  // again gives fresh raw functions): the raw dlopen fills an object of this guard's own, never the caller's (a setter
+  // there would see the raw exports); the binding's export names must be exactly those of a table below, or the load
+  // is refused; and the caller gets only a frozen facade of closures, built by that table's policy (a review,
+  // 4 Dec 2026). No seal by count: each thread loads its own copy, and the renderer's pool threads load skia-canvas
+  // after the main thread has.
+  const SHARP = ObjectFreeze(["metadata", "pipeline", "cache", "concurrency", "counters", "simd", "libvipsVersion", "format",
+                              "block", "_maxColourDistance", "_isUsingJemalloc", "_isUsingX64V2", "stats"]);   // sharp 0.35.5
+  const SKIA = ObjectFreeze([                       // skia-canvas 3.0.8
+    "Image_new", "Image_get_src", "Image_set_src", "Image_set_data", "Image_get_width", "Image_get_height",
+    "Image_get_complete", "Image_pixels", "Path2D_new", "Path2D_from_path", "Path2D_from_svg", "Path2D_addPath",
+    "Path2D_closePath", "Path2D_moveTo", "Path2D_lineTo", "Path2D_bezierCurveTo", "Path2D_quadraticCurveTo",
+    "Path2D_conicCurveTo", "Path2D_arc", "Path2D_arcTo", "Path2D_ellipse", "Path2D_rect", "Path2D_roundRect",
+    "Path2D_op", "Path2D_interpolate", "Path2D_simplify", "Path2D_unwind", "Path2D_round", "Path2D_trim",
+    "Path2D_jitter", "Path2D_offset", "Path2D_transform", "Path2D_bounds", "Path2D_contains", "Path2D_edges",
+    "Path2D_get_d", "Path2D_set_d", "CanvasGradient_linear", "CanvasGradient_radial", "CanvasGradient_conic",
+    "CanvasGradient_addColorStop", "CanvasGradient_repr", "CanvasPattern_from_image", "CanvasPattern_from_image_data",
+    "CanvasPattern_from_canvas", "CanvasPattern_setTransform", "CanvasPattern_repr", "CanvasTexture_new",
+    "CanvasTexture_repr", "FontLibrary_get_families", "FontLibrary_has", "FontLibrary_family",
+    "FontLibrary_addFamily", "FontLibrary_reset", "Canvas_new", "Canvas_get_engine", "Canvas_set_engine",
+    "Canvas_get_engine_status", "Canvas_get_width", "Canvas_set_width", "Canvas_get_height", "Canvas_set_height",
+    "Canvas_save", "Canvas_saveSync", "Canvas_toBuffer", "Canvas_toBufferSync", "CanvasRenderingContext2D_new",
+    "CanvasRenderingContext2D_resetSize", "CanvasRenderingContext2D_get_size", "CanvasRenderingContext2D_set_size",
+    "CanvasRenderingContext2D_reset", "CanvasRenderingContext2D_save", "CanvasRenderingContext2D_restore",
+    "CanvasRenderingContext2D_transform", "CanvasRenderingContext2D_translate", "CanvasRenderingContext2D_scale",
+    "CanvasRenderingContext2D_rotate", "CanvasRenderingContext2D_resetTransform",
+    "CanvasRenderingContext2D_get_currentTransform", "CanvasRenderingContext2D_set_currentTransform",
+    "CanvasRenderingContext2D_createProjection", "CanvasRenderingContext2D_beginPath",
+    "CanvasRenderingContext2D_rect", "CanvasRenderingContext2D_roundRect", "CanvasRenderingContext2D_arc",
+    "CanvasRenderingContext2D_ellipse", "CanvasRenderingContext2D_moveTo", "CanvasRenderingContext2D_lineTo",
+    "CanvasRenderingContext2D_arcTo", "CanvasRenderingContext2D_bezierCurveTo",
+    "CanvasRenderingContext2D_quadraticCurveTo", "CanvasRenderingContext2D_conicCurveTo",
+    "CanvasRenderingContext2D_closePath", "CanvasRenderingContext2D_isPointInPath",
+    "CanvasRenderingContext2D_isPointInStroke", "CanvasRenderingContext2D_clip", "CanvasRenderingContext2D_fill",
+    "CanvasRenderingContext2D_stroke", "CanvasRenderingContext2D_fillRect", "CanvasRenderingContext2D_strokeRect",
+    "CanvasRenderingContext2D_clearRect", "CanvasRenderingContext2D_get_fillStyle",
+    "CanvasRenderingContext2D_set_fillStyle", "CanvasRenderingContext2D_get_strokeStyle",
+    "CanvasRenderingContext2D_set_strokeStyle", "CanvasRenderingContext2D_getLineDash",
+    "CanvasRenderingContext2D_setLineDash", "CanvasRenderingContext2D_get_lineCap",
+    "CanvasRenderingContext2D_set_lineCap", "CanvasRenderingContext2D_get_lineDashFit",
+    "CanvasRenderingContext2D_set_lineDashFit", "CanvasRenderingContext2D_get_lineDashMarker",
+    "CanvasRenderingContext2D_set_lineDashMarker", "CanvasRenderingContext2D_get_lineDashOffset",
+    "CanvasRenderingContext2D_set_lineDashOffset", "CanvasRenderingContext2D_get_lineJoin",
+    "CanvasRenderingContext2D_set_lineJoin", "CanvasRenderingContext2D_get_lineWidth",
+    "CanvasRenderingContext2D_set_lineWidth", "CanvasRenderingContext2D_get_miterLimit",
+    "CanvasRenderingContext2D_set_miterLimit", "CanvasRenderingContext2D_drawImage",
+    "CanvasRenderingContext2D_drawCanvas", "CanvasRenderingContext2D_getImageData",
+    "CanvasRenderingContext2D_putImageData", "CanvasRenderingContext2D_get_imageSmoothingEnabled",
+    "CanvasRenderingContext2D_set_imageSmoothingEnabled", "CanvasRenderingContext2D_get_imageSmoothingQuality",
+    "CanvasRenderingContext2D_set_imageSmoothingQuality", "CanvasRenderingContext2D_fillText",
+    "CanvasRenderingContext2D_strokeText", "CanvasRenderingContext2D_measureText",
+    "CanvasRenderingContext2D_outlineText", "CanvasRenderingContext2D_get_font", "CanvasRenderingContext2D_set_font",
+    "CanvasRenderingContext2D_get_textAlign", "CanvasRenderingContext2D_set_textAlign",
+    "CanvasRenderingContext2D_get_textBaseline", "CanvasRenderingContext2D_set_textBaseline",
+    "CanvasRenderingContext2D_get_direction", "CanvasRenderingContext2D_set_direction",
+    "CanvasRenderingContext2D_get_letterSpacing", "CanvasRenderingContext2D_set_letterSpacing",
+    "CanvasRenderingContext2D_get_wordSpacing", "CanvasRenderingContext2D_set_wordSpacing",
+    "CanvasRenderingContext2D_get_fontHinting", "CanvasRenderingContext2D_set_fontHinting",
+    "CanvasRenderingContext2D_get_fontVariant", "CanvasRenderingContext2D_set_fontVariant",
+    "CanvasRenderingContext2D_get_fontStretch", "CanvasRenderingContext2D_set_fontStretch",
+    "CanvasRenderingContext2D_get_textWrap", "CanvasRenderingContext2D_set_textWrap",
+    "CanvasRenderingContext2D_get_textDecoration", "CanvasRenderingContext2D_set_textDecoration",
+    "CanvasRenderingContext2D_get_globalAlpha", "CanvasRenderingContext2D_set_globalAlpha",
+    "CanvasRenderingContext2D_get_globalCompositeOperation", "CanvasRenderingContext2D_set_globalCompositeOperation",
+    "CanvasRenderingContext2D_get_filter", "CanvasRenderingContext2D_set_filter",
+    "CanvasRenderingContext2D_get_shadowBlur", "CanvasRenderingContext2D_set_shadowBlur",
+    "CanvasRenderingContext2D_get_shadowColor", "CanvasRenderingContext2D_set_shadowColor",
+    "CanvasRenderingContext2D_get_shadowOffsetX", "CanvasRenderingContext2D_get_shadowOffsetY",
+    "CanvasRenderingContext2D_set_shadowOffsetX", "CanvasRenderingContext2D_set_shadowOffsetY", "App_register",
+    "App_activate", "App_quit", "App_closeWindow", "App_openWindow", "App_setRate", "App_setMode",
+  ]);
+  const ADDONS = [];
+  try {
+    const given = JSONParse(StringCtor(process.env.THEODORE_NODE_ADDONS || "[]"));
+    for (let i = 0; ArrayIsArray(given) && i < given.length; i++) {
+      const entry = given[i];
+      if (entry && typeof entry.path === "string" && typeof entry.size === "number") ArrayPrototypePush(ADDONS, ObjectFreeze({ path: entry.path, size: entry.size }));
+    }
+  } catch (_e) { /* none: no native addon loads */ }
+  const sameFile = (a, b) => (WINDOWS ? StringPrototypeToLowerCase(a) === StringPrototypeToLowerCase(b) : a === b);
+  const addonFor = (real) => {
+    for (let i = 0; i < ADDONS.length; i++) if (sameFile(ADDONS[i].path, real)) return ADDONS[i];
+    return null;
+  };
+  const sameNames = (names, table) => {
+    if (names.length !== table.length) return false;
+    for (let i = 0; i < table.length; i++) if (!ArrayPrototypeIncludes(names, table[i])) return false;
+    return true;
+  };
+  // A function of the binding called with its own arguments and the raw binding as `this`, which never leaves here.
+  const passThrough = (raw, fn) => function (...args) { return ReflectApply(fn, raw, args); };
+  const POLICIES = [
+    { table: SHARP, policy: (name, fn, raw) => passThrough(raw, fn) },
+    { table: SKIA, policy: (name, fn, raw) => passThrough(raw, fn) },
+  ];
+  const facadeFor = (raw) => {
+    const names = ObjectKeys(raw);
+    let chosen = null;
+    for (let i = 0; i < POLICIES.length; i++) if (sameNames(names, POLICIES[i].table)) chosen = POLICIES[i];
+    if (!chosen) throw refusal("a native addon this guard has no table for");
+    const facade = { __proto__: null };
+    for (let i = 0; i < names.length; i++) {
+      const fn = raw[names[i]];
+      if (typeof fn !== "function") throw refusal("a native addon this guard has no table for");
+      facade[names[i]] = chosen.policy(names[i], fn, raw);
+    }
+    return ObjectFreeze(facade);
+  };
   const LONG = "\\\\?\\";             // Windows' long-path prefix
   const dlopen = process.dlopen;
   fix(process, "dlopen", function (module, filename, flags) {
     let file = StringCtor(filename);
     if (StringPrototypeStartsWith(file, LONG)) file = StringPrototypeSlice(file, LONG.length);
     const real = realOrNull(file);
-    let ok = false;
-    for (let i = 0; real && i < roots.length; i++) if (inside(real, roots[i])) ok = true;
-    if (!ok) throw refusal("a native addon outside Theodore's runtime");
-    return ReflectApply(dlopen, this, flags === undefined ? [module, filename] : [module, filename, flags]);
+    const entry = real && addonFor(real);
+    if (!entry) throw refusal("a native addon outside Theodore's runtime");
+    let size = -1;
+    try { size = statSync(real).size; } catch (_e) { size = -1; }
+    if (size !== entry.size) throw refusal("a native addon that changed since Theodore checked it");
+    const own = { __proto__: null, exports: {} };
+    ReflectApply(dlopen, this, flags === undefined ? [own, filename] : [own, filename, flags]);
+    const facade = facadeFor(own.exports);
+    own.exports = null;
+    module.exports = facade;
   });
 })();
