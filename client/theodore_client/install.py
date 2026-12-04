@@ -489,6 +489,17 @@ def save_update_state(**fields) -> None:
         core.write_json(core.home().state / "update.json", state)
 
 
+def note_heartbeat() -> bool:
+    """Record the heartbeat's time before sending it, when the state permits writes."""
+    try:
+        save_update_state(last_heartbeat=int(core.now()))
+    except OSError as exc:
+        if not core.write_denied(exc):
+            raise
+        return False
+    return True
+
+
 def nudge_update(version: str | None = None) -> bool:
     """The channel moved (a licence answer or a guide answer says so): the update check is due now, not at the next
     six-hour tick. Marks it for the service's clock (`nudge_pending`); once per version, so a failing update is not
@@ -1325,6 +1336,16 @@ def check_updates_when_due() -> bool:
         with contextlib.suppress(Exception):
             core.log(f"update check: not started ({exc.__class__.__name__}: {exc})")
         return False
+
+
+def guide_check_updates(*, force: bool, wait: float, timeout: float) -> None:
+    """A guide can use the installed engine when the update check cannot write state."""
+    try:
+        check_updates(force=force, wait=wait, timeout=timeout)
+    except OSError as exc:
+        if not core.write_denied(exc) or not (version := selected_engine()):
+            raise
+        enforce_restrictions(version)
 
 
 def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = UPDATE_CHECK_TIMEOUT_S) -> dict | None:

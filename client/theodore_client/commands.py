@@ -370,7 +370,7 @@ class PptxManual:
             wait = 15.0
             if core.is_loopback_api() and os.environ.get("THEODORE_TEST_UPDATE_WAIT"):
                 wait = float(os.environ["THEODORE_TEST_UPDATE_WAIT"])
-            install.check_updates(force=first, wait=wait, timeout=20.0 if first else 3.0)
+            install.guide_check_updates(force=first, wait=wait, timeout=20.0 if first else 3.0)
         version = install.selected_engine()          # the global pin's instructions when pinned: they belong to that engine
         if not version:
             raise _engine_downloading(downloading)
@@ -900,13 +900,10 @@ def specimen(files: list[str], sheet: str | None = None) -> int:
 
 
 def _heartbeat(engine_version: str) -> None:
-    state = install.update_state()
-    if core.now() - float(state.get("last_heartbeat") or 0) < 3600:
+    if core.now() - float(install.update_state().get("last_heartbeat") or 0) < 3600:
         return
-    cred = credentials.load()
-    if not cred:
+    if not (cred := credentials.load()) or not install.note_heartbeat():
         return
-    install.save_update_state(last_heartbeat=int(core.now()))
     body = {"engine_version": engine_version, "plugin_version": core.plugin_version(),
             "client_version": __version__, "host": core.host_name()}
     try:
