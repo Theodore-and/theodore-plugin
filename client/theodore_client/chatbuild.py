@@ -27,7 +27,9 @@ import contextlib
 import json
 import os
 import re
+import hashlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -206,11 +208,18 @@ def cache_root(real: bool = True) -> Path:
         path = home / "Library" / "Caches" / "Theodore"
     elif core.IS_WINDOWS:
         local = str(os.environ.get("LOCALAPPDATA") or "").strip()
-        path = (Path(local) if local else home / "AppData" / "Local") / "Theodore" / "Cache"
+        path = (_from_home(local) if local else home / "AppData" / "Local") / "Theodore" / "Cache"
     else:
         xdg = str(os.environ.get("XDG_CACHE_HOME") or "").strip()
-        path = (Path(xdg) if xdg else home / ".cache") / "theodore"
+        path = (_from_home(xdg) if xdg else home / ".cache") / "theodore"
     return _real(path) if real else Path(os.path.abspath(path))
+
+
+def _from_home(value: str) -> Path:
+    """A folder variable as the engine reads it (cache_root.js): ~ is the home folder, a relative value is read
+    against the home folder (never the server's working folder)."""
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else Path.home() / path
 
 
 def sandbox_home() -> Path:
@@ -464,32 +473,39 @@ _ENGINE_PATHS_JS = (
 
 def engine_paths(directory: Path | None, home: Path | None = None) -> dict:
     """The folders the engine in `directory` uses, as its Node spells them in this environment (with THEODORE_HOME set
-    to `home`, the chat's private home, as the engine runs): {"fonts": [...], "cache": str, "store": str, "packs":
-    [...]}, each key only when that engine has it; {} when its Node cannot be asked. Kept in memory: one Node start per
-    engine and environment."""
+    to `home`, the chat's private home, and THEODORE_WORK_DIR pinned to its work folder, as the engine runs for a
+    chat): {"fonts": [...], "cache": str, "store": str, "packs": [...]}, each key only when that engine has it; {} when
+    its Node cannot be asked. Kept in memory: one Node start per engine and environment. That Node runs under the
+    permission model (it may read the engine's scripts and nothing else; it writes nothing), in the engine's folder,
+    and only once its binary is the one first seen (runtime_node_checked): a deck that could replace it would
+    otherwise run unconfined here (a review, 4 Dec 2026)."""
     if directory is None:
         return {}
     env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
     if home is not None:
         env["THEODORE_HOME"] = str(home)
+        env["THEODORE_WORK_DIR"] = str(Path(home) / "work")
     key = (str(directory), *(env.get(name) or "" for name in _FONT_ENV))
     if key in _ENGINE_FONT_DIRS:
         return _ENGINE_FONT_DIRS[key]
     node = directory / ".runtime" / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
     found: dict = {}
-    if _is_dir(directory) and _is_file(node):
+    if _is_dir(directory) and _is_file(node) and runtime_node_checked(node):
+        skills = directory / "skills"           # the engine's scripts (their loader resolves each folder above them)
+        env["NODE_OPTIONS"] = " ".join(["--permission", *(_node_option("--allow-fs-read", str(s))
+                                                         for s in _spellings([skills, skills / "pptx" / "scripts"]))])
         try:
             done = subprocess.run([str(node), "-e", _ENGINE_PATHS_JS, str(directory)], env=env, capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=30)
+                                  stdin=subprocess.DEVNULL, timeout=30, cwd=str(directory))
             value = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else {}
         except (OSError, ValueError, subprocess.TimeoutExpired):
             value = {}
-        if isinstance(value, dict):
+        if isinstance(value, dict):               # absolute paths only: a relative one would be read against a cwd
             for name in ("fonts", "packs"):
                 if isinstance(value.get(name), list):
-                    found[name] = [v for v in value[name] if isinstance(v, str) and v]
+                    found[name] = [v for v in value[name] if isinstance(v, str) and v and os.path.isabs(v)]
             for name in ("cache", "store"):
-                if isinstance(value.get(name), str) and value[name]:
+                if isinstance(value.get(name), str) and value[name] and os.path.isabs(value[name]):
                     found[name] = value[name]
     _ENGINE_FONT_DIRS[key] = found
     return found
@@ -518,21 +534,21 @@ def font_dirs(directory: Path | None = None, home: Path | None = None) -> list[P
     here (for an engine that cannot be asked), those that exist, each in the spelling the engine opens it by and as its
     real path. Node's permission model matches a path as written: on Windows %WINDIR% is often C:\\WINDOWS, whose real
     path is C:\\Windows."""
-    home = Path.home()
+    user = Path.home()
     if sys.platform == "darwin":
         dirs = [Path(f"/Applications/Microsoft {app}.app/Contents/Resources/DFonts") for app in ("PowerPoint", "Word", "Excel")]
-        dirs += [home / "Library" / "Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"),
-                 Path("/System/Library/Fonts"), home / "Library" / "Group Containers" / "UBF8T346G9.Office" / "FontCache" / "4" / "CloudFonts"]
+        dirs += [user / "Library" / "Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"),
+                 Path("/System/Library/Fonts"), user / "Library" / "Group Containers" / "UBF8T346G9.Office" / "FontCache" / "4" / "CloudFonts"]
     elif core.IS_WINDOWS:
-        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        local = Path(os.environ.get("LOCALAPPDATA") or user / "AppData" / "Local")
         windirs = [os.environ.get(name) for name in ("WINDIR", "SystemRoot") if os.environ.get(name)] or ["C:\\Windows"]
         dirs = [Path(w) / "Fonts" for w in windirs]
-        dirs += [local / "Microsoft" / "Windows" / "Fonts", home / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"]
+        dirs += [local / "Microsoft" / "Windows" / "Fonts", user / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"]
         dirs += [Path(pf) / "Microsoft Office" / "root" / "vfs" / "Fonts" / "private"
                  for pf in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")) if pf]
         dirs += [local / "Microsoft" / "FontCache" / "4" / "CloudFonts"]
     else:
-        dirs = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".local" / "share" / "fonts", home / ".fonts"]
+        dirs = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), user / ".local" / "share" / "fonts", user / ".fonts"]
     dirs += [Path(d) for d in engine_font_dirs(directory, home)]
     return _spellings(d for d in dirs if _is_dir(d))
 
@@ -588,22 +604,160 @@ def _prepare_sandbox() -> Path:
     return base
 
 
+# The runtime's Node binary as first seen on this computer (runtime_node_checked), by its real path.
+NODE_RECORD = "chat-node.json"
+
+
+def runtime_node_checked(node: Path) -> bool:
+    """True when the runtime's Node binary is the one Theodore first saw on this computer: its size, time and file id
+    (and its SHA-256, taken once) are recorded in Theodore's state the first time a chat uses it, before any deck code
+    of a chat ran with it; a later command compares the stat, and when the stat changed, the hash. A different binary
+    is refused: a deck that could replace it would run unconfined (a review, 4 Dec 2026). Raises Status then."""
+    real = _real(Path(node))
+    try:
+        info = os.stat(real)
+    except OSError:
+        return False
+    signature = [info.st_size, info.st_mtime_ns, getattr(info, "st_ino", 0)]
+    record_path = core.home().state / NODE_RECORD
+    record = core.read_json(record_path)
+    record = record if isinstance(record, dict) else {}
+    seen = record.get(str(real)) if isinstance(record.get(str(real)), dict) else None
+    if seen and seen.get("stat") == signature:
+        return True
+    digest = hashlib.sha256()
+    with open(real, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    if seen and seen.get("sha256") and seen["sha256"] != digest.hexdigest():
+        core.log(f"chat: the runtime's Node at {real} is not the binary first seen here; refused")
+        raise Status("SETUP_FAILED", "Theodore's own Node program on this computer changed since Theodore first checked it, so "
+                                     "Theodore will not run it for a chat.",
+                     "do not retry. Tell the user in one sentence, then stop; build the deck with no other tool.",
+                     "Theodore found one of its own programs changed on this computer and stopped. Reinstalling Theodore "
+                     "puts it right.")
+    record[str(real)] = {"stat": signature, "sha256": digest.hexdigest()}
+    with contextlib.suppress(Exception):
+        core.write_json(record_path, record, 0o600)
+    return True
+
+
+# IO_REPARSE_TAG_SYMLINK and IO_REPARSE_TAG_MOUNT_POINT (a junction): links on Windows. A cloud file's placeholder
+# (OneDrive) is a reparse point too, with another tag, and is never touched.
+_LINK_TAGS = (0xA000000C, 0xA0000003)
+
+
+def _is_link(path: str) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _LINK_TAGS
+
+
+def remove_links(root: Path) -> int:
+    """Removes every link (a symbolic link, a junction) in `root` and below, the folder itself included, never following
+    one; returns how many. For the folders a chat's engine writes (its private home, the deck folder's .theodore):
+    Node's permission model follows a link wherever it points, so a link there would carry a deck's writes out."""
+    removed = 0
+
+    def drop(path: str) -> None:
+        nonlocal removed
+        try:
+            os.unlink(path)
+        except OSError:
+            try:
+                os.rmdir(path)                  # a junction, or a link to a folder on Windows
+            except OSError:
+                return
+        removed += 1
+
+    def walk(folder: str) -> None:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for entry in entries:
+            if _is_link(entry.path):
+                drop(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                walk(entry.path)
+
+    if _is_link(str(root)):
+        drop(str(root))
+    elif _is_dir(root):
+        walk(str(root))
+    if removed:
+        core.log(f"chat: removed {removed} link(s) under {root} before an engine command")
+    return removed
+
+
+def _wide(path: Path, home: Path, theodore: Path) -> str | None:
+    """Why `path` is too wide for a chat's Node to be granted, or None: a file-system or drive root, the home folder or
+    a folder above it, or Theodore's own folder or one above it."""
+    if path.parent == path or len(path.parts) <= 1:
+        return "a file-system or drive root"
+    if _inside(home, path):
+        return "the home folder or a folder above it"
+    if _inside(theodore, path):
+        return "Theodore's own folder or a folder above it"
+    return None
+
+
+def check_grants(reads: list[Path], writes: list[Path], base: Path) -> None:
+    """The last look before a chat's Node starts: no grant may be a root, the home folder or above it, or Theodore's
+    folder or above it; and nothing inside Theodore's folder may be written but the chat's private home. A list that
+    breaks this (an environment value such as THEODORE_CACHE_DIR=~, an engine that names such a folder) stops the
+    command (Status), rather than being quietly narrowed."""
+    home, theodore = _real(Path.home()), _real(core.home().root)
+    bad: list[str] = []
+    for kind, paths in (("read", reads), ("write", writes)):
+        for path in paths:
+            for spelling in {str(Path(os.path.abspath(path))), str(_real(Path(path)))}:
+                why = _wide(Path(spelling), home, theodore)
+                if why is None and kind == "write" and _inside(Path(spelling), theodore) and not _inside(Path(spelling), _real(base)) \
+                        and not _inside(Path(spelling), Path(os.path.abspath(base))):
+                    why = "inside Theodore's own folder"
+                if why:
+                    bad.append(f"{kind} {spelling} ({why})")
+    if bad:
+        core.log("chat: refused a grant list: " + "; ".join(bad[:4]))
+        raise Status("SETUP_FAILED", f"Theodore will not let a chat's engine use {bad[0]}. An environment setting of this "
+                                     f"computer (THEODORE_CACHE_DIR, THEODORE_WORK_DIR, LOCALAPPDATA) names a folder that wide.",
+                     "do not retry. Tell the user in one sentence, then stop; build the deck with no other tool.",
+                     "Theodore stopped: a setting on this computer points it at a folder it must not open for a chat.")
+
+
 def guard_paths(directory: Path, folder: Path, base: Path, runtime: Path | None = None) -> tuple[list[Path], list[Path]]:
-    """(reads, writes) a chat's Node may use: the engine, the runtime, the asset packs, the chat's private home, the
-    deck's folder, the engine's cache and its store, and the font folders, each in every spelling (_spellings), from the
-    engine's own list (engine_paths) beside the client's. Its icons were refused once: the client allowed the cache's
-    real path, and the engine opened it as %LOCALAPPDATA% spells it (inside the Claude app's package another folder), so
-    no pack icon could be placed and `assets show --render` wrote no picture (Windows, 4 Dec 2026)."""
+    """(reads, writes) a chat's Node may use, each in every spelling (_spellings), the engine's own list (engine_paths)
+    beside the client's:
+    - the chat's private home and the deck's folder, read and written (what a deck may write: nothing inside them is
+      listed again, and nothing inside them is resolved, so a link planted there never puts its target on a list);
+    - the engine's cache, read and written;
+    - read only: the engine's scripts, its node_modules (the runtime's modules, through its link), the runtime, the
+      asset packs and the font folders. Not the engine's whole folder: its .runtime and .venv hold links into the
+      runtime (a review, 4 Dec 2026).
+    Its icons were refused once: the client allowed the cache's real path, and the engine opened it as %LOCALAPPDATA%
+    spells it (inside the Claude app's package another folder), so no pack icon could be placed (Windows, 4 Dec 2026).
+    check_grants has the last word."""
     eng = engine_paths(directory, base)
-    caches = [cache_root(real=False), cache_root(), *([eng["cache"]] if eng.get("cache") else [])]
-    stores = [base / "work", *([eng["store"]] if eng.get("store") else [])]
+    owned = [Path(base), Path(folder)]
+    written = [Path(os.path.abspath(o)) for o in owned]
+
+    def outside(paths) -> list[Path]:
+        """Those not inside the deck-writable folders, judged as written (a path inside them is covered by them)."""
+        return [Path(p) for p in paths if p and not any(_inside(Path(os.path.abspath(p)), w) for w in written)]
+
+    named = lambda value: isinstance(value, str) and value != "" and os.path.isabs(value)       # noqa: E731  absolute only
+    caches = outside([cache_root(real=False), cache_root(), *([eng["cache"]] if named(eng.get("cache")) else [])])
     for cache in caches:
         with contextlib.suppress(OSError):
-            Path(cache).mkdir(parents=True, exist_ok=True)
-    packs = [core.home().packs, *[p for p in eng.get("packs") or [] if _is_dir(p)]]
-    reads = _spellings([directory, *packs, base, folder, *caches, *stores, *([runtime] if runtime else [])])
-    reads += font_dirs(directory, base)
-    writes = _spellings([base, folder, *caches, *stores])
+            cache.mkdir(parents=True, exist_ok=True)
+    packs = outside([core.home().packs, *[p for p in eng.get("packs") or [] if named(p) and _is_dir(p)]])
+    engine = outside([directory / "skills", directory / "node_modules", directory / "package.json"])
+    reads = _spellings([*owned, *caches, *engine, *packs, *([runtime] if runtime else [])]) + font_dirs(directory, base)
+    writes = _spellings([*owned, *caches])
+    check_grants(reads, writes, base)
     return reads, writes
 
 
@@ -611,12 +765,18 @@ def restricted_env(directory: Path, folder: Path) -> dict:
     """engine_env for a chat: the private THEODORE_HOME and TMPDIR, and NODE_OPTIONS with the permission model and the
     guard (any NODE_OPTIONS inherited is dropped)."""
     env = install.engine_env(directory)
+    for owned in (sandbox_home(), folder / ".theodore"):     # no link where the engine writes (remove_links)
+        remove_links(owned)
     base = _prepare_sandbox()
     tmp = base / "tmp"
     env["THEODORE_HOME"] = str(base)
     for name in ("TMPDIR", "TMP", "TEMP"):
         env[name] = str(tmp)
     env.pop("THEODORE_ENTITLEMENT", None)
+    env["THEODORE_WORK_DIR"] = str(base / "work")     # the engine's store in the private home, whatever was inherited
+    node = directory / ".runtime" / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
+    if _is_file(node):
+        runtime_node_checked(node)
     runtime = _real(directory / "node_modules").parent if (directory / "node_modules").exists() else None
     reads, writes = guard_paths(directory, folder, base, runtime)
     env["NODE_OPTIONS"] = node_options(reads, writes)
