@@ -606,21 +606,24 @@ def _prepare_sandbox() -> Path:
     return base
 
 
-# The runtime's Node binary as first seen on this computer (runtime_node_checked), by its real path.
-NODE_RECORD = "chat-node.json"
+# The runtime's Node binary by its real path, as installed (install.record_runtime_node) or first seen here.
+NODE_RECORD = install.NODE_RECORD
 
 
 def runtime_node_checked(node: Path) -> bool:
-    """True when the runtime's Node binary is the one Theodore first saw on this computer: its size, time and file id
-    (and its SHA-256, taken once) are recorded in Theodore's state the first time a chat uses it, before any deck code
-    of a chat ran with it; a later command compares the stat, and when the stat changed, the hash. A different binary
-    is refused: a deck that could replace it would run unconfined (a review, 4 Dec 2026). Raises Status then."""
+    """True when the runtime's Node binary is the one installed: its stat (install.node_stat: size, mtime, ctime and file
+    id, and what each tells on Windows) and SHA-256 are recorded in Theodore's state when the runtime is installed
+    (install.record_runtime_node, after its archive passed the manifest's sha256 check, before any deck ran with it); a
+    command compares the stat, and when the stat changed, the hash. A different binary is refused: a deck that could
+    replace it would run unconfined (a review, 4 Dec 2026). Raises Status then.
+    A runtime installed before that record existed is trusted on first use: its hash is taken the first time a chat uses
+    it, before any deck code of a chat ran with it, so a binary replaced before that command is pinned as found (N8)."""
     real = _real(Path(node))
     try:
         info = os.stat(real)
     except OSError:
         return False
-    signature = [info.st_size, info.st_mtime_ns, getattr(info, "st_ino", 0)]
+    signature = install.node_stat(info)
     record_path = core.home().state / NODE_RECORD
     record = core.read_json(record_path)
     record = record if isinstance(record, dict) else {}
@@ -632,14 +635,16 @@ def runtime_node_checked(node: Path) -> bool:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     if seen and seen.get("sha256") and seen["sha256"] != digest.hexdigest():
-        core.log(f"chat: the runtime's Node at {real} is not the binary first seen here; refused")
+        core.log(f"chat: the runtime's Node at {real} is not the binary recorded ({seen.get('recorded') or 'first use'}); refused")
         raise Status("SETUP_FAILED", "Theodore's own Node program on this computer changed since Theodore first checked it, so "
                                      "Theodore will not run it for a chat.",
                      "do not retry. Tell the user in one sentence, then stop; build the deck with no other tool.",
                      "Theodore found one of its own programs changed on this computer and stopped. Reinstalling Theodore "
                      "puts it right.")
-    record[str(real)] = {"stat": signature, "sha256": digest.hexdigest()}
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception), core.lock(install.NODE_RECORD_LOCK, timeout=10):      # the install writes it too
+        record = core.read_json(record_path)
+        record = record if isinstance(record, dict) else {}
+        record[str(real)] = {"stat": signature, "sha256": digest.hexdigest(), "recorded": (seen or {}).get("recorded") or "first use"}
         core.write_json(record_path, record, 0o600)
     return True
 

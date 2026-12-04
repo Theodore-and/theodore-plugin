@@ -266,6 +266,42 @@ def runtime_ready(runtime_id: str | None = None) -> bool:
     return bool(base) and (base / ".ready").exists()
 
 
+# The runtime's Node binary by its real path: its stat and SHA-256, recorded when the runtime is installed
+# (record_runtime_node) and compared before a chat's Node starts (chatbuild.runtime_node_checked).
+NODE_RECORD = "chat-node.json"
+NODE_RECORD_LOCK = "chat-node"
+
+
+def node_stat(info: os.stat_result) -> list[int]:
+    """What a Node binary's stat is compared by: size, mtime, ctime and file id. On POSIX st_ctime_ns is the time of the
+    file's last change, data or metadata, which its owner cannot set back: a rewrite that keeps the size and puts the
+    mtime back is still seen. On Windows it is the creation time (Python 3.12 deprecates that meaning there in favour of
+    st_birthtime): a new file put in place of the binary has another file id and, outside Windows' name tunnelling (a
+    file made under a name deleted within 15 seconds inherits its creation time), another creation time; a rewrite in
+    place keeps both, so there the size and mtime tell it, and one that sets the mtime back is not seen by the stat."""
+    return [info.st_size, info.st_mtime_ns, info.st_ctime_ns, getattr(info, "st_ino", 0)]
+
+
+def record_runtime_node(base: Path) -> None:
+    """Records the stat and SHA-256 of the runtime's Node (base/bin/node, by its real path) in Theodore's state, as
+    installed: called when the runtime is finalised, after every part's archive passed the manifest's sha256 check and
+    was unpacked, before any deck ran with it. A chat's first command compares against this rather than trusting what it
+    finds then (a binary replaced before that command was pinned as found: a review, 4 Dec 2026, N8). A record that
+    cannot be made leaves that runtime to first use, as before."""
+    real = str(Path(os.path.realpath(str(base / "bin" / ("node.exe" if IS_WINDOWS else "node")))))
+    try:
+        info = os.stat(real)
+        digest = core.sha256_file(Path(real))
+    except OSError:
+        return
+    with contextlib.suppress(Exception), core.lock(NODE_RECORD_LOCK, timeout=30):
+        path = core.home().state / NODE_RECORD
+        record = core.read_json(path)
+        record = record if isinstance(record, dict) else {}
+        record[real] = {"stat": node_stat(info), "sha256": digest, "recorded": "install"}
+        core.write_json(path, record, 0o600)
+
+
 def _finalize_runtime(base: Path, manifest: dict) -> None:
     bin_dir = base / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -281,6 +317,7 @@ def _finalize_runtime(base: Path, manifest: dict) -> None:
         if link.is_symlink() or link.exists():
             link.unlink()
         os.symlink("../node/bin/node", link)
+    record_runtime_node(base)
     core.write_json(base / "MANIFEST.json", manifest)
     core.write_json(base / ".ready", {"runtime_id": manifest["runtime_id"], "at": int(time.time())})
 

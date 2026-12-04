@@ -604,6 +604,9 @@ class Engine(ClientCase):
         self.assertIn("include-system-site-packages = true", (engine / ".venv" / "pyvenv.cfg").read_text())
         self.assertEqual(self.state("engines/current.json"), {"version": self.ENGINE_VERSION, "previous": None})
         self.assertTrue((runtime / "MANIFEST.json").exists() and (runtime / ".ready").exists())
+        node = runtime / "bin" / ("node.exe" if IS_WINDOWS else "node")    # recorded as installed, for the chat route (N8)
+        recorded = self.state("state/chat-node.json").get(os.path.realpath(node)) or {}
+        self.assertEqual((recorded.get("recorded"), recorded.get("sha256")), ("install", hashlib.sha256(node.read_bytes()).hexdigest()))
         self.assertEqual(sorted(p.name for p in (self.box.home / "staging").iterdir()), [], "staging is emptied")
 
     def test_update_is_checked_at_most_every_six_hours_and_only_by_guide(self):

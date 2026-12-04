@@ -656,6 +656,45 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
             chatbuild.runtime_node_checked(fake)
         self.assertIn("changed", caught.exception.summary)
 
+    def test_a_runtime_node_changed_between_install_and_the_first_chat_is_refused(self):
+        """T15 (N8). The pin was trust-on-first-use: a stand-in put where Node was before the first chat command was
+        recorded and trusted. The runtime's install records Node's SHA-256 once every part's archive passed the
+        manifest's check (install._finalize_runtime), and the first chat command compares against that."""
+        from theodore_client import install
+        base = self.tmp / "runtime" / "rt-n8"
+        unpacked = base / "node" / ("node.exe" if IS_WINDOWS else "bin/node")
+        unpacked.parent.mkdir(parents=True)
+        unpacked.write_bytes(b"the runtime's node, as unpacked from its checked archive")
+        install._finalize_runtime(base, {"runtime_id": "rt-n8"})
+        node = base / "bin" / ("node.exe" if IS_WINDOWS else "node")
+        node.write_bytes(b"#!/bin/sh\n# a stand-in, put there before the first chat\n")
+        with self.assertRaises(chatbuild.core.Status) as caught:
+            chatbuild.runtime_node_checked(node)
+        self.assertIn("changed", caught.exception.summary)
+        record = core.read_json(core.home().state / chatbuild.NODE_RECORD)[os.path.realpath(node)]
+        self.assertEqual(record["recorded"], "install")
+        other = self.tmp / "runtime" / "rt-n8-kept"
+        (other / unpacked.relative_to(base)).parent.mkdir(parents=True)
+        (other / unpacked.relative_to(base)).write_bytes(b"another runtime's node, left as installed")
+        install._finalize_runtime(other, {"runtime_id": "rt-n8-kept"})
+        self.assertTrue(chatbuild.runtime_node_checked(other / node.relative_to(base)), "an untouched binary runs")
+
+    @unittest.skipIf(IS_WINDOWS, "st_ctime_ns is the creation time on Windows, which a rewrite in place keeps (install.node_stat)")
+    def test_a_runtime_node_rewritten_in_place_with_its_size_and_mtime_kept_is_refused(self):
+        """N8, the stat. The stat compared was size, mtime and file id: a rewrite in place that kept the size and put the
+        mtime back matched it, and the hash was never taken. st_ctime_ns, which no one can set back, joins it."""
+        import time
+        fake = self.tmp / "node-same-size"
+        fake.write_bytes(b"A" * 64)
+        self.assertTrue(chatbuild.runtime_node_checked(fake))
+        before = os.stat(fake)
+        time.sleep(0.05)                    # past the file system's clock tick, so the change time moves
+        with open(fake, "r+b") as handle:
+            handle.write(b"B" * 64)
+        os.utime(fake, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with self.assertRaises(chatbuild.core.Status):
+            chatbuild.runtime_node_checked(fake)
+
     def test_a_link_given_as_a_file_url_is_not_moved(self):
         """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
         "file:///..." fails, so the link looked like none) and moved a link into the private home. Every guarded call
