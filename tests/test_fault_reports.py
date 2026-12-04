@@ -124,7 +124,7 @@ class FaultReports(ClientCase):
     def test_the_client_hooks_file_theodores_own_host_fault_and_a_resume_that_could_not_start(self):
         """A host absent, too old or refusing by itself is a condition of the computer: said, never filed (TR-RJB6PE,
         TR-HWBAFS). Only what _register_hosts names as Theodore's own is."""
-        from theodore_client import commands, core
+        from theodore_client import commands, core, host_commands
         marker = commands._hosts_pending_path()
         marker.parent.mkdir(parents=True, exist_ok=True)
 
@@ -138,8 +138,8 @@ class FaultReports(ClientCase):
                             (["claude-code: FAILED (this runs inside Claude Code, but its claude command was not found)"], ()),
                             (["codex: FAILED (error: unrecognized subcommand 'add')"], ["codex 0.125.0: error: unrecognized subcommand 'add'"])):
             core.write_atomic(marker, "1", 0o600)
-            with mock.patch.object(commands.front, "refresh"), mock.patch.object(commands, "ensure_settings"), \
-                    mock.patch.object(commands, "_follow_claude_app"), mock.patch.object(commands, "_register_hosts", register(lines, ours)):
+            with mock.patch.object(commands.front, "refresh"), mock.patch.object(host_commands, "ensure_settings"), \
+                    mock.patch.object(host_commands, "_follow_claude_app"), mock.patch.object(host_commands, "_register_hosts", register(lines, ours)):
                 commands.ensure_hosts()
         self.assertEqual(["background job failed: hosts"], [r["title"] for r in self.posts()])
         self.assertIn("codex 0.125.0", self.posts()[0]["details"]["message"])

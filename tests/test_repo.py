@@ -210,7 +210,8 @@ class GeneratedFiles(unittest.TestCase):
         self.assertEqual(config["stage1_client_sha256"], digest)
         version = build_client.client_version()
         self.assertIn(f"{version}/__main__.py", names)
-        self.assertIn(f"{version}/theodore_client/cli.py", names)
+        for module in ("cli.py", "commands.py", "host_commands.py", "uninstall.py"):
+            self.assertIn(f"{version}/theodore_client/{module}", names)
         self.assertIn(f"{version}/truststore/LICENSE", names)
         self.assertTrue(all(n.startswith(version + "/") for n in names))
 
@@ -773,7 +774,9 @@ class StampedSite(unittest.TestCase):
         tree = sync_launchers.stamped_tree("staging")
         for rel in ("install/install.md", "install/install.sh", "install/install.cmd", "plugins/theodore/skills/pptx/scripts/theodore",
                     "plugins/theodore/skills/deck-design/scripts/theodore.cmd", "plugins/theodore/skills/pptx/scripts/launcher.json",
-                    "plugins/theodore/.claude-plugin/plugin.json", "plugins/theodore/skills/pptx/SKILL.md", "client/theodore_client/commands.py"):
+                    "plugins/theodore/.claude-plugin/plugin.json", "plugins/theodore/skills/pptx/SKILL.md",
+                    "client/theodore_client/commands.py", "client/theodore_client/host_commands.py",
+                    "client/theodore_client/uninstall.py"):
             self.assertIn(rel, tree)
         self.assertFalse([rel for rel in tree if rel.startswith(("tests/", "tools/", "runtime/", "ci/", "client/truststore/"))])
         for rel, data in sorted(tree.items()):

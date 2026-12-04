@@ -29,7 +29,7 @@ RECORD_KEY = "claude_desktop"
 # Set while the Claude app was not on this computer when Theodore registered itself: its entry is still owed, and is
 # written by the first command after the app's folder appears (late). Gone once the entry is written or found.
 WANTED_KEY = "claude_desktop_wanted"
-# Keys of the record that say Theodore registered itself in an assistant (commands._register_hosts): an installation
+# Keys of the record that say Theodore registered itself in an assistant (host_commands._register_hosts): an installation
 # from before WANTED_KEY whose record has one of these and no RECORD_KEY found no Claude app at its set-up.
 REGISTERED_KEYS = ("claude_registered", "codex_registered", "claude_entries", "codex_entries", "agents_skills")
 # Set when Theodore's entry was taken out on the person's word (unregister) while the record still names other
@@ -142,7 +142,7 @@ def entry_loaded() -> bool:
     or before 0.4.x recorded it) counts as read."""
     if not entry_present():
         return False
-    record = core.read_json(core.home().state / "host-settings.json")      # commands._host_record_path()
+    record = core.read_json(core.home().state / "host-settings.json")      # host_commands._host_record_path()
     return not reopen_needed(record if isinstance(record, dict) else {})
 
 

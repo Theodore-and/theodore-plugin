@@ -738,7 +738,8 @@ class NoLibreOfficeInstalled(unittest.TestCase):
                 self.assertNotIn("SOFFICE_BIN", install.engine_env(core.home().root))
         for gone in ("libreoffice_binary", "system_libreoffice", "known_libreoffice", "RENDERER_FILE"):
             self.assertFalse(hasattr(install, gone), gone)
-        for module in ("install.py", "commands.py", "verbs.py", "welcome.py", "chatbuild.py", "service/tools.py"):
+        for module in ("install.py", "commands.py", "host_commands.py", "uninstall.py", "verbs.py", "welcome.py",
+                       "chatbuild.py", "service/tools.py"):
             text = (CLIENT_DIR / "theodore_client" / module).read_text(encoding="utf-8")
             self.assertNotIn("LibreOffice", text, module)
             self.assertNotIn("SOFFICE_BIN", text, module)

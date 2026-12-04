@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402,F401  (puts the client on sys.path)
 
-from theodore_client import commands, core, specimens  # noqa: E402
+from theodore_client import commands, core, host_commands, specimens  # noqa: E402
 
 # A home with é, a space, an ampersand, a CJK letter and every character cmd treats specially.
 STRANGE = "Théo Tester & 测试 (x) 50%off! ^a"
@@ -59,7 +59,7 @@ class WindowsCleanup(unittest.TestCase):
 
         ran = []
         with mock.patch.object(commands.subprocess, "run", run), mock.patch.object(commands.subprocess, "Popen", popen), \
-                mock.patch.object(commands, "_run", lambda command, timeout=0: ran.append(command) or (0, "")):
+                mock.patch.object(host_commands, "_run", lambda command, timeout=0: ran.append(command) or (0, "")):
             result = commands._windows_cleanup(self.root, list(core.OWNED), keep_specimen_record=True)
         return result, calls, ran
 
@@ -493,7 +493,7 @@ class WindowsShortCommand(unittest.TestCase):
         for name, text in texts.items():
             core.write_atomic(folder / name, text, 0o755)
         self.assertTrue(all(core.shim_matches(folder / n, t) for n, t in texts.items()))
-        with mock.patch.object(commands, "_host_record", lambda: {"shim": {"files": [str(folder / n) for n in texts]}}):
+        with mock.patch.object(host_commands, "_host_record", lambda: {"shim": {"files": [str(folder / n) for n in texts]}}):
             self.assertTrue(commands._shim_written(), "its rules are written")
         for found in ("theodore.cmd", "theodore.CMD"):       # PATHEXT's spelling, as Windows' which() gives it
             if not (folder / found).exists():                # a case-sensitive disk (Linux): Windows opens either spelling
@@ -530,18 +530,18 @@ class WindowsShortCommand(unittest.TestCase):
     def test_powershell_rules_for_the_launcher_the_skill_launchers_and_the_short_command(self):
         launcher = str(core.home().launcher())
         script = self.tmp / "cache" / "skills" / "pptx" / "scripts" / "theodore.cmd"
-        with mock.patch.object(commands, "_claude_skill_launchers", lambda: [script]), \
-                mock.patch.object(commands, "_render_cache_dirs", lambda: []), \
+        with mock.patch.object(host_commands, "_claude_skill_launchers", lambda: [script]), \
+                mock.patch.object(host_commands, "_render_cache_dirs", lambda: []), \
                 mock.patch.object(commands.specimens, "cache_root", lambda: self.local / "Theodore" / "Cache" / "specimens"), \
-                mock.patch.object(commands, "_shim_written", lambda: True):
+                mock.patch.object(host_commands, "_shim_written", lambda: True):
             rules = commands._permission_rules()
         for rule in (f"PowerShell({launcher} *)", f'PowerShell(& "{launcher}" *)', f'PowerShell(& "{script}" *)',
                      "PowerShell(theodore *)", "PowerShell(& theodore *)", "Bash(theodore *)", "Edit(//**/.theodore/workspaces/**)"):
             self.assertIn(rule, rules)
         self.assertFalse([r for r in rules if r in ("PowerShell", "PowerShell(*)", "PowerShell(& *)", "Bash(*)")], "nothing broader")
-        with mock.patch.object(commands, "_claude_skill_launchers", lambda: []), mock.patch.object(commands, "_render_cache_dirs", lambda: []), \
+        with mock.patch.object(host_commands, "_claude_skill_launchers", lambda: []), mock.patch.object(host_commands, "_render_cache_dirs", lambda: []), \
                 mock.patch.object(commands.specimens, "cache_root", lambda: self.local / "Theodore" / "Cache" / "specimens"), \
-                mock.patch.object(commands, "_shim_written", lambda: False):
+                mock.patch.object(host_commands, "_shim_written", lambda: False):
             rules = commands._permission_rules()
         self.assertFalse([r for r in rules if "(theodore " in r or "(& theodore " in r], "no rule for the name without the command")
 
@@ -589,10 +589,10 @@ class WindowsHomeRule(unittest.TestCase):
         self.assertEqual(core.full_launcher(), f'"{launcher}"')
         with mock.patch.object(core, "shim_active", lambda: False):
             self.assertEqual(core.quoted_launcher(), f'"{launcher}"')
-        with mock.patch.object(commands, "_claude_skill_launchers", lambda: []), mock.patch.object(commands, "_render_cache_dirs", lambda: []), \
+        with mock.patch.object(host_commands, "_claude_skill_launchers", lambda: []), mock.patch.object(host_commands, "_render_cache_dirs", lambda: []), \
                 mock.patch.object(commands.specimens, "cache_root", lambda: self.local / "Theodore" / "Cache" / "specimens"), \
-                mock.patch.object(commands, "_shim_written", lambda: True), \
-                mock.patch.object(commands, "_claude_read_rule", lambda folder: f"Read({folder})"):
+                mock.patch.object(host_commands, "_shim_written", lambda: True), \
+                mock.patch.object(host_commands, "_claude_read_rule", lambda folder: f"Read({folder})"):
             rules = commands._permission_rules()
         for rule in (f"Bash({launcher} *)", f'Bash("{launcher}" *)', f"PowerShell({launcher} *)", f'PowerShell(& "{launcher}" *)',
                      f"Read({self.new})"):

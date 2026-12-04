@@ -1317,9 +1317,9 @@ class HostsStep(unittest.TestCase):
     def test_the_service_checks_the_hosts_every_five_minutes_not_every_guide(self):
         from unittest import mock
 
-        from theodore_client import commands
-        with mock.patch.object(commands.front, "refresh") as refresh, mock.patch.object(commands, "ensure_settings"), \
-                mock.patch.object(commands, "_follow_claude_app"), mock.patch.object(commands, "_hosts_pending_path",
+        from theodore_client import commands, host_commands
+        with mock.patch.object(commands.front, "refresh") as refresh, mock.patch.object(host_commands, "ensure_settings"), \
+                mock.patch.object(host_commands, "_follow_claude_app"), mock.patch.object(host_commands, "_hosts_pending_path",
                                                                                    return_value=Path("/nonexistent/x")):
             with mock.patch.object(commands, "HOSTS_EVERY_S", 0.0), mock.patch.object(commands, "_hosts_checked", []):
                 commands.ensure_hosts()

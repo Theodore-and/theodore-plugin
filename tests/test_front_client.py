@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "client"))
 sys.path.insert(0, str(ROOT / "tools"))
 
-from theodore_client import commands, core, front, install  # noqa: E402
+from theodore_client import commands, core, front, host_commands, install  # noqa: E402
 
 LAUNCH_KEYS = {"v", "home", "runtime_python", "client_dir", "client_version", "engine_dir", "engine_version", "oneshot"}
 LAUNCH_REQUIRED = LAUNCH_KEYS - {"oneshot"}
@@ -179,8 +179,8 @@ class ShortCommand(Home):
         self.bin.mkdir()
         patches = [mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"}),     # no other theodore
                    mock.patch.object(core, "shim_dir_candidates", return_value=[self.bin]),
-                   mock.patch.object(commands, "_host_record_path", return_value=self.tmp / "host-settings.json"),
-                   mock.patch.object(commands, "ensure_instructions", return_value=None)]
+                   mock.patch.object(host_commands, "_host_record_path", return_value=self.tmp / "host-settings.json"),
+                   mock.patch.object(host_commands, "ensure_instructions", return_value=None)]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)

@@ -1473,7 +1473,7 @@ def pid_alive(pid: int) -> bool:
 # and the system hands freed numbers out again (quickly on Windows). An uninstall stopped whatever held a recorded
 # number, so it could stop a stranger's program and, with taskkill /T /F, everything that program had started (seen on
 # the Windows test machine on 2026-11-23, with a stand-in given a finished job's number). What a process is now is read
-# here; commands._recorded_is_ours decides from it.
+# here; uninstall._recorded_is_ours decides from it.
 
 def _windows_process_facts(pid: int) -> tuple[str | None, float | None]:
     import ctypes
@@ -1655,7 +1655,7 @@ class Job:
         self.update(**fields)
 
     # A finished job's record no longer names a process (0.4.32): the number is soon another program's. Records written
-    # before keep theirs, so whoever acts on a number still checks whose it is (commands._recorded_is_ours).
+    # before keep theirs, so whoever acts on a number still checks whose it is (uninstall._recorded_is_ours).
     def finish(self) -> None:
         self.update(done=True, percent=100, phase="done", pid=0)
 

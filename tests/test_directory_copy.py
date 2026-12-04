@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "client"))
-from theodore_client import commands, core, install  # noqa: E402
+from theodore_client import commands, core, host_commands, install  # noqa: E402
 
 BUCKET = "698d7e55-0000-4000-8000-000000000002_4428af27-0000-4000-8000-000000000001"
 
@@ -88,7 +88,7 @@ class TheRunningCopy(Layout):
 
 class ClaudeCodesCopies(Layout):
     def plugin_list(self, *ids: str):
-        return mock.patch.object(commands, "_run", return_value=(0, json.dumps([{"id": i} for i in ids])))
+        return mock.patch.object(host_commands, "_run", return_value=(0, json.dumps([{"id": i} for i in ids])))
 
     def test_doctor_counts_a_directory_copy_as_registered(self):
         with self.plugin_list("theodore@synced"):
