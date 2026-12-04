@@ -438,22 +438,30 @@ def uninstall(keep_hosts: bool) -> int:
 def _uninstall(keep_hosts: bool) -> int:
     home = core.home()
     left: list[str] = []
-    notes: list[str] = []
     edits: list[str] = []
-    if not keep_hosts:
-        notes = host_commands._unregister_hosts(core.host_executable("claude"), core.host_executable("codex"), left, edits)
-    else:
-        host_commands._take_back_instructions(left)           # its record goes with state/: the block cannot be left without it
     from .service import control            # the service and its workers first: they hold the runtime and engines
     with contextlib.suppress(Exception):
         core.log(f"uninstall: Theodore's service: {control.stop_service()}")
     stopped = _stop_all_theodore_processes()
     if stopped:
         core.log(f"uninstall: stopped Theodore's own processes {stopped}")
-    if account.release_installation():
-        core.log("uninstall: the service was told that this computer left the account")
+    released = account.release_installation()
+    sign_in = ""
+    release_help = ""
+    if released is True:
+        core.log("uninstall: the service confirmed release of this computer")
+        sign_in = " This computer's sign-in was released on Theodore's side."
+    elif released is False:
+        sign_in = " This computer's sign-in could not be released on Theodore's side."
+        release_help = (f" Remove this computer under Computers and assistants in your Theodore account settings "
+                        f"({core.site_url(account.COMPUTERS_PAGE)}), or contact {account.SUPPORT_EMAIL}.")
     if not credentials.delete():
         left.append(f"the sign-in item in the login keychain (service {credentials.SERVICE})")
+    notes: list[str] = []
+    if not keep_hosts:
+        notes = host_commands._unregister_hosts(core.host_executable("claude"), core.host_executable("codex"), left, edits)
+    else:
+        host_commands._take_back_instructions(left)           # its record goes with state/: the block cannot be left without it
     for cache in host_commands._render_cache_dirs():
         core.remove_tree(cache)
         if cache.exists():
@@ -491,17 +499,18 @@ def _uninstall(keep_hosts: bool) -> int:
                 f"{result} for five minutes)") if result else (f"{root} was deleted" if not pending else "its other files were deleted")
         what += (f"; {'; '.join(edits)}" if edits else "") + (f"; left as they are: {'; '.join(notes)}" if notes else "")
         if left:
-            print(f"THEODORE RETRY: Theodore's registrations and sign-in were removed and {what}, but these could not be: "
-                  f"{'; '.join(left)}.\n"
+            print(f"THEODORE RETRY: {what}, and these still need to be removed: {'; '.join(left)}.{sign_in}\n"
                   "NEXT: tell the user what is left (each item above names the folder, the file or the command); it can be removed by hand. "
-                  f"What this uninstall did is recorded in {core.uninstall_log()}.\n"
-                  "TELL THE USER: Theodore is removed, but a few pieces could not be: " + "; ".join(left) + ". Your decks were not touched.",
+                  f"What this uninstall did is recorded in {core.uninstall_log()}.{release_help}\n"
+                  f"TELL THE USER: A few pieces of Theodore still need to be removed: {'; '.join(left)}.{sign_in}{release_help} "
+                  "Your decks were not touched.",
                   flush=True)
             return 75
-        print(f"THEODORE OK: Theodore was removed from this computer (registrations and sign-in removed; {what}).\n"
-              f"NEXT: nothing to do. If {root} is still there after two minutes, it can be deleted by hand: nothing of "
+        print(f"THEODORE OK: Theodore was removed from this computer ({what}).{sign_in}\n"
+              f"NEXT:{release_help} If {root} is still there after two minutes, it can be deleted by hand: nothing of "
               "Theodore runs any more. Deck workspaces keep a small .pptx-state/theodore-engine.json file; it is harmless.\n"
-              "TELL THE USER: Theodore is uninstalled; its folder disappears within a minute or two. Your decks and workspaces were not touched.",
+              f"TELL THE USER: Theodore is uninstalled. Its folder disappears within a minute or two.{sign_in}{release_help} "
+              "Your decks and workspaces were not touched.",
               flush=True)
         return 0
     else:
@@ -534,12 +543,13 @@ def _uninstall(keep_hosts: bool) -> int:
     if notes:           # what was left on purpose because it was not Theodore's to take back
         what += "; left as they are: " + "; ".join(notes)
     if left:          # say exactly what is still there, never "removed"
-        print(f"THEODORE RETRY: Theodore's files were removed ({what}), but these could not be: {'; '.join(left)}.\n"
+        print(f"THEODORE RETRY: Theodore's files were removed ({what}), but these could not be: {'; '.join(left)}.{sign_in}\n"
               "NEXT: tell the user what is left (each item above names the folder, the keychain item or the command); it can be removed by hand, "
-              f"or run the same command again once the assistant is closed. What this uninstall did is recorded in {core.uninstall_log()}.\n"
-              "TELL THE USER: Theodore's files are removed, but a few pieces could not be: " + "; ".join(left) + ". Your decks were not touched.", flush=True)
+              f"or run the same command again once the assistant is closed. What this uninstall did is recorded in {core.uninstall_log()}.{release_help}\n"
+              f"TELL THE USER: A few pieces of Theodore still need to be removed: {'; '.join(left)}.{sign_in}{release_help} "
+              "Your decks were not touched.", flush=True)
         return 75
-    print(f"THEODORE OK: Theodore was removed from this computer ({what}; sign-in removed).\n"
-          "NEXT: nothing to do. Deck workspaces keep a small .pptx-state/theodore-engine.json file; it is harmless.\n"
-          "TELL THE USER: Theodore is uninstalled. Your decks and workspaces were not touched.", flush=True)
+    print(f"THEODORE OK: Theodore was removed from this computer ({what}).{sign_in}\n"
+          f"NEXT:{release_help or ' nothing to do.'} Deck workspaces keep a small .pptx-state/theodore-engine.json file; it is harmless.\n"
+          f"TELL THE USER: Theodore is uninstalled.{sign_in}{release_help} Your decks and workspaces were not touched.", flush=True)
     return 0
