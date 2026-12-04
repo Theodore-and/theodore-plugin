@@ -728,14 +728,59 @@ def check_grants(reads: list[Path], writes: list[Path], base: Path) -> None:
                      "Theodore stopped: a setting on this computer points it at a folder it must not open for a chat.")
 
 
-def guard_paths(directory: Path, folder: Path, base: Path, runtime: Path | None = None) -> tuple[list[Path], list[Path]]:
+def _link_target(path: Path) -> str | None:
+    """What the link at `path` names, as written (Windows' long-path prefix taken off), or None."""
+    try:
+        target = os.readlink(path)
+    except (OSError, ValueError):
+        return None
+    for prefix in ("\\\\?\\", "\\??\\"):
+        if target.startswith(prefix):
+            target = target[len(prefix):]
+    return target
+
+
+def _hops(path: Path) -> list[Path]:
+    """The paths a chain of links starting at `path` names, one link at a time (at most 8), each made absolute."""
+    out: list[Path] = []
+    for _ in range(8):
+        if not _is_link(str(path)):
+            break
+        target = _link_target(path)
+        if not target:
+            break
+        path = Path(os.path.abspath(os.path.join(os.path.dirname(path), target)))
+        out.append(path)
+    return out
+
+
+def runtime_folders(directory: Path) -> list[Path]:
+    """The runtime's folder as the engine reaches it, in every spelling along the way, its real path last. The engine's
+    node_modules is a link into the runtime (runtime/<id>/node_modules), and a runtime installed beside its twin is
+    itself a link to the twin's folder (install.link_dir: runtime/<id> -> runtime/<twin id>). Node checks the folders
+    of a module's path as written when it resolves one, so with only the real path granted a chat's Node could not
+    load sharp or skia-canvas and drew nothing (a review, 4 Dec 2026). These are Theodore's own folders, which a deck
+    cannot write, so following their links reopens nothing. [] when node_modules is not a link (a checkout's own
+    folder, granted with the engine's parts); at least the real path when a link cannot be read hop by hop."""
+    modules = directory / "node_modules"
+    if not _is_link(str(modules)):
+        return []
+    spelled = [hop.parent for hop in _hops(modules)]
+    twins = [twin for folder in spelled for twin in _hops(folder)]
+    out: dict[str, Path] = {}
+    for folder in [*spelled, *twins, _real(modules).parent]:
+        out.setdefault(str(folder), folder)
+    return list(out.values())
+
+
+def guard_paths(directory: Path, folder: Path, base: Path, runtime=None) -> tuple[list[Path], list[Path]]:
     """(reads, writes) a chat's Node may use, each in every spelling (_spellings), the engine's own list (engine_paths)
     beside the client's:
     - the chat's private home and the deck's folder, read and written (what a deck may write: nothing inside them is
       listed again, and nothing inside them is resolved, so a link planted there never puts its target on a list);
     - the engine's cache, read and written;
-    - read only: the engine's scripts, its node_modules (the runtime's modules, through its link), the runtime, the
-      asset packs and the font folders. Not the engine's whole folder: its .runtime and .venv hold links into the
+    - read only: the engine's scripts, its node_modules (the runtime's modules, through its link), the runtime (a
+      folder, or every spelling of it: runtime_folders), the asset packs and the font folders. Not the engine's whole folder: its .runtime and .venv hold links into the
       runtime (a review, 4 Dec 2026).
     Its icons were refused once: the client allowed the cache's real path, and the engine opened it as %LOCALAPPDATA%
     spells it (inside the Claude app's package another folder), so no pack icon could be placed (Windows, 4 Dec 2026).
@@ -755,7 +800,8 @@ def guard_paths(directory: Path, folder: Path, base: Path, runtime: Path | None 
             cache.mkdir(parents=True, exist_ok=True)
     packs = outside([core.home().packs, *[p for p in eng.get("packs") or [] if named(p) and _is_dir(p)]])
     engine = outside([directory / "skills", directory / "node_modules", directory / "package.json"])
-    reads = _spellings([*owned, *caches, *engine, *packs, *([runtime] if runtime else [])]) + font_dirs(directory, base)
+    runtimes = [] if runtime is None else list(runtime) if isinstance(runtime, (list, tuple)) else [runtime]
+    reads = _spellings([*owned, *caches, *engine, *packs, *runtimes]) + font_dirs(directory, base)
     writes = _spellings([*owned, *caches])
     check_grants(reads, writes, base)
     return reads, writes
@@ -777,10 +823,10 @@ def restricted_env(directory: Path, folder: Path) -> dict:
     node = directory / ".runtime" / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
     if _is_file(node):
         runtime_node_checked(node)
-    runtime = _real(directory / "node_modules").parent if (directory / "node_modules").exists() else None
-    reads, writes = guard_paths(directory, folder, base, runtime)
+    modules = directory / "node_modules"
+    reads, writes = guard_paths(directory, folder, base, runtime_folders(directory))
     env["NODE_OPTIONS"] = node_options(reads, writes)
-    env["THEODORE_NODE_ADDON_ROOTS"] = str(runtime / "node_modules") if runtime else ""
+    env["THEODORE_NODE_ADDON_ROOTS"] = str(_real(modules)) if modules.exists() else ""
     env["THEODORE_NODE_SCRIPT_ROOT"] = str(_real(directory / "skills"))
     return env
 

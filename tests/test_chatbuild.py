@@ -572,6 +572,59 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
             chatbuild.runtime_node_checked(fake)
         self.assertIn("changed", caught.exception.summary)
 
+    def test_a_link_given_as_a_file_url_is_not_moved(self):
+        """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
+        "file:///..." fails, so the link looked like none) and moved a link into the private home. Every guarded call
+        reads a URL as its path now; a deck's own file still moves by URL."""
+        outside = self.tmp / "runtime-bin"
+        outside.mkdir()
+        self.link(outside, self.work / "planted")
+        (self.work / "own.txt").write_text("own")
+        planted, own = json.dumps(str(self.work / "planted")), json.dumps(str(self.work / "own.txt"))
+        moved = {name: json.dumps(str(self.work / name)) for name in ("m1", "m2", "m3", "m4", "m5")}
+        results = self.run_script(self.PROBE + f"""
+const fs = require("fs"), url = require("url");
+const src = url.pathToFileURL({planted});
+t("renameSync, a URL", () => {{ fs.renameSync(src, url.pathToFileURL({moved["m1"]})); return "moved"; }});
+t("renameSync, a Buffer", () => {{ fs.renameSync(Buffer.from({planted}), {moved["m2"]}); return "moved"; }});
+t("cpSync, a URL", () => {{ fs.cpSync(src, {moved["m5"]}, {{ recursive: true }}); return "copied"; }});
+t("renameSync of the deck's own file, a URL", () => {{ fs.renameSync(url.pathToFileURL({own}), {json.dumps(str(self.work / "own2.txt"))}); return "moved"; }});
+(async () => {{
+  results["rename, a URL"] = await new Promise((done) => fs.rename(src, {moved["m3"]}, (e) => done(e ? "DENIED " + (e.code || e.message) : "ALLOWED moved")));
+  try {{ await fs.promises.rename(src, {moved["m4"]}); results["promises.rename, a URL"] = "ALLOWED moved"; }}
+  catch (e) {{ results["promises.rename, a URL"] = "DENIED " + (e.code || e.message); }}
+  require("fs").writeFileSync(__dirname + "/out.json", JSON.stringify(results));
+}})();
+""")
+        for name in ("renameSync, a URL", "renameSync, a Buffer", "cpSync, a URL", "rename, a URL", "promises.rename, a URL"):
+            self.assertTrue(results.get(name, "").startswith("DENIED"), (name, results))
+        self.assertEqual(results["renameSync of the deck's own file, a URL"], "ALLOWED moved", results)
+        self.assertTrue(os.path.lexists(self.work / "planted"), "the link stayed where it was")
+        self.assertEqual([n for n in ("m1", "m2", "m3", "m4") if os.path.lexists(self.work / n)], [])
+
+    def test_a_runtime_reached_through_its_twin_link_loads_its_modules(self):
+        """T13 (N5). A runtime installed beside its twin is a link to the twin's folder (install.link_dir:
+        runtime/<id> -> runtime/<twin id>), and the engine's node_modules reaches the runtime through it. Only the real
+        path was granted, and Node checks the folders of a module's path as written, so a chat's Node could not load
+        sharp or skia-canvas there and drew nothing. Every spelling of the runtime is granted now."""
+        twin = self.tmp / "runtime" / "twin-id"
+        (twin / "node_modules" / "drawing-addon").mkdir(parents=True)
+        (twin / "node_modules" / "drawing-addon" / "index.js").write_text("module.exports = 'loaded';")
+        self.link(twin, self.tmp / "runtime" / "own-id")
+        engine = self.tmp / "engines" / "E"
+        (engine / "skills").mkdir(parents=True)
+        self.link(self.tmp / "runtime" / "own-id" / "node_modules", engine / "node_modules")
+        (engine / "skills" / "draw.js").write_text(
+            "let r; try { r = require('drawing-addon'); } catch (e) { r = e.code || e.message; }"
+            "require('fs').writeFileSync(process.argv[2], JSON.stringify(r));")
+        folder = self.tmp / "deck folder"
+        folder.mkdir()
+        env = chatbuild.restricted_env(engine, folder)
+        answer = folder / "answer.json"
+        done = subprocess.run(["node", str(engine / "skills" / "draw.js"), str(answer)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(answer.read_text()) if answer.exists() else done.stderr[-400:], "loaded")
+        self.assertEqual([str(p) for p in chatbuild.runtime_folders(engine)][0], str(self.tmp / "runtime" / "own-id"))
+
     @unittest.skipUnless(IS_WINDOWS, "an 8.3 short name is Windows' own")
     def test_a_short_8_3_localappdata_reaches_the_cache(self):
         """T7 (Windows). A short 8.3 %LOCALAPPDATA% is a spelling Node does not match to the long one: both are granted."""
