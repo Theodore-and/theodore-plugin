@@ -92,6 +92,8 @@ def _api(route: str, what: str, *, passing: tuple[str, ...] = (), keep=None, **k
     except api.ApiError as error:
         if error.code in passing or (keep is not None and keep(error)):
             raise
+        if not error.well_formed:
+            raise api.status_from(error, what) from None
         if error.code in ("installation_revoked", "unauthenticated"):
             credentials.delete()
             account.delete_token()
@@ -1259,8 +1261,10 @@ def setup_job() -> int:
                                           tools=manifest.get("tools") or {})
                 install.start_packs_job(manifest.get("packs") or [])
             except (Status, api.ApiError, api.NetworkError, install.EngineError, install.StaleDocument, KeyError) as exc:
+                if getattr(exc, "cause", None) in ("WEB_FILTER", "TLS_INTERCEPT"):
+                    raise api.setup_failed(exc.cause, getattr(exc, "detail", None) or exc.summary.partition(": ")[2]) from None
                 core.log(f"setup: engine not installed yet: {getattr(exc, 'summary', None) or getattr(exc, 'message', exc)}")
-                if isinstance(exc, install.EngineError):        # the engine failed on this computer: reported as the guide would print it
+                if isinstance(exc, install.EngineError):
                     file_internal_report(f"the engine could not be installed: {core.scrub_secrets(str(exc))[:300]}", "setup")
         job.finish()
         return 0
@@ -1277,8 +1281,11 @@ def setup_job() -> int:
 
 def setup(wait: float) -> int:
     started = time.monotonic()
+    install.retry_setup_diagnosis()
     install.require_runtime(wait=wait)
-    Job("setup").wait(max(0.0, wait - (time.monotonic() - started)))     # the job goes on to the engine when signed in
+    Job("setup").wait(max(0.0, wait - (time.monotonic() - started)))
+    if failure := install.setup_diagnosis():
+        raise failure
     return core.emit(Status("OK", "Theodore's runtime is installed.", "continue.", "Theodore's runtime is ready."))
 
 
@@ -1332,10 +1339,9 @@ def _reported_today(summary: str) -> str | None:
 
 
 def _engine_setup_failed() -> Status | None:
-    """No engine, and its set-up failed with nothing trying again now: the failure recorded in the update state (an
-    engine that did not pass its checks on this computer), with no setup or engine job alive. Theodore filed that error
-    itself when it happened (setup_job, engine_update_job: file_internal_report), so nothing is sent again here and
-    nothing is asked; the next `guide pptx` tries the set-up again."""
+    """Report the failure of an engine setup that has stopped."""
+    if failure := install.setup_diagnosis():
+        return failure
     failed = install.update_state().get("failed") or {}
     if not failed.get("version") or _engine_job_alive():
         return None
@@ -2131,7 +2137,7 @@ def install_plugin(dl_base: str, keys_text: str) -> int:
         _status, _headers, raw = api.request("GET", f"{base}/plugin/latest.json", timeout=60.0, redirects=False)
         envelope = json.loads(raw.decode("utf-8"))
     except api.NetworkError as error:
-        raise api.setup_failed(error.cause, f"{what} could not be downloaded from {base} ({error.detail})") from None
+        raise api.setup_network_failed(error, f"{what} could not be downloaded from {base}") from None
     except api.ApiError as error:
         raise api.setup_failed("NETWORK", f"{what} could not be downloaded from {base} (HTTP {error.http_status})") from None
     except ValueError:
@@ -2153,7 +2159,7 @@ def install_plugin(dl_base: str, keys_text: str) -> int:
     try:
         api.download(f"{base}/plugin/{archive_name}", archive, sha256=sha, size=size, timeout=60.0, redirects=False)
     except api.NetworkError as error:
-        raise api.setup_failed(error.cause, f"the plugin could not be downloaded from {base} ({error.detail})") from None
+        raise api.setup_network_failed(error, f"the plugin could not be downloaded from {base}") from None
     except api.ApiError as error:
         raise api.setup_failed("NETWORK", f"the plugin could not be downloaded from {base} (HTTP {error.http_status})") from None
     if archive.stat().st_size != size:

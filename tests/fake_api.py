@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -149,6 +150,8 @@ class FakeApi:
         self.entitlement_seed = hashlib.sha256(b"theodore test entitlement key").digest()
         self.lock = threading.RLock()
         self.clock_offset = 0.0
+        self.cf_ray = True                # filter fixtures disable this header, which Theodore's edge adds
+        self._rays = count(1)
         self.down = False                 # True: every request gets a dropped connection
         self.drop_paths: set[str] = set()  # these paths get a dropped connection (one route offline, the rest up)
         self.fail_with = None             # (http status, error code) for every authenticated /v1 call
@@ -392,6 +395,8 @@ class FakeApi:
     def _send(self, h, status: int, body: bytes | dict | None = None, headers: dict | None = None, content_type: str = "application/json"):
         raw = b"" if body is None else (json.dumps(body).encode("utf-8") if isinstance(body, (dict, list)) else body)
         h.send_response(status)
+        if self.cf_ray:
+            h.send_header("CF-RAY", f"fake-{next(self._rays)}")
         h.send_header("Content-Type", content_type)
         h.send_header("Content-Length", str(len(raw)))
         h.send_header("Cache-Control", "private, no-store")

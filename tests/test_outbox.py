@@ -236,5 +236,30 @@ class Outbox(ClientCase):
         self.assertEqual(["still fine"], [r["title"] for r in self.api.reports])
 
 
+class DisconnectedOutbox(unittest.TestCase):
+    def test_queued_reports_survive_filter_and_tls_errors(self):
+        import tempfile
+        from pathlib import Path
+        from theodore_client import api, core, credentials, outbox
+
+        for cause in ("WEB_FILTER", "TLS_INTERCEPT"):
+            with self.subTest(cause=cause), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(core, "_HOME", core.Home(Path(folder))), \
+                    mock.patch.object(core, "now", return_value=123456) as clock, \
+                    mock.patch.object(credentials, "load", return_value={"installation_secret": "test"}), \
+                    mock.patch.object(api, "call", side_effect=api.NetworkError("api.theodoreand.ai failed", cause)) as send:
+                self.assertTrue(outbox.save({"client_report_id": "test-report", "origin": "user_requested"}))
+                clock.return_value += outbox.DEFAULT_WAIT_S
+                outbox._flush(time.monotonic() + 5, 1)
+                send.assert_called_once()
+                queued = core.read_json(outbox.folder() / "test-report.json")
+                self.assertEqual(queued["queued_at"], 123456)
+                self.assertEqual(queued["not_before"], clock.return_value + outbox.DEFAULT_WAIT_S)
+                clock.return_value = 123456 + outbox.MAX_AGE_S + 1
+                outbox._flush(time.monotonic() + 5, 1)
+                self.assertEqual(outbox.count(), 0)
+                send.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

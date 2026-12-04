@@ -15,7 +15,8 @@ from pathlib import Path
 
 from . import __version__, account, core, credentials, usage
 from .contract import (CHANNEL_MANIFEST_SCHEMA, ENGINE_KEEP_MAX, ENGINE_KEEP_PINNED_DAYS, ENGINE_KEEP_USED_DAYS, ENGINE_REFUSALS,
-                       PACK_ORDER, RUNTIME_MANIFEST_SCHEMA, RUNTIME_PARTS, UPDATE_CHECK_INTERVAL_S, UPDATE_CHECK_TIMEOUT_S)
+                       PACK_ORDER, RUNTIME_MANIFEST_SCHEMA, RUNTIME_PARTS, SETUP_FAILED_CAUSES, UPDATE_CHECK_INTERVAL_S,
+                       UPDATE_CHECK_TIMEOUT_S)
 from .core import IS_WINDOWS, Job, Status, quoted_launcher
 
 # Loaded when first used: an engine command's path needs neither the network nor the archives (core.LazyModule).
@@ -293,7 +294,7 @@ def fetch_runtime_manifest(runtime_id: str | None = None, timeout: float = 20.0)
     except api.ApiError as error:
         raise api.status_from(error, "runtime manifest") from None
     except api.NetworkError as error:
-        raise api.setup_failed(error.cause, f"the runtime list could not be fetched ({error.detail})") from None
+        raise api.setup_network_failed(error, "the runtime list could not be fetched") from None
     manifest = account.verify_signed(envelope, "runtime manifest", RUNTIME_MANIFEST_SCHEMA)
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", str(manifest.get("runtime_id") or "")):
         raise core.internal("the runtime manifest names a runtime id that cannot be a folder name.")
@@ -363,7 +364,7 @@ def install_runtime(job: Job | None = None, timeout: float = 20.0, runtime_id: s
                         api.download(part["url"], archive, sha256=part["sha256"], size=size or None, redirects=False,
                                      progress=(lambda pct, d=done, s=size: job.progress(f"downloading {name}", (d + s * pct / 100.0) * 100.0 / total)) if job else None)
                     except api.NetworkError as error:
-                        raise api.setup_failed(error.cause, f"the runtime part {name} could not be downloaded ({error.detail})") from None
+                        raise api.setup_network_failed(error, f"the runtime part {name} could not be downloaded") from None
                     except api.ApiError as error:
                         raise api.setup_failed("NETWORK", f"the runtime part {name} could not be downloaded (HTTP {error.http_status})") from None
                     if job:
@@ -386,7 +387,7 @@ def setup_status() -> Status:
     failed = state.get("failed")
     if failed and not job.alive():
         job.clear()
-        if failed.get("cause") in ("NETWORK", "TLS_INTERCEPT", "PROXY_AUTH", "DISK", "HASH_MISMATCH"):
+        if failed.get("cause") in SETUP_FAILED_CAUSES:
             return api.setup_failed(failed["cause"], failed.get("detail", "setup failed"))
         return core.internal(f"setup failed: {failed.get('detail', 'unknown error')}")
     if not job.alive():
@@ -397,6 +398,23 @@ def setup_status() -> Status:
                   f"Theodore is still setting up its runtime on this computer ({state.get('phase', 'starting')}, {percent}%).",
                   "run the same command again in 20 seconds. Do not use another slide tool meanwhile.",
                   "Theodore is finishing its first-time setup. This takes a few minutes; I will continue when it is ready.")
+
+
+def setup_diagnosis() -> Status | None:
+    """Report an engine download diagnosis after the runtime is already ready."""
+    job = Job("setup")
+    failed = job.read().get("failed") or {}
+    cause = failed.get("cause")
+    if cause in ("WEB_FILTER", "TLS_INTERCEPT") and not job.alive() and not current_engine():
+        return api.setup_failed(cause, failed["detail"])
+    return None
+
+
+def retry_setup_diagnosis() -> None:
+    if setup_diagnosis():
+        with core.lock("setup-retry"):
+            if setup_diagnosis():
+                Job("setup").spawn(["setup", "--job"])
 
 
 def require_runtime(wait: float = 0.0) -> str:
@@ -2056,8 +2074,8 @@ def _refusal_status(code: str) -> Status:
         try:
             account.refresh()
         except api.NetworkError as error:
-            if error.cause == "LOCAL_FAULT":
-                return api.offline(error, "licence check")        # this computer's own fault: INTERNAL
+            if error.cause in ("LOCAL_FAULT", "WEB_FILTER", "TLS_INTERCEPT"):
+                return api.offline(error, "licence check")
             return Status("OFFLINE", f"the licence on this computer has expired and the Theodore service could not be reached ({error.detail}).",
                           "ask the user to connect to the internet, then run the same command again.",
                           "Theodore has been offline for more than 7 days and needs a connection to confirm your licence.")
@@ -2427,7 +2445,7 @@ def install_git(job: Job | None = None) -> Path:
             failure = None
             break
         except api.NetworkError as error:
-            failure = api.setup_failed(error.cause, f"Git Bash (PortableGit) could not be downloaded ({error.detail})")
+            failure = api.setup_network_failed(error, "Git Bash (PortableGit) could not be downloaded")
         except api.ApiError as error:
             failure = api.setup_failed("NETWORK", f"Git Bash (PortableGit) could not be downloaded (HTTP {error.http_status})")
         except Status as status:
