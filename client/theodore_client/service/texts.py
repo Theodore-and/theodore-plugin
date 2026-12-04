@@ -608,10 +608,9 @@ class Texts:
         return "launcher" if bindings == "launcher" else "tool"
 
     def guide(self, skill: str, sections: list[str] | None, role: str | None, *, session: str | None = None,
-              bindings: str = "tool", missing_ok: bool = False) -> list[str | None]:
+              bindings: str = "tool") -> list[str]:
         """Whole texts in the order asked, in one request: `sections` None (or empty) is the skill's entry text; for pptx
-        that is the manual (as `guide pptx` prints it), which a section named like the manual also gives.
-        With `missing_ok`, return None for a missing section so the caller can try another skill."""
+        that is the manual (as `guide pptx` prints it), which a section named like the manual also gives."""
         del session
         if role is not None and not isinstance(role, str):
             raise core.usage("role is a string.")
@@ -659,9 +658,6 @@ class Texts:
             if answer.status == 404:
                 on_disk = commands._pptx_disk_section(name) if skill == "pptx" and name else None
                 if on_disk is None:                      # neither served nor among the engine's own files
-                    if missing_ok:
-                        out.append(None)
-                        continue
                     raise commands._no_such_section(skill, name, role, self)
                 _headers, raw = commands._pptx_from_disk(on_disk)
                 out.append(raw.decode("utf-8", errors="replace"))

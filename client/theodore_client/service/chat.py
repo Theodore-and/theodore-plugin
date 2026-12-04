@@ -290,31 +290,39 @@ _OWN_TEXTS = None
 
 
 def _desktop_guides(service, sections: list[str], role) -> dict:
-    """Batch the single-section lookup order: deck-design first, then pptx for names it does not serve.
-    The published index omits worked notes, so it cannot decide which skill serves a section."""
-    plan = [(section, commands._section_name(section)) for section in sections]        # noqa: SLF001
-    manual_names = {*commands.MANUAL_NAMES, "pptx"}
-    wanted = list(dict.fromkeys(None if name.lower() == "deck-design" else name for _, name in plan
-                                if commands.SECTION_NAME.fullmatch(name) and name.lower() not in manual_names))
-    got = dict(zip(wanted, service.texts.guide("deck-design", wanted, role, bindings="chat", missing_ok=True))) if wanted else {}
-    missing = [name for name, text in got.items() if name is not None and text is None]
-    if missing:
-        got.update(zip(missing, service.texts.guide("pptx", missing, role, bindings="chat", missing_ok=True)))
-
-    texts = []
-    for section, name in plan:
-        key = None if name.lower() == "deck-design" else name
-        if name.lower() in manual_names:
-            text = chatbuild.manual(role)["content"][0]["text"]
-        elif key in got:
-            text = got[key]
-            if text is None:
-                raise commands._no_such_section("deck-design", key or "", commands._role(role), service.texts)  # noqa: SLF001
+    """A list of sections in one answer, in the order asked, each as one call of the guide action gives it: deck-design's
+    in one request, the build instructions' in another (the index says which is which), the manual as `manual` gives it.
+    A name the index does not hold is asked of the guide action alone, as before."""
+    index = None
+    with contextlib.suppress(Status):
+        index = service.texts.index("deck-design", role, held_only=True) or service.texts.index("deck-design", role)
+    design_names = set((index or {}).get("sections") or [])
+    plan: list[tuple[str, object]] = []
+    for section in sections:
+        name = commands._section_name(section)                                   # noqa: SLF001
+        if name.lower() == "deck-design":
+            plan.append(("deck-design", None))
+        elif name.lower() in commands.MANUAL_NAMES or name.lower() == "pptx":
+            plan.append(("manual", None))
+        elif name in design_names or name.startswith("worked-"):  # worked notes are deck-design's, left out of its index
+            plan.append(("deck-design", name))
+        elif index is not None:
+            plan.append(("pptx", name))
         else:
-            text = _desktop_guide(service, {"section": section, "role": role})["content"][0]["text"]
-        if name.lower() == "in-a-part" and _host() == "codex":
-            text = text.rstrip("\n") + "\n\n" + chatbuild.CODEX_POINTER + "\n"
-        texts.append(text)
+            plan.append(("alone", section))
+    got: dict = {}
+    for skill in ("deck-design", "pptx"):
+        wanted = list(dict.fromkeys(name for kind, name in plan if kind == skill))
+        if wanted:
+            got.update({(skill, name): text for name, text in
+                        zip(wanted, service.texts.guide(skill, wanted, role, bindings="chat"))})
+    texts = []
+    for kind, name in plan:
+        if kind in ("deck-design", "pptx"):
+            texts.append(got[kind, name])
+        else:
+            answer = chatbuild.manual(role) if kind == "manual" else _desktop_guide(service, {"section": name, "role": role})
+            texts.append("\n".join(b.get("text", "") for b in answer.get("content") or [] if b.get("type") == "text"))
     return _text("\n\n".join(text.rstrip("\n") for text in texts) + "\n")
 
 
