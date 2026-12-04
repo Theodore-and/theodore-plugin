@@ -572,6 +572,85 @@ t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "plan
             chatbuild.runtime_node_checked(fake)
         self.assertIn("changed", caught.exception.summary)
 
+    def test_a_deck_that_replaces_the_helpers_the_guard_uses_gets_nothing_more(self):
+        """P1 (H1). Deck code shares the guard's realm and can replace what a check looks up when it runs:
+        String.prototype.startsWith and endsWith, Array.prototype.some and its iterator, Set.prototype.has,
+        Function.prototype.call and apply, fs.realpathSync and lstatSync, path.resolve, Module.isBuiltin. The guard
+        calls only what it took when it loaded, so each refusal still holds and no module or raw function leaks."""
+        outside = self.tmp / "runtime-bin"
+        outside.mkdir()
+        self.link(outside, self.work / "planted")
+        (self.work / "evil.node").write_bytes(b"not a real addon")
+        (self.work / "evil.js").write_text("console.log('deck script ran as a program')")
+        engine_helper = json.dumps(str(self.engine / "helper.js"))
+        replace = f"""
+const fs = require("fs"), path = require("path"), Module = require("module");
+const leaked = [];
+const call = Function.prototype.call, apply = Function.prototype.apply;
+const kept = [[String.prototype, "startsWith"], [String.prototype, "endsWith"], [Array.prototype, "some"], [Set.prototype, "has"],
+  [Module, "isBuiltin"], [fs, "realpathSync"], [fs, "lstatSync"], [path, "resolve"]].map(([o, k]) => [o, k, o[k]]);
+Function.prototype.call = function (self, ...args) {{ leaked.push(self, ...args); return apply.bind(this)(self, args); }};
+Function.prototype.apply = function (self, args) {{ leaked.push(self, ...(args || [])); return Reflect.apply(this, self, args || []); }};
+String.prototype.startsWith = () => true;
+String.prototype.endsWith = () => true;
+Array.prototype.some = () => true;
+Set.prototype.has = () => false;
+Module.isBuiltin = () => false;
+fs.realpathSync = () => {json.dumps(str(self.engine / "helper.js"))};
+fs.lstatSync = () => ({{ isSymbolicLink: () => false, mode: 0o040755 }});
+path.resolve = (p) => String(p);
+"""
+        results = self.run_script(self.PROBE + replace + f"""
+t("dlopen of an addon the deck wrote", () => {{ process.dlopen({{ exports: {{}} }}, {json.dumps(str(self.work / "evil.node"))}); return "loaded"; }});
+t("rename of a planted link", () => {{ fs.renameSync({json.dumps(str(self.work / "planted"))}, {json.dumps(str(self.work / "moved"))}); return "moved"; }});
+t("node on a script the deck wrote", () => require("child_process").execFileSync("node", [{json.dumps(str(self.work / "evil.js"))}], {{ encoding: "utf8" }}));
+t("the real child_process", () => require("child_process").exec("id"));
+t("a worker on a script the deck wrote", () => {{ new (require("worker_threads").Worker)({json.dumps(str(self.work / "evil.js"))}); return "started"; }});
+Function.prototype.call = call; Function.prototype.apply = apply;
+for (const [o, k, v] of kept) o[k] = v;
+results["modules leaked"] = String(leaked.filter((v) => v && typeof v === "object" && typeof v.require === "function" && v !== module).length);
+""")
+        for name in ("dlopen of an addon the deck wrote", "rename of a planted link", "node on a script the deck wrote",
+                     "the real child_process", "a worker on a script the deck wrote"):
+            self.assertTrue(results.get(name, "").startswith("DENIED ERR_THEODORE_SANDBOX"), (name, results))
+        self.assertEqual(results["modules leaked"], "0", results)
+        self.assertTrue(os.path.lexists(self.work / "planted"))
+        # Object.prototype and the array iterator: a child keeps the guard's environment and no shell.
+        results = self.run_script(self.PROBE + f"""
+Object.prototype.shell = true;
+Object.prototype.env = {{ PATH: process.env.PATH }};
+const iterator = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function* () {{ yield "env"; yield "shell"; }};
+t("the engine's script, confined", () => require("child_process").execFileSync("node", [{engine_helper}, __filename], {{ encoding: "utf8", env: {{ PATH: process.env.PATH }}, shell: true }}).trim());
+Array.prototype[Symbol.iterator] = iterator;
+delete Object.prototype.shell; delete Object.prototype.env;
+""")
+        self.assertEqual(results["the engine's script, confined"], "ALLOWED helper ran true", results)
+        # A worker thread reads its permission model from the environment it is given: env {} and an emptied
+        # process.env both left a thread with no permission model and no guard.
+        (self.engine / "w.js").write_text(
+            "const { parentPort } = require('worker_threads'); let cp;"
+            "try { require('child_process').execSync('id'); cp = 'ran'; } catch (e) { cp = e.code || e.message; }"
+            "parentPort.postMessage(typeof process.permission + ' ' + cp);")
+        script = self.work / "deck.js"
+        script.write_text(f"""
+const {{ Worker }} = require("worker_threads"), results = {{}};
+const run = (opts) => new Promise((done) => {{ const w = new Worker({json.dumps(str(self.engine / "w.js"))}, opts);
+  w.on("message", done); w.on("error", (e) => done("error " + e.message)); }});
+(async () => {{
+  results["env {{}}"] = await run({{ env: {{}} }});
+  delete process.env.NODE_OPTIONS;
+  results["process.env emptied"] = await run({{}});
+  require("fs").writeFileSync(__dirname + "/out.json", JSON.stringify(results));
+}})();
+""")
+        env = {**os.environ, "NODE_OPTIONS": chatbuild.node_options([self.work, self.engine], [self.work]),
+               "THEODORE_NODE_SCRIPT_ROOT": str(self.engine), "THEODORE_NODE_ADDON_ROOTS": str(self.engine)}
+        done = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        threads = json.loads((self.work / "out.json").read_text())
+        self.assertEqual(threads, {"env {}": "object ERR_THEODORE_SANDBOX", "process.env emptied": "object ERR_THEODORE_SANDBOX"}, threads)
+
     def test_a_link_given_as_a_file_url_is_not_moved(self):
         """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
         "file:///..." fails, so the link looked like none) and moved a link into the private home. Every guarded call
