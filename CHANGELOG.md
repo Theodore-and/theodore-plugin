@@ -1,5 +1,20 @@
 # Changes
 
+## 0.5.17
+
+- In Claude Code, the first deck can follow set-up in the same session: Theodore's welcome says to type
+  `/reload-plugins` first, which loads Theodore there.
+- The sentence from your Theodore home page now asks the assistant to download and run Theodore's installer in your
+  own words, and the set-up page states only the facts of what the installer does. The page is the same for every
+  reader, including a chat app's web tool.
+- Uninstalling leaves nothing of Theodore's set-up behind: Claude Code's cached copy of the plugin goes too, and no log
+  file is left. It says the computer's sign-in is released only when Theodore's server confirms it; otherwise it says
+  the release did not go through and where to remove the computer from your account.
+- In Codex, Theodore's line in `~/.codex/AGENTS.md` names Theodore's own tool on this computer, so a Codex user who
+  also has Theodore's app or connector on their account is no longer sent to the app, which has no engine.
+- Theodore's guide, specimen, search and status answer where Theodore's state folder cannot be written, as in Codex's
+  default sandbox.
+
 ## 0.5.16
 
 - In the Claude app's chats, Codex and Cowork, the assistant can open several worked slides of the design guidance in
