@@ -166,29 +166,42 @@
   // a deck copied a folder of the engine holding a link into the runtime into its own writable home, then wrote through
   // the copy into the runtime (a review, 4 Dec 2026). cpSync always takes the checked path here (a filter is always
   // given), which refuses a link; and a link is never renamed or moved, so none can be put where writes go.
+  // Each guarded call reads its paths once, as fs reads them (a string, a Buffer, or a file: URL: an object whose
+  // href is one), checks that string and hands the same string on, so the check and the call see one path; any other
+  // value is refused. A file: URL once got past the link check: lstat of "file:///..." fails (a review, 4 Dec 2026).
+  const { fileURLToPath } = require("url");
+  const asPath = (value) => {
+    if (typeof value === "string") return value;
+    if (value instanceof Uint8Array) return Buffer.from(value).toString();
+    if (value && typeof value === "object" && typeof value.href === "string") return fileURLToPath(new URL(value.href));
+    throw refusal(`a path given as ${value === null ? "null" : typeof value}`);
+  };
   const cpSync = fs.cpSync;
   fix(fs, "cpSync", function (src, dest, given) {
     const opts = given && typeof given === "object" ? { ...given } : {};
     const filter = typeof opts.filter === "function" ? opts.filter : null;
     opts.filter = (from, to) => (filter ? filter(from, to) : true);
-    return cpSync.call(fs, src, dest, opts);
+    return cpSync.call(fs, asPath(src), asPath(dest), opts);
   });
-  const isLink = (file) => { try { return fs.lstatSync(String(file)).isSymbolicLink(); } catch (_e) { return false; } };
+  const isLink = (file) => { try { return fs.lstatSync(file).isSymbolicLink(); } catch (_e) { return false; } };
   const renameSync = fs.renameSync;
   fix(fs, "renameSync", function (from, to) {
-    if (isLink(from)) throw refusal(`moving the link ${String(from)}`);
-    return renameSync.call(fs, from, to);
+    const source = asPath(from), target = asPath(to);
+    if (isLink(source)) throw refusal(`moving the link ${source}`);
+    return renameSync.call(fs, source, target);
   });
   const rename = fs.rename;
   fix(fs, "rename", function (from, to, callback) {
-    if (isLink(from)) { const error = refusal(`moving the link ${String(from)}`); if (typeof callback === "function") process.nextTick(callback, error); return; }
-    return rename.call(fs, from, to, callback);
+    const source = asPath(from), target = asPath(to);
+    if (isLink(source)) { const error = refusal(`moving the link ${source}`); if (typeof callback === "function") process.nextTick(callback, error); return; }
+    return rename.call(fs, source, target, callback);
   });
   const promises = fs.promises;
   const promisesRename = promises.rename;
   fix(promises, "rename", async function (from, to) {
-    if (isLink(from)) throw refusal(`moving the link ${String(from)}`);
-    return promisesRename.call(promises, from, to);
+    const source = asPath(from), target = asPath(to);
+    if (isLink(source)) throw refusal(`moving the link ${source}`);
+    return promisesRename.call(promises, source, target);
   });
 
   // ESM imports of node:fs see the replacements too (a builtin's named exports are copied until synced).
