@@ -373,7 +373,21 @@ def render_roots() -> list[Path]:
     and grids, its zooms in scratch/zoom, whatever a later engine keeps there). Not that home's state folder (the licence
     copy). The same folders the engine may write (restricted_env), so whatever it prints there can be shown. Measured in
     the Claude app's chat on 28 Nov (engine rc.41): pages and zooms were printed there and none came back."""
-    return [cache_root(), _real(sandbox_home() / "work")]
+    return [*([cache_root()] if cache_readable() else []), _real(sandbox_home() / "work")]
+
+
+def cache_readable() -> bool:
+    """The engine's cache passes the rules a chat's engine is held to (_cache_wrong, in both spellings): the read action
+    shows nothing from a cache every command would refuse (a review, 4 Dec 2026: with THEODORE_CACHE_DIR=~/Documents
+    the chat could read text files there)."""
+    home = _real(Path.home())
+    homes = [home, Path(os.path.abspath(Path.home()))]
+    named = bool(str(os.environ.get("THEODORE_CACHE_DIR") or "").strip())
+    for cache in (cache_root(real=False), cache_root()):
+        for spelling in dict.fromkeys([str(Path(os.path.abspath(cache))), str(_real(Path(cache)))]):
+            if _cache_wrong(Path(spelling), homes, named) or _wide(Path(spelling), home, _real(core.home().root)):
+                return False
+    return True
 
 
 def _roots(folder: Path, *, write: bool) -> list[Path]:

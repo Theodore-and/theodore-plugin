@@ -35,7 +35,7 @@ class Paths(unittest.TestCase):
         (self.home / ".ssh").mkdir()
         saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "THEODORE_HOME", "THEODORE_CACHE_DIR")}
         os.environ.update({"HOME": str(self.home), "USERPROFILE": str(self.home), "THEODORE_HOME": str(self.home / ".theodore"),
-                           "THEODORE_CACHE_DIR": str(self.home / "cache")})
+                           "THEODORE_CACHE_DIR": str(self.home / "cache" / "Theodore")})   # an override names Theodore (N6)
         core._HOME = None
         chatbuild.FOLDERS.clear()
 
@@ -63,7 +63,7 @@ class Paths(unittest.TestCase):
             "a grid": sandbox / "work" / "thumbs" / "grid-1.jpg",
             "a zoom": sandbox / "work" / "scratch" / "zoom" / "zoom-s001-1.jpg",
             "a later engine's picture": sandbox / "work" / "anything-new" / "p.png",
-            "an icon preview": self.home / "cache" / "icon-previews" / "icon-bicycle-256.png",
+            "an icon preview": self.home / "cache" / "Theodore" / "icon-previews" / "icon-bicycle-256.png",
         }
         for path in kinds.values():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,7 +99,7 @@ class Paths(unittest.TestCase):
         self.assertFalse(allowed(self.home), "the home folder itself")
         self.assertFalse(allowed(self.home / ".ssh"), "a hidden folder")
         self.assertFalse(allowed(self.home / ".theodore"), "Theodore's own folder")
-        self.assertFalse(allowed(self.home / "cache" / "x"), "the render cache")
+        self.assertFalse(allowed(self.home / "cache" / "Theodore" / "x"), "the render cache")
         if not IS_WINDOWS:
             self.assertFalse(allowed(Path("/etc")))
             self.assertFalse(allowed(Path("/")))
@@ -212,6 +212,20 @@ class Guard(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(chatbuild.folder_allowed(home / name / "LaunchAgents"))
         self.assertTrue(chatbuild.folder_allowed(home / "Documents" / "decks"))
+
+    def test_the_read_action_shows_nothing_from_a_refused_cache(self):
+        """A review of 4 Dec 2026: render_roots took the cache as named, so with THEODORE_CACHE_DIR=~/Documents every
+        command was refused but the chat's read action could still read text files there."""
+        from unittest import mock
+        home = Path(os.path.realpath(self.temp_home()))
+        (home / "Documents").mkdir()
+        (home / "Documents" / "notes.txt").write_text("private")
+        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(home / "Documents")}):
+            self.assertFalse(chatbuild.cache_readable())
+            self.assertNotIn(str(home / "Documents"), [str(p) for p in chatbuild.render_roots()])
+        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(home / "Caches" / "Theodore")}):
+            self.assertTrue(chatbuild.cache_readable())
+            self.assertIn(str(home / "Caches" / "Theodore"), [str(p) for p in chatbuild.render_roots()])
 
     def run_script(self, body: str) -> dict:
         script = self.work / "deck.js"
