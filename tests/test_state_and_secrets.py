@@ -323,7 +323,7 @@ class ReportSwitch(unittest.TestCase):
             for answer in (lambda timeout=0: account.save_token(AGENT_TOKEN, auto_reports=False),
                            lambda timeout=0: account.save_token(AGENT_TOKEN),
                            api.NetworkError("down")):
-                self.cache(home, False, -1)
+                self.cache(home, False, -120)   # dated ahead of now, so not a fresh answer: -1 s became 0 on a slow Windows
                 code, asked, sent = self.report(answer)
                 self.assertEqual((code, asked, sent), (73, 1, []), "off, no answer or no connection: nothing is sent")
 
