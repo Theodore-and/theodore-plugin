@@ -38,6 +38,7 @@ ROUTES = {
     "device_code": ("POST", "/v1/device/code", False),
     "device_token": ("POST", "/v1/device/token", False),
     "device_activate": ("POST", "/v1/device/activate", False),
+    "cloud_redeem": ("POST", "/v1/cloud/redeem", False),      # a cloud pass from the connector: an installation of kind cloud
     "licence_refresh": ("POST", "/v1/licence/refresh", True),
     "installation_rotate": ("POST", "/v1/installation/rotate", True),
     "guide": ("GET", "/v1/guide/{skill}", True),
@@ -68,7 +69,7 @@ ROUTES = {
 
 # Routes the backend is adding and its published contract (openapi.json, snapshotted in tests/fixtures) does not list
 # yet. The contract test lets these through, and fails as soon as the snapshot has one of them: then remove it here.
-PENDING_ROUTES: tuple[str, ...] = ()       # every route the client calls is in the published contract (c6296bf2)
+PENDING_ROUTES: tuple[str, ...] = ()       # every route the client calls is in the published contract (3d4f226f)
 
 # --- API error codes (backend design section 5) and the status each becomes -----------------------------------------
 # code: (HTTP status, launcher status name)
@@ -121,6 +122,9 @@ REPORT_MAX_BYTES = 64 * 1024
 # A one-time code as typed: the display form is XXXX-XXXX from the alphabet 0123456789ABCDEFGHJKMNPQRSTVWXYZ; the
 # server accepts any case and an optional hyphen, so the client only checks the rough shape before sending.
 ACTIVATION_CODE_PATTERN = r"^[0-9A-Za-z]{4}[- ]?[0-9A-Za-z]{4}$"
+# A cloud pass: one use, five minutes, handed to a cloud chat by the Theodore connector's theodore_begin
+# (workspace_sign_in: "theodore login --pass tcp_..."), redeemed at POST /v1/cloud/redeem (CloudPassRedeemRequest.pass).
+CLOUD_PASS_PATTERN = r"^tcp_[A-Za-z0-9_-]{43}$"
 PACK_ORDER = ("icons", "flags", "backgrounds", "maps")
 ENGINE_KEEP_MAX = 4
 ENGINE_KEEP_USED_DAYS = 14

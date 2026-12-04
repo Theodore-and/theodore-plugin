@@ -443,14 +443,14 @@ class Router:
                                 for f in reversed(traceback.extract_stack(frame)[-8:])) if frame else "not started"
             if frame:
                 call.last_stack = where
-            self.service.log(f"slow call {call.tool} {' '.join(call.args[:2])} ({call.id}): {int(age)} s, at {where}")
+            self.service.log(f"slow call {call.tool} {' '.join(core.redact_args(call.args)[:2])} ({call.id}): {int(age)} s, at {where}")
 
     def _past_ceiling(self, call: Call, age: float) -> None:
         """However a call is stuck (a worker, a lock, a wait), its caller is answered by the ceiling: 78 and what to do.
         Its thread is left to end; what it produces after is not sent."""
         from .workers import lost_text
         self._log_slow(call, age)
-        self.service.log(f"call {call.tool} {' '.join(call.args[:2])} ({call.id}) past the ceiling ({int(age)} s): "
+        self.service.log(f"call {call.tool} {' '.join(core.redact_args(call.args)[:2])} ({call.id}) past the ceiling ({int(age)} s): "
                          f"answered 78")
         with contextlib.suppress(Exception):
             # Not known whether it wrote (a one-shot engine reports no `committed`): the answer says it may have.
@@ -490,7 +490,7 @@ class Router:
             if call.finished.is_set():
                 continue
             worker = call.worker
-            self.service.log(f"call {call.tool} {' '.join(call.args[:2])} ({call.id}) still running after its session "
+            self.service.log(f"call {call.tool} {' '.join(core.redact_args(call.args)[:2])} ({call.id}) still running after its session "
                              f"ended: {'its worker stopped' if worker is not None else 'closed'}")
             if worker is not None:
                 with contextlib.suppress(Exception):

@@ -47,6 +47,15 @@ def studio(action: str | None) -> int:
                                 f"nothing to do; {quoted_launcher()} studio {'off' if on else 'on'} changes it only if the user asks.",
                                 f"Studio is on: {STUDIO_ON_MEANS}." if on else f"Studio is off: {STUDIO_OFF_MEANS}."))
     want = action == "on"
+    if bool(state.get("studio_enabled")) != want and core.cloud_installation():
+        # A chat's workspace reads Studio's setting and changes it not (the service refuses it: 403 forbidden, which
+        # would delete its licence).
+        return core.emit(Status("OK", f"Studio is {'off' if want else 'on'} for this account; it is not switched from a chat's "
+                                      "workspace, so nothing changed.",
+                                f"tell the user they can switch Studio {action} in their Theodore settings at {core.site_name('/app/settings')}, "
+                                "or ask for it in Theodore on their computer.",
+                                f"Studio can't be switched from this chat. You can switch it {action} in your Theodore settings at "
+                                f"{core.site_name('/app/settings')}."))
     if bool(state.get("studio_enabled")) != want:
         _status, _headers, raw = _api("studio_set", "Studio", body={"studio_enabled": want})
         state = _answer(raw)
@@ -288,16 +297,8 @@ def after_sign_in(signed: Status) -> Status:
     the job is started here, as the installer does after activation, and never waited for."""
     if _remembered().get("given"):
         return signed
-    from .core import Job
-    try:
-        from . import install
-        if not install.current_engine() and not Job("setup").alive():
-            started = install.setup_status()        # starts the set-up job, which goes on to the engine when signed in
-            if not Job("setup").alive():
-                core.log(f"welcome: the set-up job did not start ({started.name}: {started.summary})")
-    except Exception as exc:  # noqa: BLE001  the sign-in and its welcome go on without it
-        core.log(f"welcome: the set-up job did not start ({exc.__class__.__name__})")
-    engine_downloading = Job("setup").alive()
+    from . import account
+    engine_downloading = account.set_up_after_sign_in("welcome")
     if engine_downloading and _host() != "codex":
         return _owe()
     return _welcome_status("OK", signed.summary, engine_downloading)

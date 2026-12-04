@@ -1064,6 +1064,9 @@ def _unlink(path: Path) -> None:
 # --- failures as statuses ------------------------------------------------------------------------------------------------
 
 def sign_in_required(detail: str = "this computer is not signed in to Theodore.") -> Status:
+    from . import account       # imported here: account imports this module
+    if account.cloud_pass_route():       # a cloud chat's workspace: the pass from the connector (account.workspace_sign_in_status)
+        return account.workspace_sign_in_status(revoked=detail != account.NOT_SIGNED_IN)
     return Status("SIGN_IN_REQUIRED", detail,
                   f"run {quoted_launcher()} login --start and follow what it prints.",
                   "Theodore needs a one-time sign-in on this computer. I am starting it.")

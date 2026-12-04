@@ -118,6 +118,8 @@ def emit(status: Status) -> int:
     elif getattr(status, "auto_report", False):
         from . import commands         # imported here: commands imports this module
         status = commands.report_internal(status)      # sent before the status is printed; never raises
+    if status.name in ("SETUP_IN_PROGRESS", "SETUP_FAILED"):
+        status = with_computer_tool(status)
     if refused() or (status.name in SHEET_REFUSALS and not getattr(status, "keeps_sheets", False)):
         from . import specimens        # imported here: specimens imports this module
         specimens.sweep(everything=True)        # a device that is refused keeps no specimen sheet (never raises)
@@ -198,6 +200,7 @@ _SECRET_PATTERNS = [
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*"),           # a JWS (the licence token)
     re.compile(r"\bsec-[A-Za-z0-9_-]{16,}"),                                              # an installation secret
+    re.compile(r"\btcp_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"),                              # a cloud pass (login --pass)
     re.compile(r"(?i)\b(installation_secret|entitlement_token|access_token|refresh_token|device_code|activation_code|"
                r"secret|token|password|authorization)(\\?[\"']?\s*[=:]\s*\\?[\"']?)[^\s\"',;&}]+"),
 ]
@@ -219,6 +222,54 @@ def scrub_secrets(text: str) -> str:
     for pattern in _SECRET_PATTERNS:          # the name and its separator stay, the value goes
         text = pattern.sub(lambda m: "".join(m.groups()) + "[redacted]", text)
     return text
+
+
+# A secret given as a command's option: a cloud pass (`--pass`, any command) and an activation code (login's `--code`),
+# as `--pass X` or `--pass=X`, and by any abbreviation argparse takes for it. Such a value is registered as a secret first
+# thing (cli.main) and never logged: every log line that names a command's arguments takes them from redact_args.
+SECRET_OPTIONS = ("--pass",)
+LOGIN_SECRET_OPTIONS = ("--pass", "--code")
+
+
+def _secret_option(arg: str, login: bool) -> bool:
+    name = arg.split("=", 1)[0]
+    return len(name) >= 3 and name.startswith("--") and \
+        any(option.startswith(name) for option in (LOGIN_SECRET_OPTIONS if login else SECRET_OPTIONS))
+
+
+def secret_values(args) -> list[str]:
+    """The values of the secret options in a command's arguments."""
+    args = [str(a) for a in args]
+    login = args[:1] == ["login"]
+    found = []
+    for index, arg in enumerate(args):
+        if _secret_option(arg, login):
+            if "=" in arg:
+                found.append(arg.split("=", 1)[1])
+            elif index + 1 < len(args):
+                found.append(args[index + 1])
+    return [value for value in found if value]
+
+
+def redact_args(args) -> list[str]:
+    """A command's arguments as a log line may name them: each secret option's value is [redacted], and every argument
+    passes the scrubber (a pass or a token given where no option says so)."""
+    args = [str(a) for a in args]
+    login = args[:1] == ["login"]
+    out, hide = [], False
+    for arg in args:
+        if hide:
+            out.append("[redacted]")
+            hide = False
+        elif _secret_option(arg, login):
+            if "=" in arg:
+                out.append(arg.split("=", 1)[0] + "=[redacted]")
+            else:
+                out.append(arg)
+                hide = True
+        else:
+            out.append(scrub_secrets(arg))
+    return out
 
 
 def usage(summary: str, next_step: str = "") -> Status:
@@ -434,6 +485,50 @@ def cloud_sandbox() -> bool:
     and any environment that says so with THEODORE_EPHEMERAL). The same test as the launcher's."""
     return bool(os.environ.get("THEODORE_EPHEMERAL")) or _claude_cloud() or _chatgpt_cloud() \
         or any(Path(p).is_dir() for p in ("/mnt/skills", "/mnt/user-data", "/home/oai"))
+
+
+# A Claude cloud session that holds the account's copy of Theodore's plugin (the launcher's ACCOUNT_COPY_IN_CLOUD, by
+# the same test): Claude syncs it under <Claude folder>/plugins/synced/<bucket>/theodore, and the Claude app on the
+# person's computer runs the same plugin's server there and gives the session its tool. The engine set up in this
+# workspace is the one way to a file attached to the chat; that tool stays the way for files in the person's folders, so
+# every set-up answer here names it (the launcher's own answers do, and the client's once stage 1 is in: lane
+# chat-reach, the release session's review of 17ddca1).
+COMPUTER_TOOL_TOO = (" If the deck's files are in a folder on the user's computer (not attached to this chat) and a Theodore "
+                     "tool from that computer (its name ends in plugin_theodore_theodore__theodore) is in your tools, use that "
+                     "tool with action \"begin\" instead.")
+
+
+def account_copy_in_cloud() -> bool:
+    if not _claude_cloud():
+        return False
+    for name in ("THEODORE_SKILL_DIR", "CLAUDE_PLUGIN_ROOT"):
+        if "/.claude/plugins/synced/" in (os.environ.get(name) or "").replace("\\", "/"):
+            return True
+    synced = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "plugins" / "synced"
+    try:
+        return any((bucket / "theodore").is_dir() for bucket in synced.iterdir())
+    except OSError:
+        return False
+
+
+def cloud_installation() -> bool:
+    """This folder is signed in as a cloud workspace (`login --pass`: an installation of kind cloud). The service refuses
+    such an installation its preferences' changes, Studio's switch, shared requests and device binding (403 forbidden,
+    which would delete the licence): the client does not ask."""
+    try:
+        return (home().state / "cloud-installation").exists()
+    except Exception:  # noqa: BLE001  no folder yet: not one
+        return False
+
+
+def with_computer_tool(status: Status) -> Status:
+    """A set-up status with the computer's tool named, where the session holds the account's copy (above)."""
+    try:
+        if COMPUTER_TOOL_TOO not in status.next_step and account_copy_in_cloud():
+            status.next_step = status.next_step.rstrip() + COMPUTER_TOOL_TOO
+    except Exception:  # noqa: BLE001  a hint is never the reason a status is not printed
+        pass
+    return status
 
 
 # A cloud sandbox that cannot reach Theodore's sites: the engine cannot run there, the Theodore connector can still

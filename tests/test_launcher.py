@@ -483,7 +483,7 @@ class Failures(LauncherCase):
         launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
         cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
         before = len(self.api.requests)
-        for args in (("guide", "pptx"), ("version",), ("mcp",)):
+        for args in (("guide", "pptx"), ("pptx", "doctor"), ("mcp",)):
             with self.subTest(args=args):
                 result = self.run_launcher(*args, env=cloud, launcher=launcher)
                 self._record("Claude cloud session, the account's copy", result)
@@ -505,6 +505,136 @@ class Failures(LauncherCase):
         local = self.run_launcher("version", env={"CLAUDE_CODE_REMOTE": "", "THEODORE_BOOTSTRAP_WAIT": "1"}, launcher=launcher)
         self.assertNotIn("plugin_theodore_theodore__theodore", local.stdout)
         self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_sets_the_engine_up_in_a_claude_cloud_session_that_reaches_theodore(self):
+        # Lane chat-reach (3 Dec 2026): a Project chat on claude.ai whose account allows theodoreand.ai and *.theodoreand.ai
+        # (Settings > Capabilities > Allowed websites), the deck attached to the chat: the account's copy answered
+        # CONNECTOR_REQUIRED all the same, found no tool and the deck was made with Claude's own pptx skill. Where the
+        # workspace reaches Theodore's download host, the engine is set up here, as the connector and the install page
+        # say; the computer's tool stays named for files in the person's folders.
+        synced = self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore"
+        shutil.copytree(self.box.plugin, synced)
+        launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
+        cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
+        ready = self.run_launcher("setup", env=cloud, launcher=launcher)          # a deck command (status and the like: below)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        self.assertNotIn("CONNECTOR_REQUIRED", ready.stdout)
+        self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded here")
+        self.box.wait_jobs()
+        # while a set-up job runs, its answer still names the computer's tool for files in the person's folders
+        shutil.rmtree(self.box.home / "runtime")
+        (self.box.home / "state" / "bootstrap").mkdir(parents=True, exist_ok=True)
+        (self.box.home / "state" / "bootstrap" / "pid").write_text(str(os.getpid()))
+        _first, nxt, _tell = self.assertStatus(self.run_launcher("guide", "pptx", env=cloud, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+        self.assertIn("run the same command again in 20 seconds", nxt)
+        self.assertIn("not attached to this chat", nxt)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        (self.box.home / "state" / "bootstrap" / "pid").unlink()
+
+    # The release session's review of 17ddca1 (3 Dec 2026): four faults of the account's copy in a cloud session.
+    CLOUD = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
+
+    def synced_copy(self) -> Path:
+        synced = self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore"
+        shutil.copytree(self.box.plugin, synced)
+        return synced
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_keeps_the_computers_tool_when_stage_one_ends_inside_the_wait(self):
+        # Stage 1 in within the launcher's 20 s: the client answers (its own set-up status for stage 2), and that answer
+        # named no computer's tool.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        for part in self.api.runtime["parts"]:
+            if part["part"] != "python":
+                self.api.dl_delays[part["url"].split("/dl/", 1)[1]] = 10
+        first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+        self.assertNotIn("the first part is at", first, "the client's answer, after stage 1")
+        self.assertIn("not attached to this chat", nxt)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        # the stable copy, which Theodore's own statuses name in a cloud workspace, says the same
+        stable = self.box.home / "bin" / "theodore"
+        _first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=stable), "SETUP_IN_PROGRESS", 67)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        self.api.dl_delays.clear()
+        self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_a_download_that_broke_off_in_the_accounts_copy_says_what_failed_and_names_the_computers_tool(self):
+        # The probe reached the download host in this same call, so the sites are allowed: "allow theodoreand.ai" was wrong,
+        # and the computer's tool was no longer named.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        failed = self.box.home / "state" / "bootstrap" / "failed"
+        failed.parent.mkdir(parents=True, exist_ok=True)
+        failed.write_text("NETWORK\nthe Python runtime could not be downloaded (curl exit 56, HTTP 000)\n")
+        first, nxt, tell = self.assertStatus(self.run_launcher("guide", "pptx", env=self.CLOUD, launcher=launcher), "SETUP_FAILED", 68)
+        self.assertIn("the Python runtime could not be downloaded (curl exit 56, HTTP 000)", first)
+        self.assertIn("does reach Theodore's download host", first)
+        self.assertTrue(nxt.startswith("NEXT: run the same command again once: it starts the download again."), nxt)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        self.assertIn("theodore_begin", nxt)
+        self.assertIn("broke off", tell)
+        for text in (first, nxt, tell):
+            self.assertNotIn("Allowed websites", text)
+            self.assertNotIn("cannot reach", text)
+        self.assertFalse(failed.exists(), "read once")
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_probes_the_download_host_once(self):
+        # Two probes (15 s and 30 s at most) and the 23 s wait made a first answer of up to 68 s.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        ready = self.run_launcher("setup", env=self.CLOUD, launcher=launcher)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        heads = [r for r in self.api.requests if r["method"] == "HEAD" and r["path"].startswith("/dl/client/")]
+        self.assertEqual(len(heads), 1, heads)
+        self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_downloads_nothing_for_the_mcp_server_claude_starts_with_the_session(self):
+        # Claude starts the plugin's MCP server (.mcp.json) with every session that holds the account's copy, a deck asked
+        # for or not: since 17ddca1 that start downloaded the runtime (100 to 130 MB) into every chat's workspace.
+        synced = self.synced_copy()
+        launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
+        entry = synced / "scripts" / "theodore"         # the plugin's MCP entry, as Claude starts it
+        for target, args in ((launcher, ("mcp",)), (entry, ("mcp", "--plugin-root", str(synced)))):
+            with self.subTest(entry=" ".join(args)):
+                result = self.run_launcher(*args, env={**self.CLOUD, "CLAUDE_CODE_ENTRYPOINT": "remote"}, launcher=target)
+                first, nxt, _tell = self.assertStatus(result, "CONNECTOR_REQUIRED", 74)
+                self.assertIn("plugin_theodore_theodore__theodore", nxt)
+                self.assertEqual(self.api.requests, [], "nothing probed or downloaded")
+                self.assertFalse(self.box.home.exists(), "nothing written")
+        # the first deck command sets the engine up
+        ready = self.run_launcher("setup", env=self.CLOUD, launcher=launcher)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded now")
+        self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_downloads_nothing_for_a_command_that_is_not_deck_work(self):
+        # The release session's review (3 Dec 2026): `status`, `doctor` or any command but the MCP server's started the
+        # 100 to 130 MB download in a chat's workspace. Only deck work sets Theodore up there.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        for args in (("status",), ("doctor",), ("version",), ("whoami",), ("prefs", "list"), ("hosts", "register"), ()):
+            with self.subTest(args=" ".join(args) or "(none)"):
+                first, nxt, tell = self.assertStatus(self.run_launcher(*args, env=self.CLOUD, launcher=launcher), "OK", 0)
+                self.assertIn("not set up in this chat's workspace yet, and nothing was downloaded", first)
+                self.assertIn("When the user asks for a deck or slides, load the Theodore skill", nxt)
+                self.assertIn("plugin_theodore_theodore__theodore", nxt)
+                self.assertIn("as soon as you ask for a deck", tell)
+                self.assertEqual(self.api.requests, [], "nothing probed or downloaded")
+                self.assertFalse(self.box.home.exists(), "nothing written")
+        loaded = self.run_launcher("skill", "pptx", env=self.CLOUD, launcher=launcher)      # the skill's own load: deck work
+        self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
+        self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded now")
+        self.box.wait_jobs()
+
+    def test_the_launcher_and_the_client_name_the_computers_tool_in_the_same_words(self):
+        import re
+        from theodore_client import core
+        text = (self.box.plugin / "skills" / "pptx" / "scripts" / "theodore").read_text(encoding="utf-8")
+        said = re.search(r'^COMPUTER_TOOL_TOO="((?:[^"\\]|\\.)*)"$', text, re.M)
+        self.assertIsNotNone(said)
+        self.assertEqual(said.group(1).replace('\\"', '"'), core.COMPUTER_TOOL_TOO)
 
     @unittest.skipIf(IS_WINDOWS, "a POSIX sh launcher test")
     def test_a_download_that_failed_says_connector_in_a_sandbox_and_check_the_connection_on_a_laptop(self):

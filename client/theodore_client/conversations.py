@@ -166,8 +166,9 @@ def sharing() -> bool:
 
 
 def remember(answer) -> None:
-    """A licence refresh's share_conversations: only a literal true turns sharing on; anything else deletes it all."""
-    if answer is True:
+    """A licence refresh's share_conversations: only a literal true turns sharing on; anything else deletes it all. A
+    cloud workspace's installation never shares (the service refuses it shared requests)."""
+    if answer is True and not core.cloud_installation():
         if not sharing():
             core.make_parents(_flag().parent)
             fd = os.open(_flag(), os.O_WRONLY | os.O_CREAT, 0o600)
