@@ -50,7 +50,7 @@ APP_ONLY = unittest.skipIf(sys.platform.startswith("linux"), "the Claude app is 
 
 class AppCase(ClientCase):
     def app(self, signed_in: bool = True, plugin: bool = False, copy_version: str | None = None, org: str = ORG,
-            enabled: bool = True) -> Path:
+            enabled: bool = True, marketplace: str = "theodore-plugin") -> Path:
         """The Claude app's folder as the app leaves it: its own config.json (the signed-in account), the plugin list
         it writes at each plugin sync, and the account's copy of the plugin where the row's installPath says."""
         folder = (Path(self.box.env["APPDATA"]) / "Claude") if IS_WINDOWS else (self.box.user_home / "Library" / "Application Support" / "Claude")
@@ -63,7 +63,7 @@ class AppCase(ClientCase):
             if copy_version:
                 (copy / ".claude-plugin").mkdir(parents=True, exist_ok=True)
                 (copy / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "theodore", "version": copy_version}), encoding="utf-8")
-            rows = [{"id": "theodore@theodore-plugin", "name": "theodore", "enabled": enabled, "installPath": str(copy)}] if plugin else []
+            rows = [{"id": f"theodore@{marketplace}", "name": "theodore", "enabled": enabled, "installPath": str(copy)}] if plugin else []
             listed.write_text(json.dumps({"plugins": rows}), encoding="utf-8")
         return folder
 
@@ -208,6 +208,19 @@ class AnOldCopyOnTheAccount(AppCase):
         self.app(plugin=True, copy_version="0.3.4", org=self.OTHER_ORG)
         self.app(plugin=True, copy_version="0.5.13")
         self.assertNotIn("Sync automatically", self.doctor_next())
+
+    @APP_ONLY
+    def test_a_copy_from_claudes_directory_needs_no_sync_step(self):
+        """Lane catalog: Claude updates a copy from its plugin directory by itself, once Anthropic publishes a version;
+        the public GitHub version is not what it follows, so no step is named however far behind it looks."""
+        from theodore_client import core
+        self.ready()
+        self.public("0.5.15")
+        self.app(plugin=True, copy_version="0.5.14", marketplace=core.DIRECTORY_MARKETPLACE)
+        nxt = self.doctor_next()
+        self.assertIn(CHATS_OK, nxt)
+        self.assertNotIn("Sync automatically", nxt)
+        self.assertNotIn(LINK, nxt, "the plugin is there: no link")
 
     @APP_ONLY
     def test_a_turned_off_copy_is_not_the_accounts_plugin(self):
