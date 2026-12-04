@@ -221,10 +221,12 @@ def import_pending_activation() -> None:
     core.remove_tree(pending)
 
 
-def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: bool = False) -> dict:
+def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: bool = False,
+            learn_refusals: bool = True) -> dict:
     """POST /v1/licence/refresh. Saves the new token. Raises ApiError / NetworkError to the caller. `nudge_updates`:
     when the channel moved, the next guide checks the manifest at once (off for the refresh made only to learn the
-    usage switch, which must not change when updates are looked for)."""
+    usage switch, which must not change when updates are looked for). `learn_refusals=False` leaves the local sign-in
+    in place for a subsequent release request, even when the refresh is refused."""
     cred = credentials.load()
     if not cred:
         raise api.sign_in_required()
@@ -233,15 +235,15 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
     if engine:
         body["engine_version"] = engine
     from . import device
-    proof_headers, proof_fields = device.for_refresh(cred, timeout=min(timeout, 8.0))
+    proof_headers, proof_fields = device.for_refresh(cred, timeout=min(timeout, 8.0), learn_refusals=learn_refusals)
     body.update(proof_fields)
     cred = credentials.load() or cred
     asked_at = core.now()
     try:
         answer = api.call_json("licence_refresh", bearer=cred["installation_secret"], body=body, timeout=timeout,
-                               headers=proof_headers or None)
+                               headers=proof_headers or None, learn_refusals=learn_refusals)
     except api.ApiError as error:
-        if error.code == "device_proof_required":
+        if not learn_refusals or error.code == "device_proof_required":
             raise                   # the proof could not be made this time (no nonce): the licence stays until it expires
         if error.code in DELETE_TOKEN_ON or error.http_status in (401, 403):
             delete_token()
@@ -945,23 +947,39 @@ def _fresh_update_state(reason: str) -> None:
 RELEASE_TIMEOUT = 5.0
 
 
-def release_installation() -> bool:
-    """Tell the service that this computer leaves the account (logout, uninstall), so it stops counting as one of the
-    account's computers. Until 0.4.24 only the sign-in on the computer went: the service kept listing the computer as
-    logged in, and a person who had installed a few times met the account's limit of computers. Best effort, a few
-    seconds, before the sign-in is deleted: with no connection, or a service without the route, the computer stays
-    listed until its owner removes it in Settings. True when the service took it."""
-    cred = credentials.load()
-    if not cred or not cred.get("installation_secret"):
-        return False
+def release_installation() -> bool | None:
+    """Try to release this computer before its credential is deleted. True means confirmed by the service,
+    False means unconfirmed, and None means there is no local sign-in record."""
     try:
+        cred = credentials.load()
+        if not cred:
+            if credentials.has_local_record() or stored_token()[0]:
+                core.log("release: the installation credential could not be read")
+                return False
+            return None
+        try:
+            token, claims = stored_token()
+            if token and core.now() >= float(claims.get("exp") or 0):
+                refresh(timeout=RELEASE_TIMEOUT, nudge_updates=False, learn_refusals=False)
+        except Exception as error:
+            # Release uses the installation secret and can still succeed if the licence refresh fails.
+            core.log(f"release: licence refresh failed ({error})" if isinstance(error, api.ApiError)
+                     else f"release: licence refresh failed ({error.__class__.__name__})")
         # An empty object as the body (the route reads none): a POST with no length is refused by some proxies.
-        api.call("installation_release", bearer=cred["installation_secret"], body={}, timeout=RELEASE_TIMEOUT, exact_timeout=True,
-                 learn_refusals=False)
-        return True
-    except Exception as exc:       # never the reason a logout or an uninstall fails
-        core.log(f"release: the service was not told that this computer left the account ({exc.__class__.__name__})")
-        return False
+        answer = api.call_json("installation_release", bearer=cred["installation_secret"], body={}, timeout=RELEASE_TIMEOUT,
+                               redirects=False, learn_refusals=False)
+        if isinstance(answer, dict) and answer.get("released") is True:
+            return True
+        core.log("release: the service's response did not confirm release")
+    except api.ApiError as error:
+        if error.http_status == 401 and error.code == "installation_revoked":
+            return True
+        core.log(f"release: the service did not confirm release (HTTP {error.http_status} {error.code})")
+    except api.NetworkError as error:
+        core.log(f"release: could not reach the service ({error.cause})")
+    except Exception as error:       # never the reason a logout or an uninstall fails
+        core.log(f"release: could not confirm release ({error.__class__.__name__})")
+    return False
 
 
 def logout() -> Status:
