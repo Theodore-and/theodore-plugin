@@ -200,6 +200,19 @@ class Guard(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return home
 
+    def test_a_system_folder_named_in_another_case_is_no_deck_folder(self):
+        """A review of 4 Dec 2026: folder_allowed compared ~/Library (macOS) and AppData (Windows) with their case, and
+        both systems tell names apart without it, so ~/library/LaunchAgents passed as a deck folder and a deck's Node
+        could write a login item there."""
+        home = Path(os.path.realpath(self.temp_home()))
+        system = "library" if sys.platform == "darwin" else "appdata" if IS_WINDOWS else None
+        if system is None:
+            self.skipTest("no such system folder here")
+        for name in (system, system.upper(), system.capitalize()):
+            with self.subTest(name):
+                self.assertFalse(chatbuild.folder_allowed(home / name / "LaunchAgents"))
+        self.assertTrue(chatbuild.folder_allowed(home / "Documents" / "decks"))
+
     def run_script(self, body: str) -> dict:
         script = self.work / "deck.js"
         script.write_text(body + "\nrequire('fs').writeFileSync(__dirname + '/out.json', JSON.stringify(results));\n")

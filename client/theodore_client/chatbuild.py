@@ -307,7 +307,9 @@ def folder_allowed(folder: Path) -> bool:
         parts = folder.relative_to(home).parts
         if any(part.startswith(".") for part in parts):
             return False
-        if parts[0] in (("Library",) if sys.platform == "darwin" else ("AppData",) if core.IS_WINDOWS else ()):
+        # In any case: macOS and Windows tell names apart without case, so ~/library/LaunchAgents is ~/Library (a
+        # review, 4 Dec 2026: a deck folder named that way passed, and its Node could write a login item there).
+        if parts[0].lower() in (("library",) if sys.platform == "darwin" else ("appdata",) if core.IS_WINDOWS else ()):
             return False
         return True
     if core.IS_WINDOWS:
