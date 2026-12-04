@@ -602,18 +602,46 @@ t("renameSync of the deck's own file, a URL", () => {{ fs.renameSync(url.pathToF
         self.assertTrue(os.path.lexists(self.work / "planted"), "the link stayed where it was")
         self.assertEqual([n for n in ("m1", "m2", "m3", "m4") if os.path.lexists(self.work / n)], [])
 
+    def test_a_link_named_with_a_trailing_separator_is_not_moved(self):
+        """D1 (re-review of c3369d3). lstat of "link/" follows the link, so the rename check saw a folder, and the rename
+        then moved the folder the link points to (outside every grant) into the private home. Each guarded path is
+        resolved first (no trailing separator, no . or ..), and that same string is checked and used."""
+        outside = self.tmp / "runtime-bin"
+        outside.mkdir()
+        (outside / "node").write_text("the runtime's node")
+        self.link(outside, self.work / "planted")
+        sep = "\\" if IS_WINDOWS else "/"
+        forms = {"slash": str(self.work / "planted") + sep, "dot": str(self.work / "planted") + sep + ".",
+                 "dotdot": str(self.work / "planted") + sep + "x" + sep + ".."}
+        results = self.run_script(self.PROBE + "".join(
+            f't({json.dumps("renameSync " + name)}, () => {{ require("fs").renameSync({json.dumps(form)}, {json.dumps(str(self.work / ("m-" + name)))}); return "moved"; }});\n'
+            for name, form in forms.items()) + f"""
+(async () => {{
+  results["rename slash"] = await new Promise((done) => require("fs").rename({json.dumps(forms["slash"])}, {json.dumps(str(self.work / "m-cb"))}, (e) => done(e ? "DENIED " + (e.code || e.message) : "ALLOWED moved")));
+  try {{ await require("fs").promises.rename({json.dumps(forms["slash"])}, {json.dumps(str(self.work / "m-pr"))}); results["promises.rename slash"] = "ALLOWED moved"; }}
+  catch (e) {{ results["promises.rename slash"] = "DENIED " + (e.code || e.message); }}
+  require("fs").writeFileSync(__dirname + "/out.json", JSON.stringify(results));
+}})();
+""")
+        for name, value in results.items():
+            self.assertTrue(value.startswith("DENIED"), (name, results))
+        self.assertTrue((outside / "node").is_file(), "the folder the link points to stayed where it was")
+        self.assertTrue(os.path.lexists(self.work / "planted"))
+
     def test_a_runtime_reached_through_its_twin_link_loads_its_modules(self):
         """T13 (N5). A runtime installed beside its twin is a link to the twin's folder (install.link_dir:
         runtime/<id> -> runtime/<twin id>), and the engine's node_modules reaches the runtime through it. Only the real
         path was granted, and Node checks the folders of a module's path as written, so a chat's Node could not load
         sharp or skia-canvas there and drew nothing. Every spelling of the runtime is granted now."""
-        twin = self.tmp / "runtime" / "twin-id"
+        runtimes = Path(os.path.realpath(chatbuild.core.home().runtime))
+        twin = runtimes / "twin-id"
         (twin / "node_modules" / "drawing-addon").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, runtimes, True)
         (twin / "node_modules" / "drawing-addon" / "index.js").write_text("module.exports = 'loaded';")
-        self.link(twin, self.tmp / "runtime" / "own-id")
+        self.link(twin, runtimes / "own-id")
         engine = self.tmp / "engines" / "E"
         (engine / "skills").mkdir(parents=True)
-        self.link(self.tmp / "runtime" / "own-id" / "node_modules", engine / "node_modules")
+        self.link(runtimes / "own-id" / "node_modules", engine / "node_modules")
         (engine / "skills" / "draw.js").write_text(
             "let r; try { r = require('drawing-addon'); } catch (e) { r = e.code || e.message; }"
             "require('fs').writeFileSync(process.argv[2], JSON.stringify(r));")
@@ -623,7 +651,24 @@ t("renameSync of the deck's own file, a URL", () => {{ fs.renameSync(url.pathToF
         answer = folder / "answer.json"
         done = subprocess.run(["node", str(engine / "skills" / "draw.js"), str(answer)], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(json.loads(answer.read_text()) if answer.exists() else done.stderr[-400:], "loaded")
-        self.assertEqual([str(p) for p in chatbuild.runtime_folders(engine)][0], str(self.tmp / "runtime" / "own-id"))
+        self.assertEqual([str(p) for p in chatbuild.runtime_folders(engine)][0], str(runtimes / "own-id"))
+
+    def test_a_node_modules_link_out_of_the_runtime_grants_nothing(self):
+        """D2 (re-review of c3369d3). The runtime's spellings are granted only inside Theodore's runtime folder: an
+        engine whose node_modules link reaches anywhere else gets no runtime folder, no addon root and no node_modules
+        grant, so a wrong link fails closed rather than opening its target."""
+        elsewhere = self.tmp / "elsewhere"
+        (elsewhere / "node_modules" / "drawing-addon").mkdir(parents=True)
+        engine = self.tmp / "engines" / "E2"
+        (engine / "skills").mkdir(parents=True)
+        self.link(elsewhere / "node_modules", engine / "node_modules")
+        folder = self.tmp / "deck folder"
+        folder.mkdir()
+        self.assertEqual(chatbuild.runtime_folders(engine), [])
+        env = chatbuild.restricted_env(engine, folder)
+        self.assertEqual(env["THEODORE_NODE_ADDON_ROOTS"], "")
+        for grant in (str(elsewhere), str(engine / "node_modules"), os.path.realpath(elsewhere)):
+            self.assertNotIn(grant, env["NODE_OPTIONS"], grant)
 
     @unittest.skipUnless(IS_WINDOWS, "an 8.3 short name is Windows' own")
     def test_a_short_8_3_localappdata_reaches_the_cache(self):

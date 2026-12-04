@@ -760,17 +760,37 @@ def runtime_folders(directory: Path) -> list[Path]:
     itself a link to the twin's folder (install.link_dir: runtime/<id> -> runtime/<twin id>). Node checks the folders
     of a module's path as written when it resolves one, so with only the real path granted a chat's Node could not
     load sharp or skia-canvas and drew nothing (a review, 4 Dec 2026). These are Theodore's own folders, which a deck
-    cannot write, so following their links reopens nothing. [] when node_modules is not a link (a checkout's own
-    folder, granted with the engine's parts); at least the real path when a link cannot be read hop by hop."""
+    cannot write, so following their links reopens nothing. Fails closed: [] when node_modules is not a link (a
+    checkout's own folder, granted with the engine's parts) or its real path is not in Theodore's runtime folder, and
+    only spellings inside the runtime folder are kept; at least the real path when a link cannot be read hop by hop."""
     modules = directory / "node_modules"
-    if not _is_link(str(modules)):
+    if not _is_link(str(modules)) or not runtime_modules(directory):
         return []
     spelled = [hop.parent for hop in _hops(modules)]
     twins = [twin for folder in spelled for twin in _hops(folder)]
     out: dict[str, Path] = {}
     for folder in [*spelled, *twins, _real(modules).parent]:
-        out.setdefault(str(folder), folder)
+        if _in_runtime(folder):
+            out.setdefault(str(folder), folder)
     return list(out.values())
+
+
+def _in_runtime(path: Path) -> bool:
+    """`path` is a folder of Theodore's runtime folder (as written or by its real path), not the runtime folder itself."""
+    for root in {str(Path(os.path.abspath(core.home().runtime))), str(_real(core.home().runtime))}:
+        if _inside(Path(path), Path(root)) and str(Path(path)).rstrip(os.sep) != root.rstrip(os.sep):
+            return True
+    return False
+
+
+def runtime_modules(directory: Path) -> Path | None:
+    """The real path of the engine's node_modules when it is a folder of Theodore's runtime (where the runtime's
+    native addons are), else None: a chat's Node then loads no addon."""
+    modules = directory / "node_modules"
+    if not modules.exists():
+        return None
+    real = _real(modules)
+    return real if _in_runtime(real) else None
 
 
 def guard_paths(directory: Path, folder: Path, base: Path, runtime=None) -> tuple[list[Path], list[Path]]:
@@ -799,7 +819,9 @@ def guard_paths(directory: Path, folder: Path, base: Path, runtime=None) -> tupl
         with contextlib.suppress(OSError):
             cache.mkdir(parents=True, exist_ok=True)
     packs = outside([core.home().packs, *[p for p in eng.get("packs") or [] if named(p) and _is_dir(p)]])
-    engine = outside([directory / "skills", directory / "node_modules", directory / "package.json"])
+    modules = directory / "node_modules"           # a link only when it reaches Theodore's runtime (runtime_modules)
+    engine = outside([directory / "skills", *([modules] if not _is_link(str(modules)) or runtime_modules(directory) else []),
+                      directory / "package.json"])
     runtimes = [] if runtime is None else list(runtime) if isinstance(runtime, (list, tuple)) else [runtime]
     reads = _spellings([*owned, *caches, *engine, *packs, *runtimes]) + font_dirs(directory, base)
     writes = _spellings([*owned, *caches])
@@ -823,10 +845,10 @@ def restricted_env(directory: Path, folder: Path) -> dict:
     node = directory / ".runtime" / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
     if _is_file(node):
         runtime_node_checked(node)
-    modules = directory / "node_modules"
     reads, writes = guard_paths(directory, folder, base, runtime_folders(directory))
     env["NODE_OPTIONS"] = node_options(reads, writes)
-    env["THEODORE_NODE_ADDON_ROOTS"] = str(_real(modules)) if modules.exists() else ""
+    addons = runtime_modules(directory)
+    env["THEODORE_NODE_ADDON_ROOTS"] = str(addons) if addons else ""
     env["THEODORE_NODE_SCRIPT_ROOT"] = str(_real(directory / "skills"))
     return env
 
