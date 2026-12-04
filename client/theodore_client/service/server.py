@@ -113,7 +113,7 @@ class Service:
         self.log_lock = threading.Lock()
         self.last_unattached_request: float | None = None
         self.relay_ever = False
-        self.instance_lock = endpoint.FileLock(endpoint.run_dir(self.home) / endpoint.INSTANCE_LOCK)
+        self.instance_lock = endpoint.FileLock(endpoint.service_json_path(self.home).with_name(endpoint.INSTANCE_LOCK))
         self.listener = None
         self.router = routing.Router(self)
         self.sessions = sessions_mod.Sessions(on_open=self._session_opened, on_close=self._session_closed)
@@ -151,6 +151,7 @@ class Service:
 
     def start(self) -> bool:
         """Take the instance lock, listen, write service.json. False when another live service has the home."""
+        endpoint.run_dir(self.home)
         if not self.instance_lock.acquire(0.0):
             return False
         from . import capture, context

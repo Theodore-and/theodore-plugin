@@ -16,6 +16,7 @@ or take the start lock, check again, start the service detached and wait for its
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -26,6 +27,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+
+def write_denied(error: OSError) -> bool:
+    return isinstance(error, PermissionError) or error.errno == errno.EROFS
 
 IS_WINDOWS = os.name == "nt"
 SOCKET_NAME = "s.sock"
@@ -40,6 +45,14 @@ START_WAIT_S = float(os.environ.get("THEODORE_SERVICE_START_WAIT") or 5.0)
 
 class Unreachable(Exception):
     """No service answers at the endpoint service.json names (or there is no service.json)."""
+
+
+class StateUnavailable(Unreachable):
+    """A startup file or directory under state cannot be opened for writing."""
+
+    def __init__(self, error: OSError):
+        super().__init__(str(error))
+        self.error = error
 
 
 # --- identity and places ------------------------------------------------------------------------------------------------
@@ -193,16 +206,25 @@ class StartLock:
 
     def __init__(self, home: Path):
         self.home = Path(home)
-        self._file = FileLock(run_dir(home) / START_LOCK)
+        self._file = FileLock(service_json_path(home).with_name(START_LOCK))
         self._mutex = None
 
     def __enter__(self):
         deadline = time.monotonic() + 15.0
         if IS_WINDOWS:
             self._mutex = _windows_mutex(f"Local\\theodore-start-{id16(self.home)}", 15.0)
-        if not self._file.acquire(max(0.0, deadline - time.monotonic())):
+        try:
+            try:
+                run_dir(self.home)
+                if not self._file.acquire(max(0.0, deadline - time.monotonic())):
+                    raise Unreachable("another process holds the start lock")
+            except OSError as exc:
+                if not write_denied(exc):
+                    raise
+                raise StateUnavailable(exc) from exc
+        except BaseException:
             self.__exit__(None, None, None)
-            raise Unreachable("another process holds the start lock")
+            raise
         return self
 
     def __exit__(self, *_exc):
@@ -498,8 +520,11 @@ def ensure(home: Path, *, start: bool = True, wait: float | None = None, env: di
                         (home / "state" / "run" / START_FAILED).unlink()
                     return found
             time.sleep(START_POLL_S)
-        with contextlib.suppress(OSError):
+        try:
             (run_dir(home) / START_FAILED).write_text(str(int(time.time())))
+        except OSError as exc:
+            if write_denied(exc):
+                raise StateUnavailable(exc) from exc
     raise Unreachable("the service did not start in time")
 
 

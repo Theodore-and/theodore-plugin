@@ -66,7 +66,7 @@ def run(service, call) -> tuple[int, list]:
                               tool=call.tool, progress=call.set_phase, cancelled=call.cancelled, call=call,
                               proxy=context.proxy_layer(getattr(call, "proxy", None)))
     core.begin_call()                   # this thread learns refusals afresh (core.scope_refusals_per_thread)
-    with context.entered(ctx):
+    with context.entered(ctx), core.read_only_scope(core.read_only_tool(call.tool, call.args, call.params)):
         if call.tool != "theodore" or list(call.args)[:1] in (["guide"], ["specimen"], ["skill"], ["search"]):
             from .. import conversations
             conversations.note_used()       # Theodore ran in this conversation (only while its requests are shared)

@@ -370,6 +370,7 @@ class Relay:
         self.listed: dict | None = None         # the names the last tools/list carried
         self.client = None
         self.local = None                       # the in-process stand-in when no service can be reached
+        self.local_state_error = None
         self.session_id = (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "").strip()[:100] \
             or f"relay-{os.getpid()}-{secrets.token_hex(4)}"
         self.cwd = os.getcwd()
@@ -408,13 +409,13 @@ class Relay:
 
     # --- the service -------------------------------------------------------------------------------------------------
 
-    def _service(self):
+    def _service(self, read_only: bool):
         """The connected ServiceClient, connecting (or starting the service) once; None when none can be had."""
         from .service import client as service_client, endpoint, shell
         with self.lock:
-            if self.local is not None:
+            if self.local is not None and (read_only or self.local_state_error is None):
                 return None
-            if not shell.resident():        # THEODORE_RESIDENT=0: no service, calls answered here
+            if self.local is None and not shell.resident():     # THEODORE_RESIDENT=0: no service, calls answered here
                 self.local = _LocalService(self.home, self.on_frame)
                 return None
             if self.client is None:
@@ -428,10 +429,16 @@ class Relay:
             client.connect(start=True)
             return client
         except endpoint.Unreachable as exc:
+            if isinstance(exc, endpoint.StateUnavailable) and not read_only:
+                raise
             core.log(f"mcp: no Theodore service ({exc}); this relay answers its calls itself, the engine one-shot")
             with self.lock:
                 if self.local is None:
                     self.local = _LocalService(self.home, self.on_frame)
+                    if isinstance(exc, endpoint.StateUnavailable):
+                        self.local_state_error = exc
+                elif self.local_state_error is not None and not read_only:
+                    raise self.local_state_error
             return None
 
     def warm(self) -> None:
@@ -440,7 +447,6 @@ class Relay:
             asked = False
             try:
                 if not SILENT:
-                    self._service()             # connects, or starts the service, or falls back to answering here
                     self._send({"t": "call", "id": self._next_id("names"), "tool": "list", "cwd": self.cwd,
                                 "params": {"skill": "*", "form": "tools"}, "env": self.env}, _Pending(None, "names", None, False))
                     asked = True
@@ -458,22 +464,36 @@ class Relay:
             return f"{prefix}{self.counter}"
 
     def _send(self, frame: dict, waiting: _Pending) -> None:
+        from .service import endpoint
+        read_only = core.read_only_tool(frame["tool"], frame.get("args"), frame.get("params") or {})
+        client = self._service(read_only)
         with self.lock:
             self.pending[frame["id"]] = waiting
             if waiting.request_id is not None:
                 self.by_request[json.dumps(waiting.request_id)] = frame["id"]
-        client = self._service()
         if client is not None:
-            from .service import endpoint
             try:
                 client.send_call(frame)
                 waiting.forwarded = time.perf_counter()
                 return
-            except endpoint.Unreachable:
+            except endpoint.Unreachable as exc:
+                if isinstance(exc, endpoint.StateUnavailable) and not read_only:
+                    self.on_frame({"t": "error", "id": frame["id"], "code": "START_STATE_UNAVAILABLE", "message": str(exc)})
+                    return
                 with self.lock:
                     if self.local is None:
                         self.local = _LocalService(self.home, self.on_frame)
-        self.local.submit(frame)
+                        if isinstance(exc, endpoint.StateUnavailable):
+                            self.local_state_error = exc
+            except OSError as exc:
+                self.on_frame({"t": "error", "id": frame["id"], "code": "START_FAILED", "message": str(exc)})
+                return
+        with self.lock:
+            local, state_error = self.local, self.local_state_error
+        if state_error is not None and not read_only:
+            self.on_frame({"t": "error", "id": frame["id"], "code": "START_STATE_UNAVAILABLE", "message": str(state_error)})
+            return
+        local.submit(frame)
 
     # --- frames from the service ---------------------------------------------------------------------------------------
 

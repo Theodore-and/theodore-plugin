@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -535,7 +536,7 @@ def _guide_pptx(part: int, whole: bool = False, opening: bool = True, notices: b
     from .service import texts
     manual = PptxManual.prepare(role, check=True)
     got = manual.fetch(texts.current())
-    _heartbeat(manual.version)      # at most hourly; the request above already refused a revoked device
+    _heartbeat(manual.version)
     sys.stdout.write(manual.document(got, part=part, whole=whole, opening=opening, notices=notices, pointers=pointers,
                                      bindings=reader_bindings(bindings) or "launcher"))
     sys.stdout.flush()
@@ -899,21 +900,33 @@ def specimen(files: list[str], sheet: str | None = None) -> int:
     return 0
 
 
+_HEARTBEAT_LOCK = threading.Lock()
+_LAST_HEARTBEAT = 0.0
+
+
 def _heartbeat(engine_version: str) -> None:
-    state = install.update_state()
-    if core.now() - float(state.get("last_heartbeat") or 0) < 3600:
-        return
-    cred = credentials.load()
-    if not cred:
-        return
-    install.save_update_state(last_heartbeat=int(core.now()))
+    global _LAST_HEARTBEAT
+    with _HEARTBEAT_LOCK:
+        recorded = float(install.update_state().get("last_heartbeat") or 0)
+        if core.now() - max(recorded, _LAST_HEARTBEAT) < 3600:
+            return
+        if not (cred := credentials.load()):
+            return
+        if not install.note_heartbeat():
+            _LAST_HEARTBEAT = core.now()
     body = {"engine_version": engine_version, "plugin_version": core.plugin_version(),
             "client_version": __version__, "host": core.host_name()}
     try:
         api.call("heartbeat", bearer=cred["installation_secret"], body=body, timeout=2.0)
-    except (api.ApiError, api.NetworkError):
-        return
-    outbox.flush()          # the service answered: reports kept for later go now (a few seconds at most; never raises)
+    except api.ApiError as err:
+        if core.read_only_call() and err.http_status in (401, 403) and (
+            err.code in api.DELETE_TOKEN_ON or err.code in api.DELETE_CREDENTIAL_ON or err.code == f"http_{err.http_status}"
+        ):
+            raise api.status_from(err, "heartbeat") from None
+    except api.NetworkError:
+        pass
+    else:
+        outbox.flush()
 
 
 # --- reports and preferences -------------------------------------------------------------------------------------------------
