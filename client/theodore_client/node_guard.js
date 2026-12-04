@@ -161,6 +161,39 @@
     },
   });
 
+  // Links: Node's permission model follows a link to wherever it points, and refuses to make one (symlinkSync, linkSync),
+  // but fs.cpSync of a folder without a filter takes a native path that copies the links inside it as links, unchecked:
+  // a deck copied a folder of the engine holding a link into the runtime into its own writable home, then wrote through
+  // the copy into the runtime (a review, 4 Dec 2026). cpSync always takes the checked path here (a filter is always
+  // given), which refuses a link; and a link is never renamed or moved, so none can be put where writes go.
+  const cpSync = fs.cpSync;
+  fix(fs, "cpSync", function (src, dest, given) {
+    const opts = given && typeof given === "object" ? { ...given } : {};
+    const filter = typeof opts.filter === "function" ? opts.filter : null;
+    opts.filter = (from, to) => (filter ? filter(from, to) : true);
+    return cpSync.call(fs, src, dest, opts);
+  });
+  const isLink = (file) => { try { return fs.lstatSync(String(file)).isSymbolicLink(); } catch (_e) { return false; } };
+  const renameSync = fs.renameSync;
+  fix(fs, "renameSync", function (from, to) {
+    if (isLink(from)) throw refusal(`moving the link ${String(from)}`);
+    return renameSync.call(fs, from, to);
+  });
+  const rename = fs.rename;
+  fix(fs, "rename", function (from, to, callback) {
+    if (isLink(from)) { const error = refusal(`moving the link ${String(from)}`); if (typeof callback === "function") process.nextTick(callback, error); return; }
+    return rename.call(fs, from, to, callback);
+  });
+  const promises = fs.promises;
+  const promisesRename = promises.rename;
+  fix(promises, "rename", async function (from, to) {
+    if (isLink(from)) throw refusal(`moving the link ${String(from)}`);
+    return promisesRename.call(promises, from, to);
+  });
+
+  // ESM imports of node:fs see the replacements too (a builtin's named exports are copied until synced).
+  if (typeof Module.syncBuiltinESMExports === "function") Module.syncBuiltinESMExports();
+
   for (const name of ["fetch", "WebSocket", "EventSource"]) {
     const gone = () => { throw refusal(name); };
     try { Object.defineProperty(globalThis, name, { get: () => gone, set: () => {}, configurable: false }); } catch (_e) { /* not defined */ }
