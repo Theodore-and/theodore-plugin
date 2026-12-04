@@ -164,7 +164,7 @@
     if (any || token) out.push(token);
     return out;
   };
-  const CONFINING = ["--permission", "--allow-", "--disable-warning", "--require"];
+  const CONFINING = ["--permission", "--allow-", "--disable-warning", "--require", "--no-experimental-sqlite", "--disable-sigusr1"];
   const confining = (flag) => CONFINING.some((prefix) => flag === prefix || flag.startsWith(prefix + "=") || (prefix === "--allow-" && flag.startsWith(prefix)));
   const FLAGS = ObjectFreeze((process.env.NODE_OPTIONS ? flagsOf(process.env.NODE_OPTIONS) : process.execArgv.slice()).filter(confining));
   const quote = (flag) => {

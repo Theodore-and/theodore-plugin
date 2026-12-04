@@ -560,6 +560,9 @@ def node_options(reads, writes) -> str:
     # the deck; the guard is what makes them safe here (addons from the runtime only; Node, and worker threads, on the
     # engine's own scripts only: its build and drawing pools; the coordinator, 25 Nov).
     options = ["--permission", "--allow-addons", "--allow-child-process", "--allow-worker", "--disable-warning=SecurityWarning"]
+    # node:sqlite reads and writes files the permission model never sees, and SIGUSR1 opens a Node's inspector: both
+    # off in Node itself (a plan's measurement, 4 Dec 2026: SQL-1, SIG-1).
+    options += ["--no-experimental-sqlite", "--disable-sigusr1"]
     # The guard's own file is readable: Node started with inline code (`node -e`, as the engine resolves an icon named
     # by words) loads a --require file only when it may read it; with a script file as main it loads it either way.
     for path in dict.fromkeys(str(p) for p in [*reads, guard]):

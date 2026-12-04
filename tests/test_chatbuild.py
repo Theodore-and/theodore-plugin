@@ -698,6 +698,32 @@ t("node:test run", () => require("node:test").run({{ files: [__filename], env: {
                 self.assertTrue(value.startswith("DENIED"), (name, results))
         self.assertFalse(marker.exists(), "a thread ran without the guard")
 
+    # --- Stage 0 of the sandbox plan (4 Dec 2026): what Node 24's permission model leaves open -----------------------
+
+    def test_node_sqlite_is_gone_from_a_chats_node(self):
+        """SQL-1. node:sqlite reads and writes files the permission model never sees: under --permission alone it read a
+        database outside the grants, and ATTACH and VACUUM INTO wrote files outside them. --no-experimental-sqlite takes
+        the module out of Node itself; the guard's stand-in stays in front of it."""
+        options = chatbuild.node_options([self.work, self.engine], [self.work])
+        self.assertIn("--no-experimental-sqlite", options)
+        flags = options.split(' --require=')[0]          # the flags alone: Node's own answer, with no guard loaded
+        script = self.work / "sqlite.mjs"
+        script.write_text("""
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url), out = {};
+try { require("node:sqlite"); out.require = "loaded"; } catch (e) { out.require = e.code; }
+try { out.getBuiltinModule = process.getBuiltinModule("node:sqlite") ? "loaded" : "none"; } catch (e) { out.getBuiltinModule = e.code; }
+try { await import("node:sqlite"); out.import = "loaded"; } catch (e) { out.import = e.code; }
+console.log(JSON.stringify(out));
+""")
+        done = subprocess.run(["node", str(script)], env={**os.environ, "NODE_OPTIONS": flags}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(done.stdout), {"require": "ERR_UNKNOWN_BUILTIN_MODULE", "getBuiltinModule": "none",
+                                                    "import": "ERR_UNKNOWN_BUILTIN_MODULE"}, done.stderr[-800:])
+        results = self.run_script(self.PROBE + """
+t("a database", () => new (require("node:sqlite").DatabaseSync)(":memory:"));
+""")
+        self.assertTrue(results["a database"].startswith("DENIED"), results)
+
     def test_a_link_given_as_a_file_url_is_not_moved(self):
         """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
         "file:///..." fails, so the link looked like none) and moved a link into the private home. Every guarded call
