@@ -377,6 +377,20 @@
   // ESM imports of node:fs see the replacements too (a builtin's named exports are copied until synced).
   if (typeof Module.syncBuiltinESMExports === "function") Module.syncBuiltinESMExports();
 
+  // The network: Node 24's permission model does not limit it (Node 26 does). The guard's stand-ins cover the modules, but
+  // their classes are reachable without them: tty's streams inherit net.Socket, and a deck connected through
+  // Object.getPrototypeOf(tty.ReadStream.prototype).constructor to a TCP listener and to a unix socket outside every
+  // grant (a plan's measurement, 4 Dec 2026, NET-1). Every route to a socket ends at these methods of the classes
+  // themselves (tls, http, http2 and fetch build on net.Socket), so they only refuse. JavaScript in the deck's realm:
+  // the best a fence can be until the runtime has Node 26's network permission.
+  const net = ReflectApply(load, Module, ["net", null, false]);
+  const dgram = ReflectApply(load, Module, ["dgram", null, false]);
+  const sockets = [[net.Socket.prototype, "connect"], [net.Server.prototype, "listen"], [dgram.Socket.prototype, "bind"],
+                   [dgram.Socket.prototype, "send"], [dgram.Socket.prototype, "connect"]];
+  for (let i = 0; i < sockets.length; i++) {
+    const what = sockets[i][1];
+    fix(sockets[i][0], what, function () { throw refusal(`the network (a socket's ${what})`); });
+  }
   for (const name of ["fetch", "WebSocket", "EventSource"]) {
     const gone = () => { throw refusal(name); };
     try { Object.defineProperty(globalThis, name, { get: () => gone, set: () => {}, configurable: false }); } catch (_e) { /* not defined */ }

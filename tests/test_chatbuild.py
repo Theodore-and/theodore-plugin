@@ -763,6 +763,58 @@ t("its own pid, signal 0", () => process.kill(process.pid, 0));
             self.assertEqual(out.strip(), "alive", err[-500:])
             self.assertNotIn("Debugger listening", err)
 
+    def test_a_chats_node_opens_no_socket(self):
+        """NET-1. Node 24's permission model does not limit the network, and the guard's stand-ins cover the modules,
+        not their classes: tty's streams inherit net.Socket, and through Object.getPrototypeOf(tty.ReadStream.prototype)
+        a deck connected to a TCP listener and to a unix socket outside every grant, and sent data to both. The socket
+        classes' own connect, listen, bind and send refuse, whichever way a deck reaches them."""
+        import socket as sock
+        import threading
+        tcp = sock.socket(sock.AF_INET, sock.SOCK_STREAM)
+        tcp.bind(("127.0.0.1", 0))
+        tcp.listen(4)
+        tcp.settimeout(4)
+        self.addCleanup(tcp.close)
+        port = tcp.getsockname()[1]
+        accepted: list[str] = []
+
+        def accept(server, label):
+            try:
+                connection, _ = server.accept()
+                accepted.append(label)
+                connection.close()
+            except OSError:
+                pass
+        threads = [threading.Thread(target=accept, args=(tcp, "tcp"), daemon=True)]
+        unix_path = None
+        if not IS_WINDOWS:
+            outside = Path(tempfile.mkdtemp(prefix="sock-"))      # short: a unix socket path is limited to ~100 bytes
+            self.addCleanup(shutil.rmtree, outside, True)
+            unix_path = outside / "s.sock"
+            unix = sock.socket(sock.AF_UNIX, sock.SOCK_STREAM)
+            unix.bind(str(unix_path))
+            unix.listen(4)
+            unix.settimeout(4)
+            self.addCleanup(unix.close)
+            threads.append(threading.Thread(target=accept, args=(unix, "unix"), daemon=True))
+        for thread in threads:
+            thread.start()
+        unix_line = f't("a unix socket through the parent class", () => dial({json.dumps(str(unix_path))}));' if unix_path else ""
+        results = self.run_script(self.PROBE + f"""
+const Socket = Object.getPrototypeOf(require("tty").ReadStream.prototype).constructor;
+const dial = (...to) => {{ const s = new Socket(); s.on("error", () => {{}}); s.connect(...to); s.write("secret"); return "connecting"; }};
+t("TCP through tty's parent class", () => dial({port}, "127.0.0.1"));
+{unix_line}
+t("net.connect", () => require("net").connect({port}, "127.0.0.1"));
+t("fetch", () => fetch("http://127.0.0.1:{port}/"));
+""")
+        for thread in threads:
+            thread.join(5)
+        for name, value in results.items():
+            self.assertTrue(value.startswith("DENIED"), (name, results))
+        self.assertTrue(results["TCP through tty's parent class"].startswith("DENIED ERR_THEODORE_SANDBOX"), results)
+        self.assertEqual(accepted, [], "a listener was reached")
+
     def test_a_link_given_as_a_file_url_is_not_moved(self):
         """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
         "file:///..." fails, so the link looked like none) and moved a link into the private home. Every guarded call
