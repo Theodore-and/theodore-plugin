@@ -26,7 +26,7 @@ from urllib.error import HTTPError, URLError
 
 from support import ClientCase, IS_WINDOWS, status_lines  # noqa: F401  (support puts the client on sys.path)
 
-from theodore_client import account, api, cli, core, credentials, desktop  # noqa: E402
+from theodore_client import account, api, cli, core, credentials, desktop, uninstall  # noqa: E402
 
 RELEASE = "/v1/installation/release"
 REFRESH = "/v1/licence/refresh"
@@ -135,6 +135,32 @@ class UninstallRelease(unittest.TestCase):
         self.assertGreater(self.tokens_at_release[0], core.now())
         self.assertIn("sign-in was released", first)
         self.assertIn("sign-in was released", tell)
+
+    def test_windows_uninstall_removes_an_empty_home_without_scheduling_cleanup(self):
+        with (mock.patch.object(uninstall, "core", mock.Mock(wraps=core, IS_WINDOWS=True, OWNED=core.OWNED)),
+              mock.patch.object(uninstall, "_processes_in_folder", return_value=[]),
+              mock.patch.object(uninstall, "_windows_cleanup") as cleanup):
+            self.uninstall()
+        cleanup.assert_not_called()
+
+    def test_windows_uninstall_defers_removal_when_the_empty_home_is_held_open(self):
+        real_rmdir = Path.rmdir
+
+        def rmdir(path):
+            if path == self.home:
+                raise PermissionError("the directory is held open")
+            return real_rmdir(path)
+
+        with (mock.patch.object(uninstall, "core", mock.Mock(wraps=core, IS_WINDOWS=True, OWNED=core.OWNED)),
+              mock.patch.object(uninstall, "_processes_in_folder", return_value=[]),
+              mock.patch.object(Path, "rmdir", rmdir),
+              mock.patch.object(uninstall, "_windows_cleanup", return_value=self.home.parent / "result.txt") as cleanup,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            code = cli.main(["uninstall", "--keep-hosts"])
+        self.assertEqual(code, 0, out.getvalue())
+        cleanup.assert_called_once_with(self.home, list(core.OWNED), False)
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertEqual(self.calls, [RELEASE])
 
     def test_uninstall_reports_a_503_and_removes_local_files(self):
         self.errors[RELEASE] = (503, "service_unavailable")

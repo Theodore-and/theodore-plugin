@@ -22,8 +22,9 @@ from theodore_client.service import endpoint, server, texts
 class GuideStartLock(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / ".theodore"
-        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.home.parent), "THEODORE_HOME": str(self.home),
-                                                       "CODEX_THREAD_ID": "test-session"}, clear=True))
+        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.home.parent), "USERPROFILE": str(self.home.parent),
+                                                       "THEODORE_HOME": str(self.home), "CODEX_THREAD_ID": "test-session"},
+                                          clear=True))
         self.enterContext(mock.patch.object(core, "_HOME", core.Home(self.home)))
         self.enterContext(mock.patch.object(core, "_CONFIG", None))
         self.enterContext(mock.patch.object(account, "_REFUSAL_STATUS", None))
@@ -123,6 +124,7 @@ class GuideStartLock(unittest.TestCase):
                 self.assertFalse(install.update_due())
                 self.assertEqual(install.update_state()["checked_session"], "test-session")
                 request.assert_called_once()
+                self.assertEqual(request.call_args.args, ("releases_manifest",))
 
     def test_manifest_refusals_still_stop_the_guide(self):
         for status, error, expected, code in ((403, "forbidden", "NO_ENTITLEMENT", 70),

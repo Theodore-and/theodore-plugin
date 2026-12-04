@@ -1336,6 +1336,10 @@ def check_updates_when_due() -> bool:
         if hook is not None:
             hook()
             return True
+        # Setup checks the channel itself. A detached check started by status could accept a newer manifest while
+        # setup fetches the first engine, then skip that download because setup is still alive.
+        if not current_engine() and (not runtime_ready() or Job("setup").alive()):
+            return False
         job = Job(UPDATE_CHECK_JOB)
         if job.alive():
             return False

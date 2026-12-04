@@ -491,6 +491,11 @@ def _uninstall(keep_hosts: bool) -> int:
             core.remove_tree(left_over)
         names = list(core.OWNED)        # each guarded by "if exist" in the script: a folder written meanwhile (a log) goes too
         pending = any((root / x).exists() for x in names) or (root.is_dir() and any(root.glob(f"*{REMOVING}*")))
+        if not pending and root.is_dir() and not any(root.iterdir()):
+            # A partial install, or a client run from elsewhere, can leave only the directory itself.
+            with contextlib.suppress(OSError):
+                root.rmdir()
+            pending = root.exists()       # Windows can hold the directory open until this process exits
         result = _windows_cleanup(root, names, bool(specimens_left)) if pending else None
         if pending and result is None:      # the cleanup could not see the folder: it stays, and is named as left
             left.append(f"Theodore's folder {root} (nothing of Theodore runs any more; it can be deleted by hand)")

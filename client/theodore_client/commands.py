@@ -1237,7 +1237,13 @@ def setup_job() -> int:
         account.import_pending_activation()
         if credentials.load():
             try:
-                manifest = install.fetch_channel_manifest()
+                try:
+                    manifest = install.fetch_channel_manifest()
+                except install.StaleDocument as stale:
+                    if stale.future:
+                        raise
+                    # Another channel check accepted a newer answer while setup fetched this one.
+                    manifest = install.fetch_channel_manifest()
                 # The first manifest counts like any later one: its restrictions are kept and enforced, and a
                 # forbidden engine is not installed. A refusal is not recorded as a check, so the next guide asks again.
                 install.save_restrictions(manifest)
