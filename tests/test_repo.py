@@ -967,7 +967,8 @@ class InstallPage(unittest.TestCase):
             ran = Path(folder, "ran")
             script = f'#!/bin/sh\necho "$@" > "{ran}"\nexit 7\n'.encode()
             right = hashlib.sha256(script).hexdigest()
-            for sha, runs in ((right, True), ("1" * 64, False), (right.upper()[:63] + "0", False)):
+            wrong_last = "1" if right[-1] != "1" else "2"   # a last digit that differs: with "0" fixed, one run in 16 kept the right hash
+            for sha, runs in ((right, True), ("1" * 64, False), (right.upper()[:63] + wrong_last, False)):
                 with self.subTest(sha=sha[:8], runs=runs):
                     ran.unlink(missing_ok=True)
                     self._posix_run(folder, script)
