@@ -8,9 +8,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -723,6 +725,43 @@ console.log(JSON.stringify(out));
 t("a database", () => new (require("node:sqlite").DatabaseSync)(":memory:"));
 """)
         self.assertTrue(results["a database"].startswith("DENIED"), results)
+
+    def test_a_chats_node_signals_no_other_process(self):
+        """SIG-1. Node 24's permission model does not limit signals: a confined Node sent SIGUSR1 to a plain Node, which
+        opened its inspector ("Debugger listening on ws://..."), and process._debugProcess does the same; with a socket
+        that is a way into another process, and a signal can simply end the user's other programs. Only the process's
+        own pid may be signalled, and --disable-sigusr1 keeps a chat's own Node from opening an inspector."""
+        target = subprocess.Popen(["node", "-e", "setTimeout(() => {}, 30000)"], stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (target.poll() is None and target.kill(), target.wait()))
+        time.sleep(0.5)
+        results = self.run_script(self.PROBE + f"""
+t("SIGUSR1 to another Node", () => process.kill({target.pid}, "SIGUSR1"));
+t("process._debugProcess of another Node", () => process._debugProcess({target.pid}));
+t("SIGTERM to another process", () => process.kill({target.pid}, "SIGTERM"));
+t("the pid as text", () => process.kill(String({target.pid}), "SIGTERM"));
+t("the process group", () => process.kill(0, 0));
+t("its own pid, signal 0", () => process.kill(process.pid, 0));
+""")
+        for name in ("SIGUSR1 to another Node", "process._debugProcess of another Node", "SIGTERM to another process",
+                     "the pid as text", "the process group"):
+            self.assertTrue(results[name].startswith("DENIED ERR_THEODORE_SANDBOX"), (name, results))
+        self.assertEqual(results["its own pid, signal 0"], "ALLOWED true", results)
+        time.sleep(0.5)
+        self.assertIsNone(target.poll(), "the other process is still running")
+        target.kill()
+        self.assertNotIn("Debugger listening", target.communicate(timeout=30)[1])
+        options = chatbuild.node_options([self.work, self.engine], [self.work])
+        self.assertIn("--disable-sigusr1", options)
+        if not IS_WINDOWS:                              # a chat's own Node ignores SIGUSR1
+            script = self.work / "alive.js"
+            script.write_text("setTimeout(() => console.log('alive'), 1500)")
+            env = {**os.environ, "NODE_OPTIONS": options, "THEODORE_NODE_SCRIPT_ROOT": str(self.engine)}
+            proc = subprocess.Popen(["node", str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(0.6)
+            os.kill(proc.pid, signal.SIGUSR1)
+            out, err = proc.communicate(timeout=30)
+            self.assertEqual(out.strip(), "alive", err[-500:])
+            self.assertNotIn("Debugger listening", err)
 
     def test_a_link_given_as_a_file_url_is_not_moved(self):
         """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of

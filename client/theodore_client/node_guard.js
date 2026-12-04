@@ -290,6 +290,22 @@
       return builtin(id);
     });
   }
+  // Signals: Node's permission model does not limit them in Node 24. A deck could end the user's other processes, or
+  // open another Node process's inspector with SIGUSR1 or process._debugProcess and run code there (a plan's
+  // measurement, 4 Dec 2026, SIG-1). Only this process's own pid may be signalled (the engine's worker ends itself so).
+  const PID = process.pid;
+  const own = (pid) => (typeof pid === "number" && pid === PID) || (typeof pid === "string" && pid === StringCtor(PID));
+  for (let i = 0; i < 3; i++) {
+    const name = ["kill", "_kill", "_debugProcess"][i];
+    const original = process[name];
+    if (typeof original !== "function") continue;
+    fix(process, name, function (pid, ...rest) {
+      if (!own(pid)) throw refusal(`a signal to another process (process.${name})`);
+      const args = [pid];
+      for (let j = 0; j < rest.length; j++) ArrayPrototypePush(args, rest[j]);
+      return ReflectApply(original, process, args);
+    });
+  }
   // process.execve replaces this process with any program, unconfined (a review, 4 Dec 2026): no use for the engine.
   if (typeof process.execve === "function") fix(process, "execve", function execve() { throw refusal("process.execve"); });
   // import() and ESM `import` do not go through Module._load: a blocked module imported that way resolves to a module
