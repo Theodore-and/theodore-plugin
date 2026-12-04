@@ -622,7 +622,9 @@ class WindowsHomeRule(unittest.TestCase):
         root = Path(support.PLUGIN).parents[1]
         for path in (Path(support.PLUGIN) / "skills" / "pptx" / "scripts" / "theodore.cmd",
                      Path(support.PLUGIN) / "skills" / "deck-design" / "scripts" / "theodore.cmd", root / "install" / "install.cmd"):
-            lines = path.read_bytes().decode("utf-8").split("\r\n")
+            raw = path.read_bytes()
+            self.assertNotIn(b"\n", raw.replace(b"\r\n", b""), f"{path}: batch files need CRLF")
+            lines = raw.decode("utf-8").split("\r\n")
             start = lines.index(rule[0])
             self.assertEqual(lines[start:start + 3], rule, path)
             self.assertFalse([l for l in lines if l.startswith('set "HOME_DIR=%LOCALAPPDATA%')], path)
@@ -727,8 +729,11 @@ class InstallCmdRateLimit(unittest.TestCase):
 
     def test_the_branch_and_the_word_it_reads(self):
         text = (Path(support.ROOT) / "install" / "install.cmd").read_text(encoding="ascii")
-        self.assertIn('if "%HTTP%"=="429" "%SYS32%\\findstr.exe" /c:"rate_limited"', text)
-        self.assertIn('for /f "usebackq tokens=7 delims= " %%S in ("%SAFE%\\activation.pending")', text)
+        pattern = '\\"code\\"[ \t]*:[ \t]*\\"rate_limited\\"'
+        self.assertIn(r'if "%HTTP%"=="429" "%SYS32%\findstr.exe" /r '
+                      f'/c:"{pattern}" "%ANSWER%" >nul 2>&1 && call :rate_wait', text)
+        self.assertIn('if "%HTTP%"=="429" if not defined RATE_WAIT goto :code_filter', text)
+        self.assertIn('for /f "usebackq tokens=7 delims= " %%S in ("%ANSWER%")', text)
         self.assertIn("echo THEODORE RETRY: Theodore is installed, but this computer is not signed in: there have been too many log-ins", text)
         body = json.dumps({"error": {"code": "rate_limited", "message": "Too many requests. Try again in 1500 seconds.",
                                      "request_id": "r"}}, separators=(",", ":"))
@@ -741,15 +746,64 @@ class InstallCmdComputerLimit(unittest.TestCase):
 
     def test_the_branches(self):
         text = (Path(support.ROOT) / "install" / "install.cmd").read_text(encoding="ascii")
-        self.assertIn('if "%HTTP%"=="409" "%SYS32%\\findstr.exe" /c:"computer_limit" "%SAFE%\\activation.pending" >nul 2>&1 && '
-                      'move /y "%SAFE%\\activation.pending" "%WORK%\\activation.refused"', text)
+        pattern = '\\"reason\\"[ \t]*:[ \t]*\\"computer_limit\\"'
+        self.assertIn(r'if "%HTTP%"=="409" "%SYS32%\findstr.exe" /r '
+                      f'/c:"{pattern}" "%ANSWER%" >nul 2>&1 && '
+                      r'move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"', text)
+        self.assertIn('if "%HTTP%"=="409" if not defined LIMIT_REFUSED goto :code_filter', text)
         self.assertIn(":sign_in_last\nif defined LIMIT_REFUSED goto :limit_last\n", text)
         self.assertIn('call "%%T%%" login --refused "%%LIMIT_REFUSED%%"', text)
         self.assertIn('set "LIMIT_REFUSED="', text)
-        for http in ('"%HTTP%"=="000"', '"%HTTP:~0,1%"=="5"'):
-            self.assertIn(f"if {http} goto :stage1", text)
+        self.assertIn('if "%HTTP%"=="000" if "%CRC%"=="7" goto :code_unreachable', text)
+        self.assertIn('if "%HTTP:~0,1%"=="5" goto :code_service_failed', text)
+        for label in ("code_unreachable", "code_service_failed"):
+            branch = text.split(f"\n:{label}\n", 1)[1].split("\n:", 1)[0]
+            self.assertIn("the one-time code was not used", branch)
+            self.assertTrue(branch.endswith("\ngoto :stage1"), branch)
         sh = (Path(support.ROOT) / "install" / "install.sh").read_text(encoding="utf-8")
         self.assertIn("theodore login --refused \"$LIMIT_REFUSED\"", sh)
+
+
+@unittest.skipUnless(os.name == "nt", "requires Windows cmd.exe and findstr.exe")
+class InstallCmdRefusalResponses(unittest.TestCase):
+    def test_service_error_fields_in_an_unterminated_response(self):
+        text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
+        branches = text[text.index("\n:code_refused\n"):text.index("\n:no_safe_folder\n")]
+        helpers = text[text.index("\n:activation_object\n"):text.index("\n:remove_specimens\n")]
+        script = (
+            '@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n'
+            'set "SYS32=%SystemRoot%\\System32"\nset "RATE_WAIT="\nset "LIMIT_REFUSED="\n'
+            'call :activation_object "%ANSWER%"\nif errorlevel 1 exit /b 3\n'
+            + branches + '\n\n:stage1\nexit /b 0\n'
+            ':code_filter\nexit /b 2\n' + helpers
+        )
+        cases = (
+            ("429", {"code": "rate_limited", "message": "Too many requests. Try again in 1500 seconds."}, 0),
+            ("429", {"code": "other", "message": "rate_limited"}, 2),
+            ("409", {"code": "conflict", "details": {"reason": "computer_limit"}}, 0),
+            ("409", {"code": "conflict", "details": {"reason": "other"}, "message": "computer_limit"}, 2),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            batch = work / "refusal.cmd"
+            batch.write_text(script, encoding="ascii", newline="\r\n")
+            for http, error, expected in cases:
+                with self.subTest(http=http, error=error), tempfile.TemporaryDirectory(dir=work) as safe:
+                    answer = Path(safe) / "activation.answer"
+                    body = json.dumps({"error": error}, separators=(",", ":")).encode("ascii")
+                    answer.write_bytes(body)
+                    saved = work / "activation.refused"
+                    saved.unlink(missing_ok=True)
+                    result = subprocess.run(support.cmd_command(str(batch)), capture_output=True, text=True, timeout=10,
+                                            env={**os.environ, "HTTP": http, "ANSWER": str(answer), "SAFE": safe, "WORK": folder})
+                    self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                    if http == "429" and expected == 0:
+                        self.assertIn("25 minutes", result.stdout)
+                    if http == "409" and expected == 0:
+                        self.assertIn("this account already has its maximum number of computers logged in", result.stdout)
+                        self.assertEqual(body, saved.read_bytes())
+                    else:
+                        self.assertFalse(saved.exists())
 
 
 # theodore.cmd's two lines that start the client: the hot path's (by its main file, 0.5.1) and :run_client's (by its folder).
