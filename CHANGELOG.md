@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.22
+
+- Set-up registers Theodore with the assistants and gives its welcome within about six minutes on any network; the
+  remaining downloads finish in the background, and a stalled download resumes where it stopped.
+- In Claude Code, reading and editing files in Theodore's own work folder no longer asks for permission; files
+  anywhere else still ask.
+
 ## 0.5.21
 
 - In Claude Code, Theodore's own skills start without a permission prompt; every other skill still asks.
