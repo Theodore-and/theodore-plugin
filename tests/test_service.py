@@ -2821,9 +2821,10 @@ class Relay(ServiceCase):
 
     def test_pptx_tool_through_the_relay(self):
         self.env["THEODORE_SERVICE_TIMINGS"] = "1"      # the relay's own line a tools/call too (lane S2)
-        proc = subprocess.Popen([sys.executable, "-I", str(CLIENT_DIR), "mcp"], env=self.env, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(self.box.tmp))
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        errors = self.box.tmp / "relay-stderr.log"
+        with errors.open("wb") as stderr:
+            proc = subprocess.Popen([sys.executable, "-I", str(CLIENT_DIR), "mcp"], env=self.env, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=stderr, cwd=str(self.box.tmp))
         answers: dict = {}
         lock = threading.Condition()
 
@@ -2833,7 +2834,17 @@ class Relay(ServiceCase):
                 with lock:
                     answers[message.get("id", f"n{len(answers)}")] = message
                     lock.notify_all()
-        threading.Thread(target=read, daemon=True).start()
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=30)
+            reader.join(timeout=30)
+            proc.stdin.close()
+            proc.stdout.close()
+        self.addCleanup(cleanup)
 
         def send(ident, method, params=None):
             message = {"jsonrpc": "2.0", "method": method, **({"id": ident} if ident is not None else {}),
@@ -2843,7 +2854,8 @@ class Relay(ServiceCase):
 
         def wait(ident, timeout=60):
             with lock:
-                lock.wait_for(lambda: ident in answers, timeout)
+                if not lock.wait_for(lambda: ident in answers, timeout):
+                    self.fail(f"relay did not answer request {ident}\n{errors.read_text(encoding='utf-8', errors='replace')}")
                 return answers[ident]
         send(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code", "version": "2"}})
         self.assertEqual(wait(1)["result"]["serverInfo"]["name"], "theodore")
@@ -2872,7 +2884,11 @@ class Relay(ServiceCase):
         self.assertTrue(failed["isError"])
         self.assertEqual(failed["_meta"]["exitCode"], 3)
         proc.stdin.close()
-        self.assertEqual(proc.wait(timeout=30), 0)
+        try:
+            code = proc.wait(timeout=30)
+        except subprocess.TimeoutExpired as exc:
+            self.fail(f"{exc}\n{errors.read_text(encoding='utf-8', errors='replace')}")
+        self.assertEqual(code, 0, errors.read_text(encoding="utf-8", errors="replace"))
         log = (self.box.home / "logs" / "client.log").read_text(encoding="utf-8", errors="replace")
         self.assertRegex(log, r"relay: pptx echo relay: \d+ ms = forwarded \d+, first frame \d+, done \d+, written \d+; "
                               r"exit 0, response \d+ bytes, 0 image\(s\) of 0 bytes; the service's own \d+ ms")

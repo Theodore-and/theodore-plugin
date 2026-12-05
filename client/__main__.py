@@ -27,4 +27,8 @@ if code is None:
 _faults = sys.modules.get("theodore_client.faults")
 if _faults is not None:         # a fault filed by this command goes before it ends (at most a few seconds, after its answer)
     _faults.wait_idle(3.0)
+if sys.argv[1:2] == ["mcp"]:
+    # The relay flushes each reply and drains finishing calls before returning. A daemon can still hold a buffered
+    # stream's lock after that bounded drain (for example, if the host stopped reading). Skip interpreter shutdown.
+    os._exit(code)
 sys.exit(code)
