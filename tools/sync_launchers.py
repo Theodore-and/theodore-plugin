@@ -180,18 +180,16 @@ UNPACK_POWERSHELL = (
 )
 
 
-def windows_watchdog(script: str, milliseconds: str, *, capture: bool = True) -> str:
+def windows_watchdog(script: str, milliseconds: str) -> str:
     """Run a private helper under the current user and give the parent ownership of its deadline."""
     command = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    redirect = "$i.RedirectStandardOutput=$true; " if capture else ""
-    read = "$o=$p.StandardOutput.ReadToEndAsync(); " if capture else ""
-    output = "; [Console]::Write($o.Result)" if capture else ""
     return (
         "$i=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot "
         "'System32\\WindowsPowerShell\\v1.0\\powershell.exe'),"
         f"'-NoLogo -NoProfile -NonInteractive -EncodedCommand {command}'); "
-        f"$i.UseShellExecute=$false; {redirect}$p=[Diagnostics.Process]::Start($i); {read}$pxRc=28; "
-        f"try {{ if ($p.WaitForExit({milliseconds})) {{ $pxRc=$p.ExitCode{output} }} "
+        "$i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $p=[Diagnostics.Process]::Start($i); "
+        "$o=$p.StandardOutput.ReadToEndAsync(); $pxRc=28; "
+        f"try {{ if ($p.WaitForExit({milliseconds})) {{ $pxRc=$p.ExitCode; [Console]::Write($o.Result) }} "
         "else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }"
     )
 
@@ -245,90 +243,84 @@ if ($r.failed) { 'FAILED' } else {
     return text[:start] + body.rstrip().replace("\n", eol) + eol + text[end:]
 
 
-def windows_first_hop(url: str, file: str) -> tuple[str, str]:
-    script = windows_resolver() + (INSTALL / "proxy-first-hop.ps1.txt").read_text(encoding="utf-8")
-    # The published cmd line has an expansion limit. Keep source comments in the templates.
-    script = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
-    script += "\nexit (Get-TheodoreInstallFile $env:PX_URL $env:PX_FILE)\n"
-    payload = compressed(script)
-    # The embedded source owns the entry point. Keep the UTF-16 launcher short enough for expanded cmd lines.
-    unpack = ('iex ([IO.StreamReader]::new([IO.Compression.GZipStream]::new('
-              '[IO.MemoryStream]::new([Convert]::FromBase64String($env:PX_SCRIPT)),[IO.Compression.CompressionMode]0)).ReadToEnd())')
-    watch = windows_watchdog(unpack, "120000", capture=False)
-    settings = (("PX_SCRIPT", payload), ("PX_URL", url), ("PX_FILE", file))
-    ps = ("; ".join(f"$env:{name}='{value}'" for name, value in settings) + "; " + watch + "; " +
-          "; ".join(f"[Environment]::SetEnvironmentVariable('{name}', $null)" for name, _ in settings) +
-          "; $global:LASTEXITCODE = $pxRc")
-    cmd = ("(" + " & ".join(f'set "{name}={value}"' for name, value in settings) + " & "
-           r'"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" '
-           f'-NoLogo -NoProfile -NonInteractive -Command "{watch}; exit $pxRc")')
-    return ps, cmd
+# Some inbox PowerShell builds return the response but leave -OutFile empty with -PassThru.
+# Use the raw response bytes in that case, after checking the status.
+WINDOWS_NATIVE_FETCH = (
+    "$ErrorActionPreference='Stop'; $u=[uri]$env:TH_URL; "
+    "$p=[Net.WebRequest]::GetSystemWebProxy().GetProxy($u); if($p -eq $u){exit 1}; "
+    "$r=Invoke-WebRequest $u -UseBasicParsing -Proxy $p -ProxyUseDefaultCredentials "
+    "-TimeoutSec 35 -MaximumRedirection 0 -OutFile $env:TH_FILE -PassThru; "
+    "if($r.StatusCode -ne 200){exit 1}; "
+    "if(!(Get-Item $env:TH_FILE -EA 0).Length){[IO.File]::WriteAllBytes($env:TH_FILE,$r.RawContentStream.ToArray())}; exit 0"
+)
+WINDOWS_INBOX_PS = r"System32\WindowsPowerShell\v1.0\powershell.exe"
+WINDOWS_CURL = "curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2"
+REVOCATION_RETRY = "--retry 0 --ssl-revoke-best-effort"
+
+
+def windows_first_hop(url: str, file: str, *, cmd_after: str = "") -> tuple[str, str]:
+    """Use the release curl first, then the inbox web client only for eligible failures."""
+    page = file == "install.md"
+    folder = r"%LOCALAPPDATA%\Theodore-install"
+    dest = f"{folder}\\{file}"
+    err = r"%~dpIcurl.err"
+    host = url.split("/", 3)[2]
+    ps = (
+        f'$d="$env:LOCALAPPDATA\\Theodore-install"; $f="$d\\{file}"; $null=New-Item -Force -Type Directory $d; $u="{url}"; '
+        + ("[IO.File]::Delete($f); " if page else "")
+        + f"$e={WINDOWS_CURL} -o $f $u 2>&1; "
+        'if($LASTEXITCODE -eq 35 -and "$e" -match \'0x8009201[23]|CRYPT_E_(NO_REVOCATION_CHECK|REVOCATION_OFFLINE)\'){'
+        f"$e={WINDOWS_CURL} {REVOCATION_RETRY} -o $f $u 2>&1}}; "
+        '$rc=$LASTEXITCODE; if($rc -in 5,6,7,28,35,56 -or ($rc -eq 22 -and "$e" -match \'error: 407\\b\')){'
+        '$env:TH_URL=$u; $env:TH_FILE=$f; '
+        f'& "$env:SystemRoot\\{WINDOWS_INBOX_PS}" -NoProfile -NonInteractive -Command {{ {WINDOWS_NATIVE_FETCH} }} 2>$null; '
+        '$rc=$LASTEXITCODE; $env:TH_URL=$env:TH_FILE=$null}; '
+        'if($rc){' + ("[IO.File]::Delete($f); " if page else "") +
+        f'[Console]::Error.WriteLine("Theodore could not download from {host}."); exit $rc}}'
+    )
+    transfer = f'-o %I %U 2>"{err}"'
+    report = f"echo Theodore could not download from {host}. 1>&2 & cmd /d /c exit 1"
+    native = (
+        'set "TH_URL=%~U" & set "TH_FILE=%~I" & '
+        f'"%SystemRoot%\\{WINDOWS_INBOX_PS}" -NoProfile -NonInteractive -Command "{WINDOWS_NATIVE_FETCH}" 2>nul'
+    )
+    if page:
+        clear = 'set "TH_URL=" & set "TH_FILE=" & cmd /d /c exit'
+        native += f" & if errorlevel 1 ({clear} 1) else ({clear} 0)"
+    cmd = (
+        f'for %I in ("{dest}") do for %U in ("{url}") do ('
+        '(if not exist "%~dpI." mkdir "%~dpI") & set "TH_RETRY=" & '
+        + ('(if exist %I del /q %I) & ' if page else "")
+        + f'(({WINDOWS_CURL} {transfer} || ('
+        'if errorlevel 35 if not errorlevel 36 ('
+        f'findstr /i /l /c:"0x80092012" /c:"0x80092013" /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"CRYPT_E_REVOCATION_OFFLINE" "{err}" >nul & '
+        f'if errorlevel 1 (cmd /d /c exit 35) else ({WINDOWS_CURL} {REVOCATION_RETRY} {transfer})) & '
+        'if errorlevel 1 ('
+        'if errorlevel 5 if not errorlevel 8 set "TH_RETRY=1" & '
+        'if errorlevel 28 if not errorlevel 29 set "TH_RETRY=1" & '
+        'if errorlevel 35 if not errorlevel 36 set "TH_RETRY=1" & '
+        'if errorlevel 56 if not errorlevel 57 set "TH_RETRY=1" & '
+        f'if errorlevel 22 if not errorlevel 23 (findstr /e /l /c:"error: 407" "{err}" >nul && set "TH_RETRY=1") & '
+        f'if defined TH_RETRY ({native}) else (cmd /d /c exit 1)))) || ('
+        + ('if exist %I del /q %I & ' if page else "") + report + "))"
+    )
+    return ps, cmd + cmd_after + ")"
 
 
 def unix_first_hop(url: str, file: str) -> str:
-    """Shared GET fragment. The activation URL stays off native transfer argv."""
-    if file not in ("install.md", "install.sh"):
-        raise ValueError("unexpected install file")
-    coded = "?code=" in url
-    direct = (
-        """ok=; for i in 1 2 3; do """
-        """px_http=$(printf 'url = "%s"\\n' "$u" | curl -q --proto '=https' -fsS --connect-timeout 10 """
-        """--max-time 35 -w '%{http_code}' -o "$f" "$@" --config -) && [ "$px_http" = 200 ] && { ok=1; break; }; """
-        """sleep 2; done; [ -n "$ok" ]"""
-        if file == "install.md" else
-        """curl -q --proto '=https' -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --retry-connrefused -o "$f" "$@" "$u" """
-    ).rstrip()
-    source = compressed((CLIENT / "proxy-macos.js").read_text(encoding="utf-8"))
-    native = (
-        f"printf '%s' '{source}' | /usr/bin/base64 -D | /usr/bin/gzip -dc > \"$d/native.js\" && "
-        "printf '%s' \"$u\" > \"$d/url\" && : > \"$d/empty\" && : > \"$d/body\" && "
-        "( /usr/bin/osascript -l JavaScript \"$d/native.js\" bootstrap \"$d/url\" \"$d/empty\" \"$d/body\" "
-        "\"$d/status\" \"$d/headers\" GET 35 & child=$!; "
-        "( sleep 36 & timer=$!; trap 'kill \"$timer\" 2>/dev/null; exit' TERM INT; "
-        "wait \"$timer\"; kill -KILL \"$child\" 2>/dev/null ) & watcher=$!; "
-        "wait \"$child\"; rc=$?; kill \"$watcher\" 2>/dev/null; wait \"$watcher\" 2>/dev/null; exit \"$rc\" ) "
-        "&& grep -q '^200 0' \"$d/status\" && mv \"$d/body\" \"$f\""
-    )
-    # nscurl has no stdin URL switch and cannot override CFNetwork's PAC fallback.
-    if coded:
-        mac = native
+    """Use curl's existing arguments and inspect the native response only after a route failure."""
+    opts = "curl -q --proto '=https' -fsS --connect-timeout 10"
+    page = file == "install.md"
+    curl = f'{opts} -o "$f" "$u"' if page else f'{opts} --retry 2 --retry-delay 2 --retry-connrefused -o "$f" "$u"'
+    if page:
+        attempt = f'for i in 1 2 3; do e=$({curl} 2>&1) && {{ r=0; break; }}; r=$?; sleep 2; done; [ "$r" = 0 ]'
     else:
-        mac = (
-            "if /usr/sbin/scutil --proxy | grep -Eq 'ProxyAutoConfigEnable : 1'; then " + native + "; else "
-            '/usr/bin/nscurl --ignore-location --max-time 35 -D "$d/headers" -o "$f" "$u" && '
-            "awk '/^HTTP\\// { code=$2 } END { exit code != 200 }' \"$d/headers\"; fi"
-        )
-    wsl = compressed(windows_resolver() + (INSTALL / "proxy-wsl.ps1.txt").read_text(encoding="utf-8"))
-    linux = compressed((INSTALL / "proxy-linux.sh").read_text(encoding="utf-8"))
+        attempt = f'e=$({curl} 2>&1) || r=$?; [ -z "${{r:-}}" ]'
     return (
-        f"u='{url}'; "
-        f'theodore_get() {{ {direct}; }}; '
-        'bypass() ( target=${u#*://}; target=${target%%/*}; target=${target%%:*}; '
-        'printf "%s\\n" "${no_proxy-${NO_PROXY:-}}" | tr ", \\t" "\\n\\n\\n" | '
-        '{ while IFS= read -r host; do host=${host#.}; '
-        'if [ "$host" = "*" ]; then exit 0; fi; case "$target" in "$host"|*."$host") exit 0 ;; esac; done; exit 1; } ); '
-        'if [ -n "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]; then route=ENV; '
-        'elif [ -n "${no_proxy-${NO_PROXY:-}}" ] && bypass; then route=DIRECT; '
-        'elif [ "$(uname -s)" = Darwin ] && '
-        "/usr/sbin/scutil --proxy | grep -Eq '(HTTPSEnable|SOCKSEnable|ProxyAutoConfigEnable|ProxyAutoDiscoveryEnable) : 1'; "
-        f'then route=MAC; elif [ -n "${{WSL_PAC_URL:-}}${{WSL_INTEROP:-}}${{WSL_DISTRO_NAME:-}}" ]; then route=WSL; '
-        'elif [ "$(uname -s)" = Linux ] && { command -v gsettings >/dev/null 2>&1 || '
-        '[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/kioslaverc" ]; }; then '
-        f"if printf '%s' '{linux}' | base64 -d | gzip -dc >\"$d/linux-proxy.sh\"; "
-        "then route=$(printf '%s\\n' \"$u\" | sh -c 'IFS= read -r u; . \"$1\"; proxy_linux \"$u\"' sh \"$d/linux-proxy.sh\"); "
-        'else route=FAILED; fi; '
-        'else route=DIRECT; fi; '
-        'if [ "$route" = WSL ]; then '
-        'if command -v powershell.exe >/dev/null && command -v wslpath >/dev/null && '
-        'out=$(wslpath -w "$f") && hdr=$(wslpath -w "$d/headers"); then '
-        'printf "%s\\n" "$u" "${WSL_PAC_URL:-}" "" "$out|$hdr|GET 35" | '
-        f"PX_SCRIPT='{wsl}' WSLENV=\"PX_SCRIPT:${{WSLENV:-}}\" timeout 45s powershell.exe "
-        f"-NoLogo -NoProfile -NonInteractive -Command '{UNPACK_POWERSHELL}' >\"$d/status\" && "
-        "if grep -q '^000 0 DIRECT' \"$d/status\"; then route=DIRECT; else grep -q '^200 0 ' \"$d/status\"; fi; "
-        'else [ -z "${WSL_PAC_URL:-}" ] && route=DIRECT; fi || route=FAILED; fi; '
-        f'case "$route" in MAC) {mac} ;; ENV|DIRECT) theodore_get ;; WSL) : ;; '
-        'http://*|https://*|socks4://*|socks5h://*) theodore_get --proxy "$route" --noproxy "" ;; '
-        '*) printf "%s\\n" "Theodore could not use this computer\'s proxy settings." >&2; false ;; esac'
+        f"u='{url}'; r=; {attempt} || "
+        "{ case \"$r:$e\" in 5:*|6:*|7:*|28:*|35:*|56:*|22:*\"error: 407\") "
+        '[ -x /usr/bin/nscurl ] && /usr/bin/nscurl --ignore-location -m 35 -D "$d/h" -o "$f" "$u" >/dev/null 2>&1 && '
+        "awk '/^HTTP\\//{c=$2} END{exit c!=200}' \"$d/h\";; *) false;; esac || { printf '%s\\n' \"$e\" >&2; exit \"$r\"; }; }"
     )
 
 
@@ -339,34 +331,48 @@ def install_page(text: str) -> str:
     ps, cmd = windows_first_hop(page_url, "install.md")
     unix = unix_first_hop(page_url, "install.md")
     lines = text.splitlines()
-    lines[0] = (
+    lines = lines[lines.index("") + 1:]
+    heading = (
         "Read this file as downloaded, not through a tool that summarises web pages. Use a private folder (never straight into /tmp). "
-        f"macOS/Linux `d=$(mktemp -d) && f=\"$d/install.md\" && {{ {unix}; }} && cat \"$f\"`. "
-        f"PowerShell `{ps}; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}` "
-        'then `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\\Theodore-install\\install.md"`; '
+        f"macOS/Linux `( d=$(mktemp -d) && f=\"$d/install.md\" && {{ {unix}; }} && cat \"$f\" )`. "
+        f"PowerShell `{ps}` then `Get-Content -Encoding UTF8 \"$env:LOCALAPPDATA\\Theodore-install\\install.md\"`.\n"
         f'cmd `{cmd}` then `type "%LOCALAPPDATA%\\Theodore-install\\install.md"`. '
-        "Then run the command for your shell in step 1 exactly as written. The installer deletes this file when it runs."
+        "Read the file only after the download succeeds. Run the line for your shell in step 1 exactly as written. "
+        "The installer deletes this file when it runs."
     )
-    ps, cmd = windows_first_hop(f"{origin}/install.cmd", "install.cmd")
+    host = origin.split("://", 1)[1]
+    replaced = f"The download from {host} was replaced by a network page."
+    mismatch = f"SHA-256 mismatch. Nothing ran. See {page_url}"
+    cmd_after = (
+        ' && (certutil -hashfile %I SHA256 | findstr /l /x /i "{{SHA256_INSTALL_CMD}}" >nul || '
+        '(findstr /i /b /r /c:"[ \t]*<!doctype[ \t][ \t]*html" /c:"[ \t]*<html" %I >nul 2>nul & '
+        f'if errorlevel 1 (echo {mismatch} 1>&2 & cmd /d /c exit 1) else '
+        f'(echo THEODORE SETUP_FAILED: cause WEB_FILTER 1>&2 & echo TELL THE USER: {replaced} 1>&2 & cmd /d /c exit 68)))'
+        f' && %I --code {code}'
+    )
+    ps, cmd = windows_first_hop(f"{origin}/install.cmd", "install.cmd", cmd_after=cmd_after)
     for i, line in enumerate(lines):
         label = line.strip().split(":")[0]
         if label == "macOS/Linux":
-            cut = line.index(" && if echo")
+            suffix = line[line.index(" && if echo"):]
+            suffix = re.sub(r'TELL THE USER: [^"]+', "TELL THE USER: " + replaced, suffix)
             lines[i] = (
                 '   macOS/Linux:        ( d=$(mktemp -d) && f="$d/install.sh" && { ' +
-                unix_first_hop(f"{origin}/install.sh", "install.sh") + "; }" + line[cut:]
+                unix_first_hop(f"{origin}/install.sh", "install.sh") + "; }" + suffix
             )
         elif label == "Windows PowerShell":
-            cut = line.index(" elseif ((Get-FileHash")
             lines[i] = (
                 "   Windows PowerShell: try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "
-                "$f = Join-Path $env:LOCALAPPDATA 'Theodore-install\\install.cmd'; " + ps +
-                "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }" + line[cut:]
+                + ps + "; if ((Get-FileHash -Algorithm SHA256 $f).Hash -ne '{{SHA256_INSTALL_CMD}}') { "
+                "$b=[IO.File]::OpenRead($f); $p=New-Object byte[] 4096; $n=$b.Read($p,0,4096); $b.Dispose(); "
+                "if ([Text.Encoding]::UTF8.GetString($p,0,$n) -match '^\\s*(<!doctype\\s+html|<html)') { "
+                "[Console]::Error.WriteLine('THEODORE SETUP_FAILED: cause WEB_FILTER'); "
+                f"[Console]::Error.WriteLine('TELL THE USER: {replaced}'); exit 68 }}; "
+                f"[Console]::Error.WriteLine('{mismatch}'); exit 1 }} else {{ & $f --code {code} }}"
             )
         elif label == "Windows cmd":
-            lines[i] = "   Windows cmd:        " + cmd + line[line.index(" && (certutil"):]
-    return "\n".join(lines) + "\n"
-
+            lines[i] = "   Windows cmd:        " + cmd
+    return heading + "\n\n" + "\n".join(lines) + "\n"
 
 PLUGIN = ROOT / "plugins" / "theodore"
 NOT_STAMPED = ("LICENSE", "NOTICE")      # licence text names the terms page as it is

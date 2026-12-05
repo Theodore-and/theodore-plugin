@@ -349,8 +349,8 @@ class PowerShellInstallLine(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "inbox Windows PowerShell and cmd")
     def test_both_page_downloads_clear_stale_files_on_failure(self):
         import re
-        page = (support.ROOT / "install" / "install.md").read_text(encoding="utf-8").splitlines()[0]
-        ps, cmd = re.search(r"PowerShell `([^`]+)` then `[^`]+`; cmd `([^`]+)`", page).groups()
+        page = (support.ROOT / "install" / "install.md").read_text(encoding="utf-8").split("\n\n", 1)[0]
+        ps, cmd = (re.search(rf"{shell} `([^`]+)`", page)[1] for shell in ("PowerShell", "cmd"))
         with tempfile.TemporaryDirectory() as temp:
             profile = Path(temp) / "Théo With Spaces"
             folder = profile / "Theodore-install"
@@ -360,7 +360,7 @@ class PowerShellInstallLine(unittest.TestCase):
             for command, line in (("powershell", ps), ("cmd", cmd)):
                 with self.subTest(shell=command):
                     stale.write_text("stale setup page")
-                    line = line.replace("{{ACTIVATION_CODE}}", "ABCD-2345")
+                    line = line.replace("{{ACTIVATION_CODE}}", "ABCD-2345").replace("https://theodoreand.ai/", "https://127.0.0.1:1/")
                     argv = (["powershell", "-NoProfile", "-NonInteractive", "-Command", line] if command == "powershell"
                             else ["cmd", "/d", "/c", line])
                     child = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
