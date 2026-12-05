@@ -49,7 +49,7 @@
         ]
       },
       {
-        "matcher": "^(Skill|Read|Edit|Write|MultiEdit)$",
+        "matcher": "^Skill$",
         "hooks": [
           {
             "type": "command",

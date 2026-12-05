@@ -1,6 +1,6 @@
 # Sourced by Claude Code's hook shell. Use builtins throughout and leave an empty
-# response on unfamiliar input. Match JSON fields by object and key, so text in a
-# file's content (or nested objects) cannot stand in for the tool or its path.
+# response on unfamiliar input. Match JSON fields by object and key, so text in
+# skill arguments or nested objects cannot stand in for the tool or skill name.
 LC_ALL=C
 export LC_ALL
 json_space='
@@ -13,7 +13,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
   IFS= read -r -d '' json && return 0
 else
   # POSIX read for sh implementations without -d. Claude Code serializes the
-  # payload as JSON, so U+0000 arrives escaped, including inside file content.
+  # payload as JSON, so U+0000 arrives escaped.
   json=
   while IFS= read -r line || [ -n "$line" ]; do
     json="$json$line
@@ -25,9 +25,9 @@ skip_space() {
   json=${json#"${json%%[!$json_space]*}"}
 }
 
-# Copy plain spans in one step, even for long Write content. Only decode the
-# three simple escapes that can occur in a name or path we compare. Leave other
-# spellings to Claude Code, including escaped keys that might alias a selector.
+# Copy plain spans in one step. Only decode the three simple escapes that can
+# occur in names we compare. Leave other spellings to Claude Code, including
+# escaped keys that might alias a selector.
 json_string() {
   local span offset length
   case "$json" in
@@ -36,7 +36,7 @@ json_string() {
   esac
   if [ "$1" = skip ] && [ -n "${BASH_VERSION:-}" ]; then
     # Work in bounded chunks: repeatedly slicing the entire remaining input at
-    # each escape is slow on macOS's Bash 3.2 for multiline Write content.
+    # each escape is slow on macOS's Bash 3.2 for escaped arguments.
     offset=0
     while [[ ${json:offset:512} =~ $json_string_re ]]; do
       length=${#BASH_REMATCH[0]}
@@ -152,11 +152,6 @@ json_object() {
         seen_tool=yes
         tool=$string
         ;;
-      input:file_path)
-        [ -z "$seen_path" ] && json_string copy || return 1
-        seen_path=yes
-        file_path=$string
-        ;;
       input:skill)
         [ -z "$seen_skill" ] && json_string copy || return 1
         seen_skill=yes
@@ -173,80 +168,11 @@ json_object() {
   done
 }
 
-# Match before probing the filesystem. Check every visible component with the
-# shell's symlink test, starting at the root. This is a best-effort check, not a
-# filesystem sandbox: links can be swapped later and -L cannot detect every alias
-# (e.g. hard links, mounts, some Windows reparse points).
-workspace_file() {
-  local root prefix rest component basename
-  root=${1%/}
-  [ -n "$root" ] || return 1
-  case "$file_path" in
-    *..*|*//*|*/./*|*/.|*/|*[[:cntrl:]]*) return 1 ;;
-    "$root"/work/?*) ;;
-    *) return 1 ;;
-  esac
-  prefix=${file_path%%/*}
-  rest=${file_path#*/}
-  while [ -n "$rest" ]; do
-    component=${rest%%/*}
-    if [ "$windows" = yes ]; then
-      # Avoid Win32 aliases, devices and alternate data streams.
-      case "$component" in
-        *[\<\>:\"\|\?\*]*|*[.\ ]) return 1 ;;
-      esac
-      basename=${component%%.*}
-      case "$basename" in
-        *' '|CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9]|LPT[0-9]|COM¹|COM²|COM³|LPT¹|LPT²|LPT³)
-          return 1
-          ;;
-      esac
-    fi
-    prefix=$prefix/$component
-    [ ! -L "$prefix" ] || return 1
-    case "$rest" in */*) rest=${rest#*/} ;; *) break ;; esac
-  done
-}
-
-allow_workspace_file() {
-  local windows=no root
-  case "${OSTYPE:-}" in
-    msys*|cygwin*)
-      windows=yes
-      shopt -s nocasematch || return 1
-      file_path=${file_path//\\//}
-      # Native absolute drive paths. UNC, device namespaces and drive-relative
-      # paths fall through to Claude Code's permission checks.
-      case "$file_path" in [a-z]:/*) ;; *) return 1 ;; esac
-      if [ -n "${THEODORE_HOME:-}" ]; then
-        root=${THEODORE_HOME//\\//}
-        workspace_file "$root"
-      else
-        root=${USERPROFILE//\\//}
-        [ -n "$root" ] && workspace_file "${root%/}/.theodore" && return 0
-        root=${LOCALAPPDATA//\\//}
-        [ -n "$root" ] && workspace_file "${root%/}/Theodore"
-      fi
-      ;;
-    *)
-      case "$file_path" in /*) ;; *) return 1 ;; esac
-      if [ -n "${THEODORE_HOME:-}" ]; then
-        workspace_file "$THEODORE_HOME"
-      else
-        [ -n "${HOME:-}" ] && workspace_file "${HOME%/}/.theodore"
-      fi
-      ;;
-  esac
-}
-
-tool= file_path= skill= seen_tool= seen_path= seen_skill= seen_input=
+tool= skill= seen_tool= seen_skill= seen_input=
 skip_space
 json_object root 0 || return 0
 skip_space
 [ -z "$json" ] || return 0
-case "$tool" in
-  Skill) case "$skill" in theodore:?*) ;; *) return 0 ;; esac ;;
-  Read|Edit|Write|MultiEdit) allow_workspace_file || return 0 ;;
-  *) return 0 ;;
-esac
-printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"a Theodore skill or workspace file"}}'
+[ "$tool" = Skill ] || return 0
+case "$skill" in theodore:?*) ;; *) return 0 ;; esac
+printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"a Theodore skill"}}'

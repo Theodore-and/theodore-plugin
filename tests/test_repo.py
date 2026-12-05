@@ -488,10 +488,10 @@ class HostLimits(unittest.TestCase):
             self.assertEqual(answer, {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                                               "permissionDecisionReason": "a tool of the Theodore plugin"}}, shell[0])
 
-    def test_skill_and_file_hook_command_only_sources_a_file_inside_the_plugin(self):
+    def test_skill_hook_command_only_sources_a_file_inside_the_plugin(self):
         entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
         entry = entries[1]
-        self.assertEqual(entry["matcher"], "^(Skill|Read|Edit|Write|MultiEdit)$")
+        self.assertEqual(entry["matcher"], "^Skill$")
         # Directory checklist: each path starts at CLAUDE_PLUGIN_ROOT and the
         # command contains no other variable, substitution, wildcard or inline program.
         self.assertEqual(entry["hooks"], [{
