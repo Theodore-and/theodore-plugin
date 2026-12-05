@@ -824,13 +824,16 @@ class TheHookLine(unittest.TestCase):
     def test_workspace_escape_heavy_edit_and_write_timing(self):
         sizes = (65536,) if IS_WINDOWS else (2048, 16384, 65536)
         for tool in ("Edit", "Write"):
+            baseline = self.deck_js_payload(tool, 2048)
             for size in sizes:
                 with self.subTest(tool=tool, size=size):
                     payload = self.deck_js_payload(tool, size)
                     self.assertEqual(len(payload), size)
-                    median = self.time_workspace_decision(tool, payload, True)
                     if size == 65536:
-                        self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
+                        self.assert_workspace_timing(tool, payload, True, baseline,
+                                                     multiple=16, allowance=0.25)
+                    else:
+                        self.time_workspace_decision(tool, payload, True)
 
     def share(self, folder: Path) -> None:
         (folder / "state").mkdir(parents=True, exist_ok=True)
