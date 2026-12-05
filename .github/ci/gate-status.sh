@@ -10,9 +10,15 @@
 #                                                          required part has a success status at this commit (from this
 #                                                          run or an earlier one) and no part carries the mark
 #   gate-status.sh testfailed <log>                       exit 0 when the log shows a failed test
-# Needs GH_TOKEN (statuses: write), GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID, GITHUB_SERVER_URL.
+#   gate-status.sh green <owner/repo> <context> <sha>     the readers (scripts/checks.sh require, ci/run.sh require, the
+#                                                          class plans): exit 0, and print the run's URL, when <context>
+#                                                          (gate/<repo>) is success at <sha>, posted by GitHub Actions
+#   gate-status.sh stamped-ancestor <owner/repo> <context> <sha>   the nearest of <sha>'s 300 first ancestors (itself
+#                                                          included) whose <context> is success, posted by GitHub Actions
+# The part and stamp commands run in the workflow: GH_TOKEN (statuses: write), GITHUB_REPOSITORY, GITHUB_SHA,
+# GITHUB_RUN_ID, GITHUB_SERVER_URL. green and stamped-ancestor run anywhere gh is signed in.
 set -uo pipefail
-run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"
 json_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'; }
 post() { # context state description (curl, not gh: the Windows machines have Git Bash's curl and no gh)
   local desc=$3 code; [ "${#desc}" -le 140 ] || desc="${desc:0:137}..."
@@ -50,5 +56,22 @@ case "${1:-}" in
     elif [ -n "$missing" ]; then post "gate/$repo" failure "NOT green at ${GITHUB_SHA:0:12}: no green record for${missing}"; exit 1
     else post "gate/$repo" success "checks green at $GITHUB_SHA"; fi ;;
   testfailed) testfailed "$2" ;;
+  green)
+    slug=$2 ctx=$3 sha=$4
+    gh api "repos/$slug/commits/$sha/statuses?per_page=100" --jq "[.[] | select(.context == \"$ctx\")][0]
+      | select(.state == \"success\" and .creator.login == \"github-actions[bot]\") | .target_url" 2>/dev/null | grep . ;;
+  stamped-ancestor)
+    slug=$2 ctx=$3 sha=$4 after= n=0
+    while [ "$n" -lt 300 ]; do
+      page=$(gh api graphql -F owner="${slug%/*}" -F name="${slug#*/}" -F oid="$sha" ${after:+-F after="$after"} -f query='
+        query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) { repository(owner: $owner, name: $name) {
+          object(oid: $oid) { ... on Commit { history(first: 100, after: $after) { pageInfo { hasNextPage endCursor }
+            nodes { oid status { contexts { context state creator { login } } } } } } } } }' 2>/dev/null) || exit 1
+      hit=$(printf '%s' "$page" | jq -r --arg c "$ctx" '.data.repository.object.history.nodes[]
+        | select(any(.status.contexts[]?; .context == $c and .state == "SUCCESS" and .creator.login == "github-actions")) | .oid' | head -n 1)
+      [ -z "$hit" ] || { echo "$hit"; exit 0; }
+      [ "$(printf '%s' "$page" | jq -r '.data.repository.object.history.pageInfo.hasNextPage')" = true ] || exit 1
+      after=$(printf '%s' "$page" | jq -r '.data.repository.object.history.pageInfo.endCursor'); n=$((n + 100))
+    done; exit 1 ;;
   *) sed -n '2,16p' "$0"; exit 64 ;;
 esac

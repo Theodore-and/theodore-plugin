@@ -621,7 +621,14 @@ stamp_from_plan() { # dest: true when the commit's recorded plan is complete (th
 require() {
   sha=$(git -C "$ROOT" rev-parse "${REQUIRE:-HEAD}") || exit 2
   if [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
-  echo "no green check for $sha: run ci/run.sh all --azure at that commit (stamps in $LOGS/green/plugin/)" >&2; exit 1
+  # The GitHub Actions gate (.github/workflows/gate.yml: every REQUIRED_PARTS row and the index) stamps the commit itself
+  # with the status gate/plugin; when it is green there, the local stamp is written from it, naming the run.
+  if url=$(bash "$ROOT/.github/ci/gate-status.sh" green "${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}" gate/plugin "$sha" 2>/dev/null); then
+    mkdir -p "$LOGS/green/plugin"
+    printf 'checks green at %s\n%s\n%s (GitHub Actions gate)\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$url" > "$LOGS/green/plugin/$sha"
+    head -n 1 "$LOGS/green/plugin/$sha"; exit 0
+  fi
+  echo "no green check for $sha: run ci/run.sh all --azure at that commit (stamps in $LOGS/green/plugin/), or push it to gate/<name> (the GitHub Actions gate)" >&2; exit 1
 }
 
 # --- which checks a commit needs: one table ---------------------------------------------------------------------------
@@ -677,8 +684,10 @@ class_of() {
 }
 rank_of() { i=0; for c in $CLASS_RANK; do [ "$c" = "$1" ] && { echo $i; return; }; i=$((i + 1)); done; echo 99; }
 stamped_ancestor() {
+  # the nearest stamped ancestor, by a local stamp or by the GitHub Actions gate's status, whichever is nearer
+  gh_hit=$(bash "$ROOT/.github/ci/gate-status.sh" stamped-ancestor "${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}" gate/plugin "$(commit)" 2>/dev/null) || gh_hit=
   for c in $(git -C "$ROOT" rev-list --max-count=300 HEAD); do
-    [ -f "$LOGS/green/plugin/$c" ] && { echo "$c"; return 0; }
+    { [ -f "$LOGS/green/plugin/$c" ] || [ "$c" = "$gh_hit" ]; } && { echo "$c"; return 0; }
   done
   return 1
 }
