@@ -641,6 +641,25 @@ class TheHookLine(unittest.TestCase):
               "(11 runs, shell start included)", file=sys.stderr)
         return median
 
+    def assert_workspace_timing(self, label, payload, allow, baseline, multiple, allowance):
+        shell = self.bash() if IS_WINDOWS else "/bin/bash"
+        small_times, large_times = [], []
+        # Interleave both inputs so the baseline sees the same shell startup and concurrent CI load.
+        for _ in range(11):
+            begun = time.perf_counter()
+            self.assert_workspace_decision(baseline, True, shell=[shell])
+            small_times.append(time.perf_counter() - begun)
+            begun = time.perf_counter()
+            self.assert_workspace_decision(payload, allow, shell=[shell])
+            large_times.append(time.perf_counter() - begun)
+        small, large = statistics.median(small_times), statistics.median(large_times)
+        bound = min(3.0, multiple * small + allowance)
+        timings = (f"workspace {label}, {shell}: median {large * 1000:.1f} ms ({len(payload)} bytes), "
+                   f"baseline {small * 1000:.1f} ms ({len(baseline)} bytes), bound {bound * 1000:.1f} ms "
+                   "(11 pairs, shell start included)")
+        print(f"\n{timings}", file=sys.stderr)
+        self.assertLess(large, bound, timings)
+
     def test_workspace_allows_file_tools_for_jobs_and_renders(self):
         for tool, file, fields in (
             ("Edit", "job/deck.js", {"old_string": 'const x = "old";\n', "new_string": 'const x = "new";\n'}),
@@ -760,8 +779,8 @@ class TheHookLine(unittest.TestCase):
         ):
             with self.subTest(label=label):
                 self.assertLessEqual(len(payload), 65536)
-                median = self.time_workspace_decision(label, payload.ljust(65536), False)
-                self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)  # loaded CI shards: 0.153 s seen on linux-arm64
+                self.assert_workspace_timing(label, payload.ljust(65536), False, write,
+                                             multiple=10, allowance=0.25)
 
     @unittest.skipUnless(IS_WINDOWS, "Git Bash and Windows file paths")
     def test_workspace_windows_profile_and_legacy_install_precedence(self):
