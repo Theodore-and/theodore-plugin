@@ -7,7 +7,6 @@ closed it. The command's output had nowhere to go; nothing in Theodore failed.
 from __future__ import annotations
 
 import os
-import select
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,33 @@ from support import CLIENT_DIR, ClientCase  # noqa: E402
 from test_service import ServiceCase  # noqa: E402
 
 
+def run_into_closed_pipe(command, *, env, cwd, timeout: float) -> tuple[int, str]:
+    """Drain the first 64 bytes and close the reader, like piping to head."""
+    deadline = time.monotonic() + timeout
+    reader = [sys.executable, "-I", "-S", "-c", "import sys; sys.exit(len(sys.stdin.buffer.read(64)) != 64)"]
+    # The first client can fill a stderr pipe with -X importtime before it writes any stdout.
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+        command, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+    ) as proc:
+        try:
+            with proc.stdout:
+                read = subprocess.run(reader, stdin=proc.stdout, timeout=timeout)
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.wait()
+            errors.seek(0)
+            raise AssertionError(f"the client or its reader stalled:\n{errors.read().decode('utf-8', 'replace')[-2000:]}") from exc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        errors.seek(0)
+        err = errors.read().decode("utf-8", "replace")
+        if read.returncode != 0:
+            raise AssertionError(f"the reader got fewer than 64 bytes (client exit {proc.returncode}):\n{err[-2000:]}")
+        return proc.returncode, err
+
+
 class ClosedOutputThroughTheService(ServiceCase):
     """The same through the running service, on both of its fronts: the full client's (service/shell.py, a folder the
     client has not recorded yet) and the short command's hot path (hot.py). The call goes on to its end and its exit
@@ -27,23 +53,7 @@ class ClosedOutputThroughTheService(ServiceCase):
 
     def into_closed_pipe(self, *args: str) -> tuple[int, str]:
         command = [sys.executable, "-I", "-S", "-X", "importtime", str(CLIENT_DIR / "__main__.py"), *args]
-        # Import timings can fill a pipe before the command writes any stdout.
-        with tempfile.TemporaryFile() as timings, subprocess.Popen(
-            command, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=timings, cwd=str(self.box.tmp),
-        ) as proc:
-            if not select.select([proc.stdout], [], [], 60)[0]:
-                proc.kill()
-                self.fail("the command did not write to stdout")
-            proc.stdout.read1(64)
-            proc.stdout.close()
-            try:
-                proc.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                self.fail("the command never ended once its reader had gone")
-            timings.seek(0)
-            return proc.returncode, timings.read().decode("utf-8", "replace")
+        return run_into_closed_pipe(command, env=self.env, cwd=self.box.tmp, timeout=60)
 
     def test_both_fronts_end_with_the_commands_code_and_say_nothing_more(self):
         self.service()
@@ -67,16 +77,7 @@ class ClosedOutput(ClientCase):
     def guide_into_closed_pipe(self, *args: str) -> tuple[int, str]:
         """Run `guide pptx` with standard output a pipe that is closed after its first bytes, as `| head -c 64` does."""
         command = [sys.executable, "-I", str(CLIENT_DIR), "guide", "pptx", *args]
-        proc = subprocess.Popen(command, env=self.box.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, cwd=str(self.box.tmp))
-        proc.stdout.read(64)
-        proc.stdout.close()
-        try:
-            _out, err = proc.communicate(timeout=120)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            raise
-        return proc.returncode, err.decode("utf-8", "replace")
+        return run_into_closed_pipe(command, env=self.box.env, cwd=self.box.tmp, timeout=120)
 
     def automatic_reports(self) -> list[dict]:
         return [r for r in self.api.reports if r.get("origin") == "automatic"]

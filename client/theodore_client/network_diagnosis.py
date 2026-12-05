@@ -95,12 +95,12 @@ def user_message(cause: str, host: str, issuer: str = "", page: str = "", *, evi
     """`page`: the stamped site's page for administrators of a network that allows only listed sites (the client holds
     no address of its own; api._diagnosis_status builds it from launcher.json's site_base). Without one, no pointer."""
     if evidence.startswith("via proxy configuration system settings"):
-        return f"This computer’s proxy configuration could not be loaded. Theodore could not connect to {host}."
+        return f"This computer's proxy configuration could not be loaded. Theodore could not connect to {host}."
     config = re.match(r"via proxy configuration ([A-Za-z0-9.:%_\[\]-]+)", evidence)
     selected = re.match(r"via proxy ([A-Za-z0-9.:%_\[\]-]+)", evidence)
     status = re.search(r"\(HTTP ([1-5][0-9]{2})\)", evidence)
     if config:
-        return f"This computer’s proxy configuration could not be loaded from {config[1]}. Theodore could not connect to {host}."
+        return f"This computer's proxy configuration could not be loaded from {config[1]}. Theodore could not connect to {host}."
     server = selected[1].rstrip(":") if selected else ""
     proxy_name = f"The proxy {server}" if server else "The network proxy"
     if cause == "PROXY_AUTH":
@@ -108,7 +108,7 @@ def user_message(cause: str, host: str, issuer: str = "", page: str = "", *, evi
     if cause == "WEB_FILTER" and status and server:
         return f"{proxy_name} refused the connection to {host} (HTTP {status[1]}). Theodore could not complete the request."
     if cause == "WEB_FILTER" and server:
-        return f"The connection to {host} through {server} returned the company’s block page. Theodore stopped the request."
+        return f"The connection to {host} through {server} returned the company's block page. Theodore stopped the request."
     if cause == "NETWORK":
         return f"Theodore could not connect to {host} through {server}."
     if cause == "TLS_INTERCEPT" and server:
