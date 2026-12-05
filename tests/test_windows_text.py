@@ -336,6 +336,19 @@ class LauncherPartialUninstall(unittest.TestCase):
         self.assertNotIn("%HOME_DIR%", line)
         self.assertNotIn("%LEFT", line)
 
+    def test_the_cleanup_block_exits_once_after_printing_the_selected_status(self):
+        text = (support.LAUNCHER_DIR / "theodore.cmd").read_text(encoding="ascii")
+        report = text.split("\n:bare_retry_done\n", 1)[1].split("\n:old_engine_caches\n", 1)[0]
+        # cmd /c can return 0 if exit /b skips commands in the same block.
+        self.assertEqual(re.findall(r"(?im)^ *exit /b\b.*$", report), ["    exit /b !BARE_RC!"])
+        self.assertEqual(report.rstrip().splitlines()[-2:], ["    exit /b !BARE_RC!", ")"])
+        self.assertIn('if defined LEFT (\n        set "BARE_RC=75"\n', report)
+        self.assertIn('    ) else (\n        set "BARE_RC=0"\n', report)
+
+    def test_the_installer_passes_through_the_launchers_uninstall_status(self):
+        text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
+        self.assertIn('call "%%HOME_DIR%%\\bin\\theodore.cmd" uninstall\nexit /b %ERRORLEVEL%\n', text)
+
 
 class PowerShellInstallLine(unittest.TestCase):
     def test_the_powershell_line_reads_the_installers_utf8(self):
