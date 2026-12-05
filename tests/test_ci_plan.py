@@ -173,7 +173,9 @@ class ExitStatus(unittest.TestCase):
     def fake_gitleaks(self):
         """The archive run_secrets would download, already in its cache: a gitleaks that finds a leak when FAKE_LEAK is set."""
         version = re.search(r"^GITLEAKS_VERSION=(\S+)", (ROOT / "ci" / "run.sh").read_text(encoding="utf-8"), re.M).group(1)
-        asset = "darwin_arm64" if os.uname().machine == "arm64" else "darwin_x64"
+        # ci/run.sh's host_key: this machine's gitleaks asset (macOS or Linux, arm64 or x64)
+        system, machine = os.uname().sysname, os.uname().machine
+        asset = ("darwin" if system == "Darwin" else "linux") + ("_arm64" if machine in ("arm64", "aarch64") else "_x64")
         cache = self.repo / "ci" / "out" / "cache"
         cache.mkdir(parents=True)
         body = b'#!/bin/sh\n[ -z "${FAKE_LEAK:-}" ] || { echo "leaks found: 1"; exit 1; }\necho "no leaks found"\n'
