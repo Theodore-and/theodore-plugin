@@ -513,9 +513,11 @@ class TheHookLine(unittest.TestCase):
     def test_pre_tool_use_rejects_a_literal_nul(self):
         self.assert_decision('{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"}}\0', False)
 
-    def test_pre_tool_use_ignores_input_over_65536_bytes(self):
+    def test_pre_tool_use_ignores_input_over_8192_bytes(self):
+        # A Skill call's input is a name and short arguments; the cap keeps dash (Linux's sh) in milliseconds.
         valid = '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"}}'
-        self.assert_decision(valid.ljust(65537), False)
+        self.assert_decision(valid.ljust(8193), False)
+        self.assert_decision(valid.ljust(8192), True)
 
     def share(self, folder: Path) -> None:
         (folder / "state").mkdir(parents=True, exist_ok=True)
