@@ -464,7 +464,7 @@ class HostLimits(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "client"))
         from theodore_client import mcp
         entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
-        self.assertEqual(len(entries), 2)
+        self.assertEqual(len(entries), 3)
         matcher = re.compile(entries[0]["matcher"])
         own = [f"mcp__plugin_theodore_theodore__{name}" for name in mcp.PLUGIN_TOOLS]
         for name in own:
@@ -498,6 +498,16 @@ class HostLimits(unittest.TestCase):
             "type": "command", "command": '. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use"; exit 0',
             "shell": "bash", "timeout": 5,
         }])
+
+    def test_render_read_hook_uses_the_hosts_path_filter_before_starting_bash(self):
+        entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(entries[2], {
+            "matcher": "^Read$",
+            "hooks": [{
+                **entries[1]["hooks"][0],
+                "if": "Read(~/.theodore/work/pages/*/*/*.jpg)",
+            }],
+        })
 
     def test_every_file_is_text_and_under_256_kib_and_there_are_few(self):
         files = repo_files()

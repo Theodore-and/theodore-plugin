@@ -148,6 +148,9 @@ It runs no program, and a rule you wrote that denies or asks for one of them sti
 The plugin also has a `Skill` hook that runs in Bash and allows Theodore skill names. Claude Code follows its normal
 permission flow in other shells, for input larger than 2,048 bytes, for bytes outside printable ASCII and JSON
 whitespace, and for Unicode or control escapes in keys or in the tool or skill name. CR counts as JSON whitespace.
+In default permission mode on macOS and Linux, the plugin can also allow a `Read` of a slide JPEG in Theodore's
+default page cache. Claude Code filters for that cache path before starting the hook. The hook checks the render
+filename and requires a regular file owned by the current user, with no symlink in its path.
 
 Claude Code runs the first hook when it compacts a conversation or resumes one, and only then. It runs the launcher's
 `session-start`, which reads Theodore's own small record of the instructions it served to that session

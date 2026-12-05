@@ -454,6 +454,7 @@ class TheHookLine(unittest.TestCase):
         self.hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         self.command = self.hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
         self.pre_tool_use = self.hooks["PreToolUse"][1]["hooks"][0]["command"]
+        self.render_read = self.hooks["PreToolUse"][2]["hooks"][0]["command"]
 
     def run_hook(self, command=None, *, payload=None, shell=None, timeout=60, **env):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
@@ -498,6 +499,64 @@ class TheHookLine(unittest.TestCase):
             with self.subTest(name=name):
                 self.assert_decision({"tool_input": {"skill": name}, "tool_name": "Skill"}, allow, PATH=empty_path)
         self.assert_decision({"tool_input": {"skill": "theodore:pptx"}, "tool_name": "Bash"}, False)
+
+    def assert_render_decision(self, path, allow=False, *, mode="default", tool="Read", payload=None):
+        if payload is None:
+            payload = json.dumps({
+                "permission_mode": mode, "tool_name": tool, "tool_input": {"file_path": str(path)},
+            })
+        done = self.run_hook(self.render_read, payload=payload.encode(), shell=[self.bash()],
+                             PATH=str(self.tmp / "no-programs"))
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        if allow:
+            self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "permissionDecisionReason": "a cached Theodore slide render",
+            }})
+        else:
+            self.assertEqual(done.stdout, b"")
+
+    def test_read_hook_only_allows_a_cached_page_in_default_mode(self):
+        relative = Path("1234abcd", "ab", "ab" * 32 + ".jpg")
+        cache = self.home / ".theodore" / "work" / "pages"
+        page = cache / relative
+        other_home = self.tmp / "another-user" / ".theodore" / "work" / "pages" / relative
+        for path in (page, other_home, page.with_suffix(".txt"), page.with_name("wrong.jpg"),
+                     page.with_name("cd" * 32 + ".jpg")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.assert_render_decision(page, allow=not IS_WINDOWS)
+        for path in (other_home, page.with_suffix(".txt"), page.with_name("wrong.jpg"),
+                     page.with_name("cd" * 32 + ".jpg"), page.with_name("ab" + "12" * 31 + ".jpg"),
+                     page.parent / ".." / page.parent.name / page.name):
+            with self.subTest(path=path):
+                self.assert_render_decision(path)
+        self.assert_render_decision(page, mode="plan")
+        self.assert_render_decision(page, tool="Edit")
+        escaped_path = json.dumps(str(page))
+        self.assert_render_decision(page, payload=(
+            '{"permission_mode":"default","tool_name":"Read","tool_input":'
+            f'{{"file_path":{escaped_path},"file_path":"elsewhere"}}}}'
+        ))
+        self.assert_render_decision(page, payload=(
+            '{"permission_mode":"default","tool_name":"Read","tool_input":'
+            f'{{"nested":{{"file_path":{escaped_path}}}}}}}'
+        ))
+
+    @unittest.skipIf(IS_WINDOWS, "Windows receives no render read approval")
+    def test_read_hook_refuses_a_symlink_file_or_directory(self):
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        name = "ab" * 32 + ".jpg"
+        (other / name).touch()
+        cache = self.home / ".theodore" / "work" / "pages" / "1234abcd"
+        cache.mkdir(parents=True)
+        (cache / "ab").symlink_to(other, target_is_directory=True)
+        self.assert_render_decision(cache / "ab" / name)
+        (cache / "ab").unlink()
+        (cache / "ab").mkdir()
+        (cache / "ab" / name).symlink_to(other / name)
+        self.assert_render_decision(cache / "ab" / name)
 
     def test_pre_tool_use_ignores_nested_decoys_and_malformed_or_ambiguous_json(self):
         valid = self.skill_payload

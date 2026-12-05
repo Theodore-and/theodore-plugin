@@ -58,6 +58,18 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "^Read$",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Read(~/.theodore/work/pages/*/*/*.jpg)",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\"; exit 0",
+            "shell": "bash",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

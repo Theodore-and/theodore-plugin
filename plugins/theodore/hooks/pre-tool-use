@@ -1,6 +1,6 @@
 # Sourced by Claude Code's hook shell. Use builtins throughout and leave an empty
 # response on unfamiliar input. Match JSON fields by object and key, so text in
-# skill arguments or nested objects cannot stand in for the tool or skill name.
+# other arguments or nested objects cannot stand in for a tool or its input.
 # Bash can bound the read and detect a NUL delimiter. Dash's read has no byte
 # limit and may drop raw NULs, which Claude Code's JSON serializer escapes.
 # All non-Bash shells leave the normal prompt in place without reading stdin. BASH_VERSION alone can be inherited
@@ -147,10 +147,20 @@ json_object() {
         seen_tool=yes
         tool=$string
         ;;
+      root:permission_mode)
+        [ -z "$seen_mode" ] && json_string copy || return 1
+        seen_mode=yes
+        mode=$string
+        ;;
       input:skill)
         [ -z "$seen_skill" ] && json_string copy || return 1
         seen_skill=yes
         skill=$string
+        ;;
+      input:file_path)
+        [ -z "$seen_path" ] && json_string copy || return 1
+        seen_path=yes
+        file_path=$string
         ;;
       *) json_value "$2" || return 1 ;;
     esac
@@ -163,11 +173,35 @@ json_object() {
   done
 }
 
-tool= skill= seen_tool= seen_skill= seen_input=
+allow_cached_page() {
+  [ "$mode" = default ] || return 0
+  # Windows reparse points need native path checks. Keep the usual permission
+  # flow there, and never walk Git Bash's HOME, which can be a network path.
+  case "$OSTYPE" in msys*|cygwin*) return 0 ;; esac
+  local cache page dir page_shape
+  case "${HOME:-}" in /*) cache="${HOME%/}/.theodore/work/pages/" ;; *) return 0 ;; esac
+  [[ "$file_path" == "$cache"* ]] || return 0
+  page=${file_path#"$cache"}
+  # The engine stores a page at <renderer ID>/<first byte>/<page hash>.jpg.
+  page_shape='^[0-9a-f]{8}/([0-9a-f]{2})/([0-9a-f]{2})[0-9a-f]{62}\.jpg$'
+  [[ "$page" =~ $page_shape ]] || return 0
+  [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]] || return 0
+  dir=${file_path%/*}
+  # The physical directory must match even if an ancestor is a symlink.
+  CDPATH= builtin cd -P -- "$dir" 2>/dev/null || return 0
+  [[ "$PWD" == "$dir" && ! -L "$file_path" && -f "$file_path" && -O "$file_path" ]] || return 0
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"a cached Theodore slide render"}}'
+}
+
+tool= mode= skill= file_path= seen_tool= seen_mode= seen_skill= seen_path= seen_input=
 skip_space
 json_object root 0 || return 0
 skip_space
 [ -z "$json" ] || return 0
-[ "$tool" = Skill ] || return 0
-case "$skill" in theodore:?*) ;; *) return 0 ;; esac
-printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"a Theodore skill"}}'
+case "$tool" in
+  Skill)
+    case "$skill" in theodore:?*) ;; *) return 0 ;; esac
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"a Theodore skill"}}'
+    ;;
+  Read) allow_cached_page ;;
+esac

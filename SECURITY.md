@@ -7,15 +7,18 @@ installer's are in `install/`.
 
 ## What runs, and when
 
-- Theodore runs only when your assistant (or you) calls the launcher, and in Claude Code through the plugin's four hooks
+- Theodore runs only when your assistant (or you) calls the launcher, and in Claude Code through the plugin hooks
   (`hooks/hooks.json`): one runs the launcher's `session-start` when Claude Code compacts or resumes a conversation
   (see "The session note" below); the other two run at each message you send and at the end of each of Claude's
   replies, and start the launcher's `prompt-submit` and `turn-end` only when you chose to share your requests (see
   "Shared requests" below). Otherwise they only check, in the hook's own shell (`hooks/prompt-submit`, `hooks/turn-end`), that the file
   `state/share-conversations` is absent, and end. A fourth runs before a call to one of Theodore's own tools (its server's guide, specimen, search,
   list, pptx and theodore; never Bash, file edits or another server's tools) and prints that the call is allowed, so
-  that they do not ask for permission again in a later turn; it starts no program, and your own deny or ask rules for
-  them still apply. There is no background service and no scheduled task. Background downloads started
+  that they do not ask for permission again in a later turn. Two more handlers can allow Theodore's own skill names
+  and, in default permission mode on macOS and Linux, a `Read` of a cached slide JPEG under `~/.theodore/work/pages/`.
+  Claude Code checks the cache path before starting that handler. The handler checks the filename and requires a
+  regular file owned by the current user, with no symlink in its path. These approval handlers start no program,
+  and your own deny or ask rules still apply. There is no background service and no scheduled task. Background downloads started
   during setup end by themselves. One helper of the engine outlives the command that started it and stops by itself:
   its own helper process (it speeds up `render` and project sync), after up to 30 idle minutes. It also stops when
   Theodore is uninstalled or its cache is cleared. On a Mac,
