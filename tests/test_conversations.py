@@ -476,8 +476,10 @@ class TheHookLine(unittest.TestCase):
     def assert_decision(self, payload, allow, **env):
         if not isinstance(payload, (str, bytes)):
             payload = json.dumps(payload, ensure_ascii=False)
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")       # bytes, so Windows' text mode never turns \n into \r\n on the way in
         done = self.run_hook(self.pre_tool_use, payload=payload, shell=[self.bash()], **env)
-        empty = b"" if isinstance(payload, bytes) else ""
+        empty = b""
         self.assertEqual((done.returncode, done.stderr), (0, empty))
         if allow:
             self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {
@@ -573,7 +575,8 @@ class TheHookLine(unittest.TestCase):
                     begun = time.perf_counter()
                     self.assert_decision(payload, allow, timeout=5)
                     times.append(time.perf_counter() - begun)
-                self.assertLess(statistics.median(times), 0.3)
+                # Git Bash on Windows starts and parses more slowly (pool, 5 Dec: 0.45 s median for the worst shape).
+                self.assertLess(statistics.median(times), 1.0 if IS_WINDOWS else 0.3)
 
     def test_pre_tool_use_returns_without_reading_in_non_bash_shells(self):
         shells = [("dash", []), ("zsh", ["--emulate", "sh"])]
