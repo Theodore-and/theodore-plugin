@@ -56,11 +56,11 @@ def main() -> int:
             lists[cur].add(a)
     only, split = lists["--only"], lists["--split"]
     os.chdir(ROOT)
+    sys.path.insert(0, str(ROOT))
     # The names each way of running gives its tests: `unittest discover -s tests` imports the modules from tests/ as
     # top-level modules (test_client.Class.test); `unittest tests.test_launcher` from the repository (tests.test_launcher.
     # Class.test). A unit runs its names the same way (RUNNER), so every test sees what it sees in the serial run.
     if only:
-        sys.path.insert(0, str(ROOT))
         prefix, mode = "tests.", "names"
         discovered = list(ids(unittest.defaultTestLoader.loadTestsFromNames([f"tests.{m}" for m in sorted(only)])))
     else:
