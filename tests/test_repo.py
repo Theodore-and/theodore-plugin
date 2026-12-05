@@ -150,7 +150,7 @@ class Stubs(unittest.TestCase):
 
 class GeneratedFiles(unittest.TestCase):
     def test_launcher_copies_and_pins_are_in_step(self):
-        done = subprocess.run([sys.executable, str(ROOT / "tools" / "sync_launchers.py"), "--check"], capture_output=True, text=True)
+        done = subprocess.run([sys.executable, str(ROOT / "tools" / "sync_launchers.py"), "--check", "--keep-pins"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, "run tools/sync_launchers.py:\n" + done.stdout)
 
     def test_deck_design_launcher_files_are_byte_identical(self):
@@ -194,8 +194,12 @@ class GeneratedFiles(unittest.TestCase):
         snapshot = json.loads((FIXTURES / "contract-v1.json").read_text())["origins"]
         for env, origins in sync_launchers.ORIGINS.items():
             self.assertEqual(origins, {k: snapshot[env][k] for k in ("public", "api", "dl")})
-        unchanged = json.loads(sync_launchers.stamped_launcher_json())
-        self.assertEqual(unchanged, json.loads((SCRIPTS / "launcher.json").read_text()), "without options nothing but the pins is touched")
+        rendered = json.loads(sync_launchers.stamped_launcher_json())
+        checked_in = json.loads((SCRIPTS / "launcher.json").read_text())
+        for key in ("stage1_client_sha256", "stage1_client_size"):
+            rendered.pop(key)
+            checked_in.pop(key)
+        self.assertEqual(rendered, checked_in, "the release refreshes the client archive pin and size")
 
     def test_client_archive_is_reproducible_and_pinned(self):
         import build_client
@@ -206,11 +210,13 @@ class GeneratedFiles(unittest.TestCase):
             import tarfile
             with tarfile.open(first) as tar:
                 names = tar.getnames()
-        config = json.loads((SCRIPTS / "launcher.json").read_text())
+        import sync_launchers
+        config = json.loads(sync_launchers.stamped_launcher_json())
         self.assertEqual(config["stage1_client_sha256"], digest)
         version = build_client.client_version()
         self.assertIn(f"{version}/__main__.py", names)
-        for module in ("cli.py", "commands.py", "host_commands.py", "uninstall.py"):
+        for module in ("cli.py", "commands.py", "host_commands.py", "uninstall.py", "proxy.py", "proxy_transport.py",
+                       "proxy-macos.js", "proxy-windows.ps1.txt", "proxy-transfer.ps1.txt"):
             self.assertIn(f"{version}/theodore_client/{module}", names)
         self.assertIn(f"{version}/truststore/LICENSE", names)
         self.assertTrue(all(n.startswith(version + "/") for n in names))
@@ -563,7 +569,7 @@ class HostLimits(unittest.TestCase):
         self.assertIn("WGETRC=/dev/null wget", sh)
         self.assertIn("( sleep 1800; kill \"$wpid\" 2>/dev/null )", sh, "wget has a total time bound")
         for path in (ROOT / "install" / "install.md", ROOT / "README.md"):
-            for match in re.findall(r"curl(?:\.exe)? (-\S*)", path.read_text()):
+            for match in re.findall(r"\bcurl(?:\.exe)? (-\S*)", path.read_text()):
                 self.assertEqual(match, "-q", path.name)
         cmd = (SCRIPTS / "theodore.cmd").read_text()
         self.assertIn("MaximumRedirection = 0", cmd)
@@ -731,6 +737,9 @@ class Contract(unittest.TestCase):
         for path in (ROOT / "client" / "theodore_client").glob("*.py"):
             if path.name != "api.py":
                 text = path.read_text()
+                if path.name == "proxy.py":
+                    # This stdlib helper compares NO_PROXY strings and never opens a connection.
+                    text = text.replace("from urllib.request import proxy_bypass_environment\n", "", 1)
                 self.assertNotRegex(text, r"\burllib\.request\b|\bhttp\.client\b|\bimport requests\b|\bsocket\.create_connection\b",
                                     f"{path.name} talks to the network outside api.py")
 
@@ -790,10 +799,10 @@ class StampedSite(unittest.TestCase):
             self.assertEqual(hits, [], rel)
         page = tree["install/install.md"].decode("utf-8")
         self.assertEqual(page.count("https://staging.theodoreand.ai/install.sh"), 1)
-        self.assertEqual(page.count("https://staging.theodoreand.ai/install.cmd"), 3)     # PowerShell, cmd and cmd's retry
+        self.assertEqual(page.count("https://staging.theodoreand.ai/install.cmd"), 2)
         self.assertIn("claude plugin install theodore --marketplace https://staging.theodoreand.ai/marketplace.json", page)
         self.assertIn("the same value is shown on https://staging.theodoreand.ai/install.", page)
-        self.assertEqual(page.count("{{ACTIVATION_CODE}}"), 11)       # four in the first line, two per installer line, one in the note
+        self.assertEqual(page.count("{{ACTIVATION_CODE}}"), 10)       # three in the first line, two per installer line, one in the note
         self.assertEqual(page.count("{{SHA256_INSTALL_SH}}") + page.count("{{SHA256_INSTALL_CMD}}"), 6, "the Worker fills them per environment")
         self.assertIn("(compare with https://staging.theodoreand.ai/install)", tree["install/install.sh"].decode("utf-8"))
         cmd = tree["install/install.cmd"]
@@ -807,7 +816,7 @@ class StampedSite(unittest.TestCase):
 
     def test_the_repository_itself_is_the_production_build(self):
         import sync_launchers
-        tree = sync_launchers.stamped_tree(None)
+        tree = sync_launchers.stamped_tree(None, keep_pins=True)
         for rel, data in tree.items():
             self.assertEqual(data, (ROOT / rel).read_bytes(), f"{rel}: without --env nothing but the pins changes")
         self.assertEqual(json.loads((SCRIPTS / "launcher.json").read_text())["site_base"], "https://theodoreand.ai")
@@ -871,17 +880,16 @@ class InstallPage(unittest.TestCase):
     # times. The SHA-256 check is what makes the one line safe to run unread.
     def test_install_md_has_one_checked_command_per_shell_and_the_substitution_points(self):
         text = (ROOT / "install" / "install.md").read_text()
-        self.assertEqual(text.count("{{ACTIVATION_CODE}}"), 11,
-                         "four times in the first line's addresses, twice in each installer line, once in the Worker note")
+        self.assertEqual(text.count("{{ACTIVATION_CODE}}"), 10,
+                         "three times in the first line's addresses, twice in each installer line, once in the Worker note")
         self.assertEqual(text.count("{{SHA256_INSTALL_SH}}"), 3, "twice in the macOS/Linux line, once in the note")
         self.assertEqual(text.count("{{SHA256_INSTALL_CMD}}"), 3, "once in each Windows line, once in the note")
         # The first line says how to read the page word for word, with the address quoted for a shell (zsh globs "?").
         first = text.splitlines()[0]
         self.assertIn("not through a tool that summarises web pages", first)
-        self.assertIn("for i in 1 2 3; do curl -q --proto '=https' -fsS --connect-timeout 10 -o \"$d/install.md\" 'https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}}' && break; sleep 2; done", first)
-        # Reading the page on Windows stays in Theodore's own download folder, never the temporary folder.
-        self.assertIn('PowerShell `$f = "$env:LOCALAPPDATA\\Theodore-install";', first)
-        self.assertIn('-o "$f\\install.md" $u 2>&1', first)
+        self.assertIn("u='https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}}'", first)
+        self.assertIn('--config -', first, "the code-bearing Unix URL goes through stdin")
+        self.assertIn(' -EncodedCommand ', first)
         self.assertIn('` then `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\\Theodore-install\\install.md"`', first)
         self.assertIn('` then `type "%LOCALAPPDATA%\\Theodore-install\\install.md"`', first)
         self.assertIn("d=$(mktemp -d)", first)
@@ -943,22 +951,28 @@ class InstallPage(unittest.TestCase):
         self.assertNotIn("as a second command", readme)
 
     def test_each_windows_download_retries_only_the_schannel_revocation_errors(self):
+        import base64
+        import gzip
+        import sync_launchers
         lines = (ROOT / "install" / "install.md").read_text().splitlines()
         page_fetches = re.search(r"PowerShell `([^`]+)` then `[^`]+`; cmd `([^`]+)`", lines[0])
         self.assertIsNotNone(page_fetches)
         powershell, cmd = (next(line for line in lines if line.strip().startswith(label))
                            for label in ("Windows PowerShell:", "Windows cmd:"))
-        ps_gate = r"""if \(\$LASTEXITCODE -eq 35 -and "\$e" -match '0x8009201\[23\]\|CRYPT_E_\(NO_REVOCATION_CHECK\|REVOCATION_OFFLINE\)'\) \{ \$e = curl\.exe [^{}]+ --ssl-revoke-best-effort"""
-        cmd_gate = (r'if errorlevel 35 if not errorlevel 36 \(findstr /i /l /c:"0x80092012" /c:"0x80092013" '
-                    r'/c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"CRYPT_E_REVOCATION_OFFLINE" [^&]+ && '
-                    r'curl\.exe [^&]+ --ssl-revoke-best-effort')
-        for line, gate in ((page_fetches[1], ps_gate), (powershell, ps_gate), (page_fetches[2], cmd_gate), (cmd, cmd_gate)):
-            with self.subTest(command=line[:40]):
-                self.assertRegex(line, gate)
-                self.assertEqual(line.count("--ssl-revoke-best-effort"), 1)
-                self.assertEqual(line.count("curl.exe -q"), 2)
-                self.assertNotIn("--ssl-no-revoke", line)
-                self.assertNotIn("--insecure", line)
+        for line in (*page_fetches.groups(), powershell, cmd):
+            payload = re.search(r"PX_SCRIPT[=]('?)([A-Za-z0-9+/=]+)\1", line.removeprefix("$env:"))
+            self.assertIsNotNone(payload)
+            helper = gzip.decompress(base64.b64decode(payload[2])).decode()
+            self.assertIn(sync_launchers.windows_resolver(), helper)
+            self.assertIn("$rc -eq 35 -and !$revoked", helper)
+            self.assertIn("0x8009201[23]|CRYPT_E_(NO_REVOCATION_CHECK|REVOCATION_OFFLINE)", helper)
+            self.assertEqual(helper.count("--ssl-revoke-best-effort"), 1)
+            self.assertNotIn("--ssl-no-revoke", helper)
+            self.assertNotIn("--insecure", helper)
+        rendered = (cmd.replace("{{ACTIVATION_CODE}}", "ABCD-2345")
+                    .replace("{{SHA256_INSTALL_CMD}}", "0" * 64)
+                    .replace("%LOCALAPPDATA%", "C:\\Users\\Théo With Spaces\\AppData\\Local"))
+        self.assertLess(len(rendered), 8191)
 
     def _line(self, label: str, sha: str = "0" * 64, *, stub: bool = False) -> str:
         text = (ROOT / "install" / "install.md").read_text()
@@ -1064,8 +1078,7 @@ class InstallPage(unittest.TestCase):
                 out = done.stdout + done.stderr
                 self.assertNotEqual(done.returncode, 0, out)
                 self.assertNotIn("THEODORE", done.stdout, out)
-                if command:     # the cmd line stops at curl's own message (&&); the PowerShell line says its own
-                    self.assertIn("theodore: the download failed, so nothing ran", out)
+                self.assertIn("Theodore could not", out)
                 # Windows PowerShell 5.1 prints the line it ran before a Write-Error's message (wrapped at the console's
                 # width), and the line holds the mismatch's message too: what was reported is what is left without it.
                 said = re.sub(r"\s+", "", out).replace(re.sub(r"\s+", "", line), "")
@@ -1357,7 +1370,8 @@ class AzureUp(unittest.TestCase):
             (tmp / "key").write_text("not a real key\n")
             (tmp / "key.pub").write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFake test\n")
             env = {**os.environ, "PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", "CI_AZURE_KEY": str(tmp / "key"),
-                   "CI_AZURE_SSH_FROM": "203.0.113.0/24", "CI_AZURE_IMAGE": "marketplace"}
+                   "CI_AZURE_SSH_FROM": "203.0.113.0/24", "CI_AZURE_IMAGE": "marketplace",
+                   "THEODORE_CI_LOGS": str(tmp / "logs")}
             result = subprocess.run(["bash", str(ROOT / "ci" / "azure-windows.sh"), "up", str(tmp / "state")], env=env,
                                     capture_output=True, text=True, timeout=120)
             self.assertNotEqual(result.returncode, 0)

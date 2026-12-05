@@ -346,6 +346,28 @@ class PowerShellInstallLine(unittest.TestCase):
         self.assertTrue(run.startswith("Windows PowerShell: try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "), run)
         self.assertIn("else { & $f --code ", run, "the installer runs in the same line, after the UTF-8 setting")
 
+    @unittest.skipUnless(os.name == "nt", "inbox Windows PowerShell and cmd")
+    def test_both_page_downloads_clear_stale_files_on_failure(self):
+        import re
+        page = (support.ROOT / "install" / "install.md").read_text(encoding="utf-8").splitlines()[0]
+        ps, cmd = re.search(r"PowerShell `([^`]+)` then `[^`]+`; cmd `([^`]+)`", page).groups()
+        with tempfile.TemporaryDirectory() as temp:
+            profile = Path(temp) / "Théo With Spaces"
+            folder = profile / "Theodore-install"
+            folder.mkdir(parents=True)
+            stale = folder / "install.md"
+            env = {**os.environ, "LOCALAPPDATA": str(profile), "HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""}
+            for command, line in (("powershell", ps), ("cmd", cmd)):
+                with self.subTest(shell=command):
+                    stale.write_text("stale setup page")
+                    line = line.replace("{{ACTIVATION_CODE}}", "ABCD-2345")
+                    argv = (["powershell", "-NoProfile", "-NonInteractive", "-Command", line] if command == "powershell"
+                            else ["cmd", "/d", "/c", line])
+                    child = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+                    self.assertNotEqual(child.returncode, 0)
+                    self.assertFalse(stale.exists())
+                    self.assertNotIn("ABCD-2345", child.stderr + child.stdout)
+
 
 class UninstallRecord(unittest.TestCase):
     def test_a_new_log_on_windows_starts_with_a_utf8_mark_once(self):

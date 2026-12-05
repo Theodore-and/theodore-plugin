@@ -1,0 +1,93 @@
+# Dot-sourced after Resolve-TheodoreProxy. The downloaded file is published only after a complete HTTP 200.
+function Get-TheodoreInstallFile([Uri]$u, [string]$file) {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    if ($u.Scheme -ne 'https' -or $u.UserInfo -or $u.Fragment) { return 1 }
+    $d = Join-Path $env:LOCALAPPDATA 'Theodore-install'
+    $f = Join-Path $d $file
+    $null = New-Item -ItemType Directory -Force -Path $d
+    # Clear the published path first so even a separate read command cannot open an earlier download.
+    [IO.File]::Delete($f)
+    $part = Join-Path $d ([Guid]::NewGuid().ToString() + '.part')
+    $head = "$part.headers"
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    try {
+        $route = Get-TheodoreRoute $u 5500
+        if ($route.failed -or !$route.ContainsKey('routes')) {
+            $source = if ($route.pac) { ' from ' + ([Uri]$route.pac).Host } else { '' }
+            [Console]::Error.WriteLine("This computer's proxy configuration could not be loaded$source. Theodore could not connect to $($u.Host).")
+            return 1
+        }
+        foreach ($selected in $route.routes) {
+            $options = @('-q','--proto','=https','-fsS','--connect-timeout','10','--retry','2','--retry-delay','2','--max-time','35',
+                         '-D',$head,'-w','%{http_code} %{http_connect}','-o',$part)
+            if ($selected -and $selected -ne 'ENV') {
+                $options += @('--proxy',$selected,'--noproxy','*.' + [Guid]::NewGuid().ToString())
+            }
+            $config = 'url = "' + $u.AbsoluteUri.Replace('"','%22') + '"'
+            $auth = @()
+            $retry = @()
+            $revoked = $false
+            for ($i = 0; $i -lt 3; $i++) {
+                # Curl gets the code-bearing URL through stdin. The diagnostic text is used only for Schannel detection.
+                try {
+                    $ErrorActionPreference = 'Continue'  # Windows PowerShell wraps native stderr in ErrorRecords
+                    $lines = @($config | & $curl @options @auth @retry --config - 2>&1)
+                    $rc = $LASTEXITCODE
+                } finally { $ErrorActionPreference = 'Stop' }
+                $status = "$($lines[-1])" -split ' '
+                if ($rc -eq 35 -and !$revoked -and "$lines" -match '0x8009201[23]|CRYPT_E_(NO_REVOCATION_CHECK|REVOCATION_OFFLINE)') {
+                    $revoked = $true
+                    $retry = @('--retry','0','--ssl-revoke-best-effort')
+                    continue
+                }
+                if ($status.Count -eq 2 -and $status[1] -eq '407' -and !$auth.Count -and $selected -and $selected -ne 'ENV') {
+                    $challenge = [IO.File]::ReadAllText($head)
+                    $method = if ($challenge -match '(?im)^Proxy-Authenticate:.*\bNegotiate\b') {'negotiate'}
+                              elseif ($challenge -match '(?im)^Proxy-Authenticate:.*\bNTLM\b') {'ntlm'} else {''}
+                    if ($method -and (& $curl -q -V | Select-String -SimpleMatch 'SSPI') -and
+                        (& $curl -q --help all | Select-String -SimpleMatch "--proxy-$method")) {
+                        $auth = @("--proxy-$method",'--proxy-user',':')
+                        continue
+                    }
+                    if ($method) {
+                        try {
+                            $r = Invoke-WebRequest -Uri $u -Proxy $selected -ProxyUseDefaultCredentials -UseBasicParsing `
+                                 -TimeoutSec 35 -MaximumRedirection 0 -OutFile $part -PassThru
+                            if ([int]$r.StatusCode -eq 200) { [IO.File]::Move($part, $f); return 0 }
+                        } catch { }
+                    }
+                }
+                break
+            }
+            if ($rc -eq 0 -and $status[0] -eq '200') {
+                [IO.File]::Move($part, $f)
+                return 0
+            }
+            if ($rc -in @(5,7) -and $selected -and $selected -ne 'ENV') { continue }
+            $proxyName = if ($selected -and $selected -ne 'ENV') { 'The proxy ' + ([Uri]$selected).Authority } else {'The network proxy'}
+            if ($status -contains '407') {
+                [Console]::Error.WriteLine("$proxyName did not accept this account for $($u.Host) (HTTP 407).")
+                return 68
+            }
+            if ($status.Count -eq 2 -and $status[1] -match '^[45][0-9]{2}$') {
+                [Console]::Error.WriteLine("$proxyName refused the connection to $($u.Host) (HTTP $($status[1])).")
+                return 68
+            }
+            if ($rc -in @(51,60,83,90,91)) {
+                [Console]::Error.WriteLine("This computer could not verify the certificate for $($u.Host) through $proxyName.")
+                return 68
+            }
+            [Console]::Error.WriteLine("Theodore could not download from $($u.Host).")
+            return 1
+        }
+        [Console]::Error.WriteLine("Theodore could not reach $($u.Host) through the selected proxy routes.")
+        return 1
+    } catch {
+        [Console]::Error.WriteLine("Theodore could not download from $($u.Host).")
+        return 1
+    } finally {
+        [IO.File]::Delete($part)
+        [IO.File]::Delete($head)
+    }
+}

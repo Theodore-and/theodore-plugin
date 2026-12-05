@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- Set-up, downloads and sign-in can use the operating system’s corporate proxy settings. Proxy failures identify the
+  destination and, when available, the proxy endpoint.
+
 ## 0.5.18
 
 - On a company network that inspects TLS, Windows set-up and Theodore's downloads now work when the inspecting proxy's

@@ -133,6 +133,19 @@ class Installer(unittest.TestCase):
         return subprocess.run(command, env={**self.box.env, "THEODORE_INSTALL_WAIT": "900", **(env or {})}, capture_output=True,
                               text=True, timeout=1800, stdin=subprocess.DEVNULL, cwd=str(self.box.tmp))
 
+    def test_installer_carries_activation_and_pinned_downloads_through_caller_route(self):
+        from test_client import _start_proxy
+        proxy, url, seen = _start_proxy()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        self.api.issue_activation_code("ABCD-1234")
+        env = {**ASSISTANT, "http_proxy": url, "HTTP_PROXY": url, "NO_PROXY": "", "no_proxy": ""}
+        result = self.install("--code", "ABCD-1234", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sum(line.startswith("POST ") and line.endswith("/v1/device/activate") for line in seen), 1)
+        for fragment in ("/dl/runtime/", "/dl/client/"):
+            self.assertTrue(any(line.startswith("GET ") and fragment in line for line in seen), fragment)
+
     def test_install_with_a_code_then_again_then_uninstall(self):
         self.api.issue_activation_code("ABCD-1234")
         result = self.install("--code", "ABCD-1234", env=ASSISTANT)

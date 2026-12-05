@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import shutil
+import subprocess
 import stat
 import sys
 import unittest
@@ -370,15 +371,10 @@ class Failures(LauncherCase):
         key = python["url"].split("/dl/", 1)[1]
         self.api.dl_status[key] = 407
         result = self.run_launcher("guide", "pptx")
-        import time
-        deadline = time.monotonic() + 300
-        while IS_WINDOWS and result.returncode == 67 and time.monotonic() < deadline:
-            # Windows tries its own proxy credentials (PowerShell, then BITS, two minutes at most) before it gives up
-            time.sleep(15)
-            result = self.run_launcher("guide", "pptx")
-        first, nxt, _t = self.assertStatus(result, "SETUP_FAILED", 68)
+        first, nxt, tell = self.assertStatus(result, "SETUP_FAILED", 68)
         self.assertIn("cause PROXY_AUTH", first)
-        self.assertIn("proxy", nxt)
+        self.assertIn("word for word", nxt)
+        self.assertIn("407", tell)
 
     @unittest.skipIf(IS_WINDOWS or os.geteuid() == 0, "needs POSIX permissions and a non-root user")
     def test_home_not_writable_is_disk(self):
@@ -736,13 +732,30 @@ class Failures(LauncherCase):
             (fake / name).chmod(0o755)
         env = {"PATH": f"{fake}{os.pathsep}{self.box.env['PATH']}"}
         keychain = None
+        stand_in = False
         if sys.platform == "darwin":
             keychain = self.box.tmp / "test.keychain-db"
-            subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychain)], check=True, capture_output=True)
-            self.addCleanup(lambda: subprocess.run(["/usr/bin/security", "delete-keychain", str(keychain)], capture_output=True))
             account = "installation-" + hashlib.sha256(str(self.box.home).encode()).hexdigest()[:12]
-            subprocess.run(["/usr/bin/security", "add-generic-password", "-a", account, "-s", "ai.theodoreand.theodore", "-w", "x", str(keychain)],
-                           check=True, capture_output=True)
+            created = subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychain)], capture_output=True)
+            if created.returncode == 0:
+                self.addCleanup(lambda: subprocess.run(["/usr/bin/security", "delete-keychain", str(keychain)], capture_output=True))
+                subprocess.run(["/usr/bin/security", "add-generic-password", "-a", account,
+                                "-s", "ai.theodoreand.theodore", "-w", "x", str(keychain)], check=True, capture_output=True)
+            elif created.returncode == 50:
+                # A managed session can lack keychain creation. Exercise the same delete arguments against a private item.
+                stand_in = True
+                security = fake / "security"
+                security.write_text(
+                    '#!/bin/sh\n'
+                    '[ "$1:$2:$4:$5:$6" = "delete-generic-password:-a:-s:ai.theodoreand.theodore:$THEODORE_TEST_KEYCHAIN" ] || exit 1\n'
+                    '[ "$3" = "$THEODORE_TEST_ACCOUNT" ] || exit 44\n'
+                    'rm -f "$6"\n'
+                )
+                security.chmod(0o755)
+                keychain.write_text("fixture item")
+                env.update(THEODORE_TEST_SECURITY=str(security), THEODORE_TEST_ACCOUNT=account)
+            else:
+                created.check_returncode()
             env["THEODORE_TEST_KEYCHAIN"] = str(keychain)
         first, nxt, _t = self.assertStatus(self.run_launcher("uninstall", env=env), "RETRY", 75)
         self.assertIn(str(settings), first, "the settings entries it cannot take back without Python are named")
@@ -755,7 +768,9 @@ class Failures(LauncherCase):
         self.assertFalse(current.exists())
         self.assertEqual([p.relative_to(self.box.home).as_posix() for p in self.box.home.rglob("*")], ["state", "state/host-settings.json"],
                          "only the record of the settings it could not take back stays")
-        if keychain:
+        if stand_in:
+            self.assertFalse(keychain.exists(), "the fixture item was deleted with the expected keychain arguments")
+        elif keychain:
             found = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "ai.theodoreand.theodore", str(keychain)], capture_output=True)
             self.assertNotEqual(found.returncode, 0, "the keychain item is gone")
 
@@ -1300,6 +1315,25 @@ class BootstrapNetworkContract(unittest.TestCase):
                 line = next(line for line in body.splitlines() if "<!doctype" in line)
                 self.assertIn("findstr.exe", line)
                 self.assertIn("DisableDelayedExpansion", body.split(line, 1)[0])
+
+    @unittest.skipIf(IS_WINDOWS, "shell launcher")
+    def test_both_early_heads_use_the_routed_helper_and_direct_arguments(self):
+        text = (ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore").read_text()
+        self.assertEqual(text.count('routed_head "$probe" -q -fsS -I'), 2)
+        begin = text.index("# --- proxy bootstrap:")
+        end = text.index("# --- end proxy bootstrap ---", begin)
+        commands = text[begin:end] + """
+curl_fixture() { printf '%s\n' "$@"; }
+CURL=curl_fixture
+proxy_platform=Linux
+WSL_INTEROP= WSL_PAC_URL=
+routed_head https://download.invalid/client -q -fsS -I --proto =https --connect-timeout 5 -m 15 -o /dev/null
+"""
+        result = subprocess.run(["/bin/sh", "-c", commands], capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(result.stdout.splitlines(), [
+            "-q", "-fsS", "-I", "--proto", "=https", "--connect-timeout", "5", "-m", "15", "-o",
+            "/dev/null", "https://download.invalid/client",
+        ])
 
     def test_macos_bootstrap_uses_inbox_curl_when_present(self):
         for path in (ROOT / "install" / "install.sh",
