@@ -329,6 +329,21 @@ def client_archive() -> tuple[str, bytes]:
         return archive.stem.removeprefix("client-"), archive.read_bytes()
 
 
+@lru_cache(maxsize=1)
+def _unpacked_runtime() -> tempfile.TemporaryDirectory:
+    """A process-local, read-only copy of the real runtime for tests that start after installation."""
+    from theodore_client.install import extract_tar
+
+    scratch = tempfile.TemporaryDirectory(prefix="test-installed-runtime-")
+    root = Path(scratch.name)
+    for _, archive in fake_runtime_parts().values():
+        extract_tar(archive, root)
+    for path in root.rglob("*"):
+        if not path.is_symlink() and path.is_file():
+            path.chmod(path.stat().st_mode & ~0o222)
+    return scratch
+
+
 class Sandbox:
     """One scratch directory holding a clean user home, a Theodore home and a copy of the plugin wired to a fake API."""
 
@@ -446,6 +461,37 @@ class Sandbox:
         """Skip the launcher: put launcher.json where the client looks for it, so `run_client` works alone."""
         self.write_launcher_json(into=self.home / "bin")
         (self.home / "bin" / "theodore").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    def seed_installed_runtime(self) -> None:
+        """Use the installed runtime for warm launcher tests, with private state and client files."""
+        if not REAL_BUNDLE or IS_WINDOWS:
+            return
+        from theodore_client import core
+        from theodore_client.install import _finalize_runtime
+
+        root = Path(_unpacked_runtime().name)
+        runtime = self.home / "runtime"
+        base = runtime / RUNTIME_ID
+        base.mkdir(parents=True)
+        # Keep Python's path under each home (the hot-path tests rename its entry point). Read-only
+        # hardlinks preserve the native binaries' inodes, so macOS can reuse its execution checks.
+        shutil.copytree(root / "python", base / "python", symlinks=True, copy_function=os.link)
+        for name in ("node", "node_modules", "licenses"):
+            (base / name).symlink_to(root / name, target_is_directory=True)
+        system, arch = core.platform_arch()
+        manifest = self.api._runtime_manifest(self.api.runtime, system, arch)
+        parts = base / ".parts"
+        parts.mkdir()
+        for part in self.api.runtime["parts"]:
+            (parts / part["part"]).write_text(part["sha256"] + "\n")
+        _finalize_runtime(base, manifest)
+        (runtime / "current.txt").write_text(RUNTIME_ID)
+        version, archive = client_archive()
+        client = self.home / "client"
+        client.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(client, filter="data")
+        (client / "current.txt").write_text(version)
 
     # --- runners ---------------------------------------------------------------------------------------------------------
     def run_launcher(self, *args: str, env: dict | None = None, timeout: float = 180, launcher: Path | None = None):
