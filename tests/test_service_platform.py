@@ -196,13 +196,15 @@ class Platform(PlatformCase):
     def test_a_session_that_ends_during_a_hand_over_does_not_cancel_its_call(self):
         client, got = self.client()
         record = endpoint.read_service_json(self.home)
-        self.call(client, got, "long", ["sleep", "3"], wait=False)
-        time.sleep(0.4)
+        # The newer client is copied before the call starts: under suite load (CI pool, Windows, 7 suites side by side)
+        # the copy outlasted a 3 s call, so the session closed after it had ended and the line below was never written.
         new = self.home / "client" / "9.9.8"
         shutil.copytree(CLIENT_DIR, new, ignore=shutil.ignore_patterns("__pycache__"))
         init = new / "theodore_client" / "__init__.py"
         import theodore_client
         init.write_text(init.read_text().replace(f'"{theodore_client.__version__}"', '"9.9.8"'))
+        self.call(client, got, "long", ["sleep", "8"], wait=False)
+        time.sleep(0.4)
         (self.home / "bin").mkdir(exist_ok=True)
         (self.home / "bin" / "launch.json").write_text(json.dumps({
             "v": 1, "home": str(self.home), "runtime_python": sys.executable, "client_dir": str(new), "client_version": "9.9.8",
