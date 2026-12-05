@@ -686,13 +686,15 @@ class SignInCheck(Home):
     def test_a_folder_removed_while_the_refresh_waits_stays_removed(self):
         self.api.share_conversations = True
         self.api.refresh_delay = 2.0
-        import threading
-        remover = threading.Timer(0.5, shutil.rmtree, args=(self.home,))
-        remover.start()
-        self.addCleanup(remover.cancel)
+        self.api.refresh_arrived = self.remove_home        # while the refresh waits, whatever the machine's load
         self.assertEqual(account.licence_check_job(account.SIGN_IN_CHECK_JOB), 0)
-        remover.join()
         self.assertFalse(self.home.exists(), "nothing the refresh would have written (licence, job record, log, flag)")
+
+    def remove_home(self) -> None:
+        """The uninstall, run by the fake server as the refresh arrives: a timer here raced the job under load (CI
+        pool, 7 suites on 8 vCPU: the removal fell before the job's first write or on a file it held open)."""
+        if self.home.exists():
+            shutil.rmtree(self.home)
 
     def keep_removed(self, on: bool) -> None:
         self.addCleanup(setattr, core, "_KEEP_REMOVED", core._KEEP_REMOVED)
@@ -702,14 +704,10 @@ class SignInCheck(Home):
         """The folder goes after the job's guard looked (patched to see it there): only the switch can keep it away."""
         self.api.share_conversations = True
         self.api.refresh_delay = 2.0
-        import threading
-        remover = threading.Timer(0.5, shutil.rmtree, args=(self.home,))
-        remover.start()
-        self.addCleanup(remover.cancel)
+        self.api.refresh_arrived = self.remove_home        # while the refresh waits, whatever the machine's load
         out = io.StringIO()
         with mock.patch.object(account, "_state_gone", return_value=False), mock.patch.object(sys, "stdout", out):
             self.assertEqual(cli.main(["sign-in-check"]), 0)        # the job's own entry, as Job.spawn runs it
-        remover.join()
         self.assertEqual(out.getvalue(), "", "a job whose folder went says nothing")
 
     def test_a_job_keeps_a_folder_removed_between_its_look_and_its_write(self):
