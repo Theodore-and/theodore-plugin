@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.21
+
+- In Claude Code, Theodore's own skills start without a permission prompt; every other skill still asks.
+- Theodore's tool server sends every reply before it exits, and its cleanup is bounded in time.
+- On Windows, the installer's messages carry a profile folder named in any script intact when another program
+  reads them, and an uninstall that must be run again says so with its exit code.
+
 ## 0.5.20
 
 - On Windows in Git Bash, Theodore's commands and the start of a session no longer wait on a network folder that
