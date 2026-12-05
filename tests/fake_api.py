@@ -245,6 +245,7 @@ class FakeApi:
         self.usage_events: dict[str, dict] = {}   # event_id -> event, as the server keeps one per id
         self.share_conversations = None   # what the licence refresh answers as share_conversations; None: absent
         self.refresh_delay = 0.0          # seconds each licence refresh waits before it is answered (a slow link)
+        self.refresh_arrived = None       # called (no arguments) as a licence refresh arrives, before its delay
         self.conversations_answer = None  # (HTTP status, error code) for POST /v1/conversations; None: 200
         self.conversations_bodies: list[bytes] = []   # every POST /v1/conversations body exactly as it arrived
         self.shared_messages: dict[str, dict] = {}    # event_id -> message, one per id
@@ -855,6 +856,8 @@ class FakeApi:
             self.nonces[nonce] = {"iid": installation_id, "exp": self.now() + 300, "used": False}
             return self._send(h, 200, {"nonce": nonce, "expires_at": iso(self.now() + 300)})
         if route == ["licence", "refresh"] and method == "POST":
+            if self.refresh_arrived:
+                self.refresh_arrived()
             if self.refresh_delay:
                 time.sleep(self.refresh_delay)
             optional = {"engine_version": _semver, "client_version": _semver, "plugin_version": _semver, "host": _slug}
