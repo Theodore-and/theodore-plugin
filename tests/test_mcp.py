@@ -941,6 +941,45 @@ class InputClosedAfterTheFirstList(unittest.TestCase):
         self.assertFalse([t for t in threading.enumerate() if t.name == "relay-first-list"])
 
 
+class InputClosedWhileWritingReply(unittest.TestCase):
+    def test_close_waits_for_a_finishing_reply_to_flush(self):
+        import io
+        import threading
+
+        from theodore_client import mcp
+
+        flushing = threading.Event()
+        drained = threading.Event()
+        closed = threading.Event()
+
+        class Output(io.BytesIO):
+            def flush(self):
+                flushing.set()
+                drained.wait(5)
+                super().flush()
+
+        relay = mcp.Relay(Output(), Path.cwd())
+        relay.pending["1"] = mcp._Pending(1, "pptx", None, False)
+        writer = threading.Thread(target=relay.on_frame, args=({"t": "done", "id": "1", "exit": 3},), daemon=True)
+
+        def close():
+            relay.close()
+            closed.set()
+
+        writer.start()
+        self.addCleanup(writer.join, 5)
+        self.assertTrue(flushing.wait(5))
+        closer = threading.Thread(target=close, daemon=True)
+        closer.start()
+        self.addCleanup(closer.join, 5)
+        try:
+            self.assertFalse(closed.wait(0.1), "the relay closed while its reply was still flushing")
+        finally:
+            drained.set()
+        self.assertTrue(closed.wait(5))
+        self.assertEqual(json.loads(relay.out.getvalue())["result"]["_meta"]["exitCode"], 3)
+
+
 class HeldBounds(unittest.TestCase):
     """What the service's texts hold (service/texts.py, contract C6): bodies in memory only, bounded in bytes, least
     recently used first; an item larger than the bound is not held; a refusal empties it (tests/test_texts.py)."""
