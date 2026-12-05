@@ -63,8 +63,8 @@ set "PIN_API_BASE=https://api.theodoreand.ai"
 set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
-set "PIN_CLIENT_VERSION=0.5.19"
-set "PIN_CLIENT=client/client-0.5.19.tar f510a5cf4c4ddcf9e007ee6e1f3e9e983d5707122749e2e9d4b888a2607460cd"
+set "PIN_CLIENT_VERSION=0.5.20"
+set "PIN_CLIENT=client/client-0.5.20.tar e1debaeb20377ddcb3a58e4e618571c01060bf1a825b623387ed02805d4790ec"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 

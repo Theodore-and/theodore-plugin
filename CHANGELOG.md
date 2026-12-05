@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.20
+
+- On Windows in Git Bash, Theodore's commands and the start of a session no longer wait on a network folder that
+  does not answer: the launcher leaves network entries out of its search path and starts its own programs by path.
+
 ## 0.5.19
 
 - On Windows, set-up and Theodore's commands work for a profile folder named in any script (Arabic, Cyrillic,
