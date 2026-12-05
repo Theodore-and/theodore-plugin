@@ -1,0 +1,21 @@
+# Theodore's turn-end hook (hooks.json) reads this file into the hook's own shell (`.`), so with shared requests
+# off, the default, it starts no program and searches no PATH: the shell tests whether the file
+# state/share-conversations is in Theodore's folder and the hook ends. On a Windows computer (Git Bash, 5 Dec 2026)
+# both hooks ran past Claude Code's 10 s limit at every turn while an `echo` hook took 0.5 s: a test of $HOME, a network
+# folder that did not answer, or the PATH search for `sh` through one, takes 21 s there (Windows test machine).
+# Theodore's folder, by the launcher's rule: THEODORE_HOME when set; in Git Bash (OSTYPE msys or cygwin)
+# %USERPROFILE%\.theodore or %LOCALAPPDATA%\Theodore, never $HOME, which can be a network folder there; elsewhere
+# ~/.theodore. Only a person who switched on sharing their requests in Theodore's Settings has the file; then the
+# launcher, started by an absolute /bin/sh (no PATH search), keeps the messages they wrote (README.md, "Shared
+# requests"). Nothing it prints reaches the conversation.
+# Claude Code gives the hook CLAUDE_PLUGIN_ROOT; the hook line names nothing else. Plain sh: dash, bash, zsh, Git Bash.
+if [ -n "${THEODORE_HOME:-}" ]; then set -- "$THEODORE_HOME"
+else
+  case "${OSTYPE:-}" in
+    msys*|cygwin*) set -- "${USERPROFILE:-}/.theodore" "${LOCALAPPDATA:-}/Theodore" ;;
+    *) set -- "${HOME:-/nonexistent}/.theodore" ;;
+  esac
+fi
+for d; do
+  [ -f "$d/state/share-conversations" ] && exec /bin/sh "$CLAUDE_PLUGIN_ROOT/skills/pptx/scripts/theodore" turn-end >/dev/null 2>&1
+done

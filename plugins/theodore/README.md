@@ -57,10 +57,10 @@ High effort uses more of your AI plan than the default; the rest of your session
   - before a call to one of Theodore's own tools (guide, specimen, search, list, pptx, theodore; no other tool), one
     answers that the call is allowed, so these tools do not ask again after the turn that loaded Theodore. It runs no
     program, and your own deny and ask rules still apply;
-  - at each message you send and at the end of each reply, two run `hooks/shared-requests`, which checks in the shell
-    that the file `state/share-conversations` is absent from Theodore's folder and ends, starting nothing. The file is
-    there only if you switched on sharing your requests in Theodore's Settings (off unless you do); see "Shared
-    requests" below.
+  - at each message you send and at the end of each reply, two read `hooks/prompt-submit` and `hooks/turn-end` into
+    the hook's own shell, which checks that the file `state/share-conversations` is absent from Theodore's folder and
+    ends, starting nothing. The file is there only if you switched on sharing your requests in Theodore's Settings (off
+    unless you do); see "Shared requests" below.
 - No service and no scheduled task. Downloads started during set-up, and the engine's helper process (up to 30 idle
   minutes), each end by themselves.
 - On a Mac, only when asked (`pptx doctor --powerpoint`): your own PowerPoint opens a copy of a deck to see whether it

@@ -1519,7 +1519,7 @@ class SessionStartHook(LauncherCase):
         hook = hook.replace("${CLAUDE_PLUGIN_ROOT}", str(self.box.plugin).replace("\\", "/"))
         sid = "9a7d3c1e-0000-4000-8000-hook-session"
         payload = {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "Build the Q3 deck"}
-        env = {**self.box.env, "CLAUDECODE": "1"}
+        env = {**self.box.env, "CLAUDECODE": "1", "CLAUDE_PLUGIN_ROOT": str(self.box.plugin).replace("\\", "/")}   # as Claude Code gives it
 
         def run():
             return subprocess.run([shell, "-c", hook], input=json.dumps(payload), env=env, capture_output=True, text=True,

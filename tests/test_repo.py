@@ -403,32 +403,49 @@ class HostLimits(unittest.TestCase):
         self.assertNotIn("skill", claude["description"].lower(), "the listing's short description is public copy")
 
     def test_the_one_hook_runs_session_start_after_a_compaction_or_a_resume_only(self):
-        self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json", "shared-requests"])
+        self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json", "prompt-submit", "turn-end"])
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"])
-        # The prompt hook (metrics v2, shared requests): every prompt of every session runs it, so off it is the shell's
-        # own test of one file and nothing else (tests/test_conversations.py runs it); on, the launcher's prompt-submit,
-        # whose output never reaches the conversation. PowerShell (no Git Bash) fails `sh` and still ends with exit 0.
+        # The prompt hook (metrics v2, shared requests): every prompt of every session runs it, so off it is the hook
+        # shell's own test of one file and nothing else (tests/test_conversations.py runs it); on, the launcher's
+        # prompt-submit, whose output never reaches the conversation.
         prompt = hooks["UserPromptSubmit"]
         self.assertEqual(len(prompt), 1)
         self.assertNotIn("matcher", prompt[0])
         line = prompt[0]["hooks"][0]["command"]
         # Claude's directory (pre-submission checklist): a hook's command names each path in full from
         # ${CLAUDE_PLUGIN_ROOT}, with no other variable, substitution, wildcard or inline program (`sh -c`), else it blocks.
-        self.assertEqual(line, 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/shared-requests" "${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore" '
-                               'prompt-submit; exit 0')
+        # 5 Dec 2026 (Windows, Git Bash): both hooks ran past the 10 s limit at every turn where an `echo` hook took 0.5 s;
+        # a test of a $HOME that is a network folder not answering, or a PATH search for `sh` through one, takes 21 s. So
+        # the line reads its file into the hook's own shell (`.`): no program, no PATH, and in Git Bash no $HOME.
+        self.assertEqual(line, '. "${CLAUDE_PLUGIN_ROOT}/hooks/prompt-submit"; exit 0')
         self.assertEqual(line.replace("${CLAUDE_PLUGIN_ROOT}", "").count("$"), 0)
-        script = (PLUGIN / "hooks" / "shared-requests").read_text()
-        self.assertIn("state/share-conversations", script)
-        self.assertIn('exec sh "$1" "$2" >/dev/null 2>&1', script)
-        self.assertNotIn("..", script, "nothing outside the plugin, and nothing a directory check reads as climbing out")
-        self.assertNotIn("python", script.lower())
+        self.assertEqual(prompt[0]["hooks"][0]["timeout"], 10)
+        # Bash only (Git Bash on Windows, sh elsewhere): without Git Bash, Claude Code would run an unpinned line in
+        # PowerShell, which hands the file to Windows' "Open with" box at every turn (rig, 5 Dec 2026). Pinned to bash
+        # there, Claude Code says the hook needs Git Bash and runs nothing; with no Git Bash nothing could share anyway.
+        self.assertEqual(prompt[0]["hooks"][0]["shell"], "bash")
         # The turn-end hook (0.5.10): the same shell test, then the launcher's turn-end, which looks up in Claude Code's
         # transcript who sent the turns waiting.
         stop = hooks["Stop"]
         self.assertEqual(len(stop), 1)
         self.assertNotIn("matcher", stop[0])
         self.assertEqual(stop[0]["hooks"][0]["command"], line.replace("prompt-submit", "turn-end"))
+        self.assertEqual({k: v for k, v in stop[0]["hooks"][0].items() if k != "command"},
+                         {k: v for k, v in prompt[0]["hooks"][0].items() if k != "command"})
+        scripts = {verb: (PLUGIN / "hooks" / verb).read_text() for verb in ("prompt-submit", "turn-end")}
+        self.assertEqual(scripts["prompt-submit"].replace("prompt-submit", "turn-end"), scripts["turn-end"], "one text, two verbs")
+        for verb, script in scripts.items():
+            self.assertIn("state/share-conversations", script)
+            self.assertIn(f'exec /bin/sh "$CLAUDE_PLUGIN_ROOT/skills/pptx/scripts/theodore" {verb} >/dev/null 2>&1', script)
+            self.assertNotIn("..", script, "nothing outside the plugin, and nothing a directory check reads as climbing out")
+            self.assertNotIn("python", script.lower())
+            code = [l for l in script.splitlines() if not l.lstrip().startswith("#")]
+            # builtins only on the way to the test: no command substitution, and the one program, the launcher, is
+            # started by an absolute path only once the file is found
+            self.assertFalse([l for l in code if "$(" in l or "`" in l], "no command substitution")
+            self.assertEqual([l for l in code if "exec" in l], [l for l in code if "share-conversations" in l and "exec" in l])
+            self.assertNotIn("$HOME", "".join(l for l in code if "msys" in l), "Git Bash: never HOME, which can be a network folder")
         self.assertEqual(len(hooks["SessionStart"]), 1)
         entry = hooks["SessionStart"][0]
         self.assertEqual(sorted(entry["matcher"].split("|")), ["compact", "resume"])

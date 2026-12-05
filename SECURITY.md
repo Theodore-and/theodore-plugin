@@ -11,7 +11,7 @@ installer's are in `install/`.
   (`hooks/hooks.json`): one runs the launcher's `session-start` when Claude Code compacts or resumes a conversation
   (see "The session note" below); the other two run at each message you send and at the end of each of Claude's
   replies, and start the launcher's `prompt-submit` and `turn-end` only when you chose to share your requests (see
-  "Shared requests" below). Otherwise they only check, in the shell (`hooks/shared-requests`), that the file
+  "Shared requests" below). Otherwise they only check, in the hook's own shell (`hooks/prompt-submit`, `hooks/turn-end`), that the file
   `state/share-conversations` is absent, and end. A fourth runs before a call to one of Theodore's own tools (its server's guide, specimen, search,
   list, pptx and theodore; never Bash, file edits or another server's tools) and prints that the call is allowed, so
   that they do not ask for permission again in a later turn; it starts no program, and your own deny or ask rules for
