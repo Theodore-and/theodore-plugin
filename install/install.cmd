@@ -462,7 +462,7 @@ set "RC=%ERRORLEVEL%"
 goto :finish
 :limit_last
 rem Report the service's refusal instead of starting a browser sign-in. As install.sh.
-"%PY%" -I "%HOME_DIR%\client\%CV%" login --refused "%%LIMIT_REFUSED%%"
+"%PY%" -I "%HOME_DIR%\client\%CV%" login --refused "%LIMIT_REFUSED%"
 set "RC=%ERRORLEVEL%"
 goto :finish
 

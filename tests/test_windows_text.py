@@ -240,36 +240,22 @@ class BatchFiles(unittest.TestCase):
                     continue
                 self.assertIsNone(re.search(r'\bcall "%[A-Za-z_]+%', line, re.I), f"{path.name}:{n}: {line}")
 
-    def test_install_cmd_waits_in_codex_as_install_sh(self):
-        """Lane CHATGPT's Codex install wait, the same in install.cmd: 540 s by default under CODEX_THREAD_ID, a line a
-        minute while it waits, and, still downloading, OK with nothing to poll (only when every assistant was registered)."""
-        cmd = (support.ROOT / "install" / "install.cmd").read_text(encoding="utf-8")
-        self.assertIn('set "SETUP_WAIT_DEFAULT=180"\nif defined CODEX_THREAD_ID set "SETUP_WAIT_DEFAULT=540"', cmd.replace("\r\n", "\n"))
-        self.assertIn("set /a SETUP_STEP=60", cmd)
-        self.assertIn("theodore-install: still downloading (!SETUP_NOW!); this installer waits at most !SETUP_LEFT! s more, "
-                      "then the download goes on by itself", cmd)
-        ok = cmd.index("echo THEODORE OK: Theodore is installed and signed in; the rest of its runtime and its engine finish "
-                       "downloading by themselves in the background")
-        self.assertLess(cmd.index('if not "%HOSTS_RC%"=="0" goto :doctor_in_progress'), ok)
-        # Lane ONBOARD: first the client's welcome (only when every assistant was registered); the lines below are what
-        # is left when it cannot be given.
-        welcome = cmd.index('set "WELCOME_ARG=--downloading"\ncall :welcome\nif not errorlevel 1 goto :finish')
-        self.assertLess(welcome, ok)
-        self.assertLess(cmd.index('set "WELCOME_ARG="\ncall :welcome\nif not errorlevel 1 goto :finish'),
-                        cmd.index("echo THEODORE OK: Theodore is ready (the check above)."))
-        self.assertIn('\n:welcome\n', cmd)
-        self.assertIn('if not "%HOSTS_RC%"=="0" exit /b 1\ncall "%%T%%" welcome %WELCOME_ARG% >"%WORK%\\welcome.txt"', cmd)
-        self.assertIn("echo NEXT: run nothing more now, neither doctor nor this installer: the download needs no command. "
-                      "Tell the user to start a new session and ask for a deck.", cmd)
-        self.assertLess(ok, cmd.index("echo THEODORE SETUP_IN_PROGRESS: Theodore is installed;"))
-        # Ready in Codex: the deck goes to a new session (Codex loads the tool and the rules when a session starts).
-        sentence = (" If they ask for a deck in this session anyway, ask them to start a new session first: Codex loads Theodore's "
-                    "tool and permissions only when a session starts, so here each Theodore command would ask for approval.")
-        self.assertEqual(2, cmd.count(sentence))
-        ready = cmd.index("echo THEODORE OK: Theodore is ready (the check above).")
-        self.assertLess(cmd.index(":doctor_shown"), ready)
-        self.assertLess(cmd.index('if not "%HOSTS_RC%"=="0" goto :hosts_left'), ready)
-        self.assertIn("echo TELL THE USER: Theodore is ready. Start a new session and ask for your deck there.", cmd)
+    def test_install_cmd_registers_before_detached_setup_and_uses_the_client_welcome(self):
+        """The same ending serves Codex and the other assistants, including while the job is still downloading."""
+        cmd = self.FILES[0].read_text(encoding="ascii")
+        self.assertIn("WaitForExit(350000)", cmd)
+        register = cmd.index(" hosts register --local ")
+        setup = cmd.index(" setup --background ")
+        welcome = cmd.index(" welcome %WELCOME_ARG%")
+        self.assertLess(register, setup)
+        self.assertLess(setup, welcome)
+        ending = cmd[setup:welcome]
+        self.assertIn('if "%RC%"=="0" goto :signed_in', ending)
+        self.assertIn('if not "%RC%"=="67" (\n  type "%WORK%\\setup.txt"\n  goto :finish\n)', ending)
+        self.assertIn('set "WELCOME_ARG=--downloading"', ending)
+        self.assertIn(':signed_in\nif not "%HOSTS_RC%"=="0" goto :hosts_left', ending)
+        self.assertNotRegex(cmd, r"SETUP_WAIT|setup --wait|status --wait")
+        self.assertNotIn("CODEX_THREAD_ID", cmd[register:welcome])
 
     def test_the_batch_files_are_ascii(self):
         for path in self.FILES:
@@ -789,7 +775,10 @@ class InstallCmdComputerLimit(unittest.TestCase):
                       r'move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"', text)
         self.assertIn('if "%HTTP%"=="409" if not defined LIMIT_REFUSED goto :code_filter', text)
         self.assertIn(":sign_in_last\nif defined LIMIT_REFUSED goto :limit_last\n", text)
-        self.assertIn('call "%%T%%" login --refused "%%LIMIT_REFUSED%%"', text)
+        ending = text.split("\n:limit_last\n", 1)[1].split("\nrem ===", 1)[0]
+        self.assertIn(r'"%PY%" -I "%HOME_DIR%\client\%CV%" login --refused "%LIMIT_REFUSED%"', ending)
+        self.assertIn('set "RC=%ERRORLEVEL%"\ngoto :finish', ending)
+        self.assertNotIn("login --start", ending)
         self.assertIn('set "LIMIT_REFUSED="', text)
         self.assertIn('if "%HTTP%"=="000" if "%CRC%"=="7" goto :code_unreachable', text)
         self.assertIn('if "%HTTP:~0,1%"=="5" goto :code_service_failed', text)
@@ -803,6 +792,31 @@ class InstallCmdComputerLimit(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "requires Windows cmd.exe and findstr.exe")
 class InstallCmdRefusalResponses(unittest.TestCase):
+    def test_the_saved_refusal_reaches_the_client_through_a_quoted_path(self):
+        text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
+        branch = text.split("\n:limit_last\n", 1)[1].split("\nrem ===", 1)[0]
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            work = home / "work 50%off"
+            work.mkdir()
+            refusal = work / "activation.refused"
+            refusal.write_text('{"error":"test-refusal"}', encoding="ascii")
+            client = home / "client" / "test"
+            client.mkdir(parents=True)
+            (client / "__main__.py").write_text(
+                'import json, sys\nfrom pathlib import Path\n'
+                'assert sys.argv[1:3] == ["login", "--refused"]\n'
+                'assert len(sys.argv) == 4 and json.loads(Path(sys.argv[3]).read_text())["error"] == "test-refusal"\n'
+                'raise SystemExit(70)\n', encoding="ascii",
+            )
+            script = home / "refusal.cmd"
+            script.write_text('@echo off\nsetlocal DisableDelayedExpansion\n' + branch + '\n:finish\nexit /b %RC%\n',
+                              encoding="ascii", newline="\r\n")
+            result = subprocess.run(support.cmd_command(str(script)), capture_output=True, text=True, timeout=10,
+                                    env={**os.environ, "PY": sys.executable, "HOME_DIR": folder, "CV": "test",
+                                         "LIMIT_REFUSED": str(refusal)})
+            self.assertEqual(result.returncode, 70, result.stdout + result.stderr)
+
     def test_service_error_fields_in_an_unterminated_response(self):
         text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
         branches = text[text.index("\n:code_refused\n"):text.index("\n:no_safe_folder\n")]
