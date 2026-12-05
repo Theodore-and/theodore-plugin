@@ -54,7 +54,7 @@ def main() -> int:
     args = sys.argv[1:]
     procs = max(1, int(args[0])) if args else 4
     lists: dict[str, set[str]] = {"--only": set(), "--split": set()}
-    part = None
+    share = None
     cur = None
     rest = iter(args[1:])
     for a in rest:
@@ -62,7 +62,7 @@ def main() -> int:
             k, n = (int(x) for x in next(rest).split("/"))
             if not 1 <= k <= n:
                 raise SystemExit(f"par_unittest: --part {k}/{n}: k must be 1 to n")
-            part = (k, n)
+            share = (k, n)
             cur = None
         elif a in lists:
             cur = a
@@ -100,8 +100,8 @@ def main() -> int:
         else:
             units.append((m, size, [f"{prefix}{m}"]))
     order = sorted(units, key=lambda u: (-u[1], u[0]))
-    if part:
-        k, n = part
+    if share:
+        k, n = share
         load, mine = [0] * n, []
         for u in order:                      # longest first, each into the lightest part (ties: the lower part)
             best = min(range(n), key=lambda i: (load[i], i))
@@ -152,8 +152,8 @@ def main() -> int:
             bad.append(name)
     ok = not bad and ran == expected
     if ran != expected:
-        print(f"par_unittest: the units ran {ran} tests, {'this part holds' if part else 'discovery lists'} {expected}", flush=True)
-    where = f"part {part[0]}/{part[1]}: ran {ran} of the {len(discovered)} tests discovered; " if part else ""
+        print(f"par_unittest: the units ran {ran} tests, {'this part holds' if share else 'discovery lists'} {expected}", flush=True)
+    where = f"part {share[0]}/{share[1]}: ran {ran} of the {len(discovered)} tests discovered; " if share else ""
     print(f"par_unittest: {where}{len(out)} units, ran {ran} tests in {wall:.0f} s (wall), failures {fails}, errors {errors}, "
           f"skipped {skipped}: {'OK' if ok else 'FAILED ' + ' '.join(bad)}", flush=True)
     return 0 if ok else 1

@@ -172,6 +172,11 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   tpid=$!
   wait "$dpid"; rc=$?
   kill "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
+  # On a Linux host the container's chown to its tester user leaves the folders to that uid, which is not this user
+  # (on this Mac, Docker's file sharing maps them back): they come back to this user, so the results can be written.
+  if [ "$(uname -s)" = Linux ] && { [ ! -w "$OUT/$name" ] || [ ! -w "$CACHE" ]; }; then
+    sudo -n chown -R "$(id -u):$(id -g)" "$OUT/$name" "$CACHE" 2>/dev/null || say "$name: the container's files are not this user's (no sudo)"
+  fi
   return $rc
 }
 emulated() { # docker-platform: true when this Mac would run that platform's containers emulated

@@ -11,7 +11,7 @@
 # groups whose number modulo n is k, so the n machines together run every test once; its shim and runtime results are
 # its part's. -Parts 1 (the default) is the whole run, as before.
 param([string]$Release, [string]$File, [string]$Sha256, [string]$Mode = '', [int]$Part = 0, [int]$Parts = 1)
-if ($Parts -lt 1 -or $Part -lt 0 -or $Part -ge $Parts) { throw "-Part $Part -Parts $Parts: need 0 <= Part < Parts" }
+if ($Parts -lt 1 -or $Part -lt 0 -or $Part -ge $Parts) { throw "-Part $($Part) -Parts $($Parts) needs 0 <= Part < Parts" }
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $base = 'C:\theodore-ci'
