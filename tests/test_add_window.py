@@ -81,11 +81,9 @@ class TheSetUpsAddWindow(AppCase):
     @APP_ONLY
     def test_a_person_in_a_terminal_gets_the_window_and_the_presses_too(self):
         self.app()
-        # Make the chat-mode handoff take longer than the app's four-second settling time.
-        Path(self.opener["THEODORE_TEST_BROWSER"]).write_text(
-            f'#!/bin/sh\nif [ "$1" = "{CHAT_MODE}" ]; then /bin/sleep 6; fi\necho "$1" >> "{self.log}"\n'
-        )
-        result = self.client("welcome", env=self.opener)
+        # Exercise the installer's welcome during detached setup. The handoff contract is checked
+        # with a mocked opener below, so this test needn't spend the real opener's timeout budget.
+        result = self.client("welcome", "--downloading", env=self.opener)
         self.assertEqual(result.returncode, 0)
         self.assertIn(f"{STEPS} ({LINK} if it did not open)", result.stdout.splitlines()[-1])
         self.assertOpenedOnce()
