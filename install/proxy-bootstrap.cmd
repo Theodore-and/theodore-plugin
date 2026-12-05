@@ -15,7 +15,7 @@ if not defined PX_POLICY (
 )
 set "PX_SCRIPT=@@WIN_HELPER@@"
 rem Keep the destination in the environment, never interpolate it into executable PowerShell.
-for /f "delims=" %%P in ('""%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "@@WIN_COMMAND@@" 2^>nul"') do call :proxy_route_line "%%P"
+for /f "delims=" %%P in ('""%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "@@WIN_COMMAND@@" 2>nul"') do call :proxy_route_line "%%P"
 if "%PX_ROUTE%"==" DIRECT" set "PX_ROUTE="
 if not defined PX_ROUTE if not defined PX_STATUS set "PX_STATUS=FAILED"
 set "PX_SCRIPT="
@@ -24,14 +24,14 @@ exit /b 0
 :proxy_policy
 set "PX_POLICY="
 set "PX_KEY=HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-for /f "tokens=1,2,*" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%" 2^>nul"') do (
+for /f "tokens=1,2,*" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%" 2>nul"') do (
   if /i "%%P"=="ProxyEnable" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
   if /i "%%P"=="AutoDetect" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
   if /i "%%P"=="AutoConfigURL" if /i "%%Q"=="REG_SZ" if not "%%R"=="" set "PX_POLICY=1"
 )
 if defined PX_POLICY exit /b 0
 rem WinINET normally stores the auto-detect bit in DefaultConnectionSettings.
-for /f "tokens=2,3" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%\Connections" /v DefaultConnectionSettings 2^>nul"') do if /i "%%P"=="REG_BINARY" call :proxy_flags %%Q
+for /f "tokens=2,3" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%\Connections" /v DefaultConnectionSettings 2>nul"') do if /i "%%P"=="REG_BINARY" call :proxy_flags %%Q
 if defined PX_POLICY exit /b 0
 rem The WinHTTP dump uses command names even on localized versions of Windows. Never run the output.
 "%SYS32%\netsh.exe" winhttp dump 2>nul | "%SYS32%\findstr.exe" /i /r /c:"^[ ]*set proxy " /c:"^[ ]*set advproxy " >nul && set "PX_POLICY=1"

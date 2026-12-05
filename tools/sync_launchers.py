@@ -278,7 +278,7 @@ def windows_first_hop(url: str, file: str, *, cmd_after: str = "") -> tuple[str,
         'if($rc){' + ("[IO.File]::Delete($f); " if page else "") +
         f'[Console]::Error.WriteLine("Theodore could not download from {host}."); exit $rc}}'
     )
-    transfer = f'-o %I %U 2>"{err}"'
+    transfer = f'-o %I "%U" 2>"{err}"'
     report = f"echo Theodore could not download from {host}. 1>&2 & cmd /d /c exit 1"
     native = (
         'set "TH_URL=%~U" & set "TH_FILE=%~I" & '
@@ -288,7 +288,9 @@ def windows_first_hop(url: str, file: str, *, cmd_after: str = "") -> tuple[str,
         clear = 'set "TH_URL=" & set "TH_FILE=" & cmd /d /c exit'
         native += f" & if errorlevel 1 ({clear} 1) else ({clear} 0)"
     cmd = (
-        f'for %I in ("{dest}") do for %U in ("{url}") do ('
+        # `for /f` binds the URL as a string: a plain `for` set treats `?` and `*` as wildcards, so the page URL's
+        # `?code=` matched no file and the line ran nothing (rig proof, 5 Dec 2026).
+        f'for %I in ("{dest}") do for /f "delims=" %U in ("{url}") do ('
         '(if not exist "%~dpI." mkdir "%~dpI") & set "TH_RETRY=" & '
         + ('(if exist %I del /q %I) & ' if page else "")
         + f'(({WINDOWS_CURL} {transfer} || ('

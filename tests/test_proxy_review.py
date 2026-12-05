@@ -233,9 +233,9 @@ class WindowsFirstHop(unittest.TestCase):
                 line = raw.replace("{{SHA256_INSTALL_CMD}}", "0123456789abcdef" * 4)
                 line = line.replace("{{ACTIVATION_CODE}}", CODE)
                 line = line.replace("%LOCALAPPDATA%", profile).replace("%SystemRoot%", r"C:\Windows")
-                filename, url = re.search(r'for %I in \("([^"]+)"\) do for %U in \("([^"]+)"\)', line).groups()
+                filename, url = re.search(r'for %I in \("([^"]+)"\) do for /f "delims=" %U in \("([^"]+)"\)', line).groups()
                 expanded = {"%I": f'"{filename}"', "%~I": filename, "%~dpI": filename.rsplit("\\", 1)[0] + "\\",
-                            "%U": f'"{url}"', "%~U": url}
+                            "%U": url, "%~U": url}
                 line = re.sub(r"%~dpI|%~I|%~U|%I|%U", lambda match: expanded[match[0]], line)
                 self.assertLessEqual(len(line), 8191, f"expanded cmd length {len(line)}")
                 self.assertIn(r'%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe', raw)
@@ -267,6 +267,36 @@ function Invoke-WebRequest {
                         self.assertEqual(target.read_bytes(), b"\x01\x02\x03")
                     else:
                         self.assertFalse(target.exists())
+
+    def test_cmd_first_hops_bind_the_url_as_a_string(self):
+        # Rig proof, 5 Dec 2026: in a plain `for %U in ("...")` set, `?` and `*` are file wildcards. The page URL's
+        # `?code=` matched no file, so the published cmd page download ran nothing and still exited 0.
+        for raw in published()[2:]:
+            with self.subTest(installer="certutil" in raw):
+                for match in re.finditer(r'\bfor (/f "delims=" )?%(\w) in \(("[^"]*")\)', raw):
+                    if not match.group(1):
+                        self.assertNotRegex(match.group(3), r"[?*]", f"for %{match.group(2)} set holds a wildcard")
+                self.assertIn('for /f "delims=" %U in ("https://theodoreand.ai/install', raw)
+
+    @unittest.skipUnless(os.name == "nt", "runs the published command in cmd.exe")
+    def test_published_cmd_page_download_runs_with_a_code_in_the_url(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            trace = folder / "trace"
+            page = published()[2].replace("{{ACTIVATION_CODE}}", CODE)
+            # curl stands in for itself: it records its URL argument and writes the page
+            fixture = folder / "curl-stand-in.py"
+            fixture.write_text("import os, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+                               "Path(os.environ['TH_TRACE']).write_text(args[args.index('-o') + 2])\n"
+                               "Path(args[args.index('-o') + 1]).write_text('page')\n", encoding="ascii")
+            page = page.replace("curl.exe", '"%TH_TEST_PY%" "%TH_TEST_SCRIPT%"', 1)
+            env = {**os.environ, "LOCALAPPDATA": str(folder), "TH_TRACE": str(trace),
+                   "TH_TEST_PY": sys.executable, "TH_TEST_SCRIPT": str(fixture)}
+            cmd = subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/v:off", "/c"]) + f' "{page}"'
+            result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(trace.read_text(), f"https://theodoreand.ai/install.md?code={CODE}")
+            self.assertEqual((folder / "Theodore-install" / "install.md").read_text(), "page")
 
     @unittest.skipUnless(os.name == "nt", "runs the published command in cmd.exe")
     def test_published_cmd_first_hop_retries_only_route_failures(self):
@@ -607,3 +637,58 @@ class MacSlowBlockPage(unittest.TestCase):
                 release.set()
                 server.shutdown()
                 worker.join()
+
+
+class BatchProxyPolicy(unittest.TestCase):
+    """Rig proof, 5 Dec 2026: the batch policy check's `for /f ('""reg.exe" ... 2^>nul"')` kept its caret (it is inside
+    the outer quotes when cmd parses the `for`), so reg.exe received `2>nul` as an argument, answered "Invalid syntax"
+    and every user WinINET setting (manual proxy, PAC, auto-detect) read as no policy: install.cmd and the launchers
+    went direct behind a proxy-only network."""
+
+    SOURCES = (ROOT / "install" / "proxy-bootstrap.cmd", ROOT / "install" / "install.cmd",
+               support.LAUNCHER_DIR / "theodore.cmd", support.PLUGIN / "skills" / "deck-design" / "scripts" / "theodore.cmd")
+
+    def test_outer_quoted_for_commands_keep_their_redirections_live(self):
+        for source in self.SOURCES:
+            for number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
+                for command in re.findall(r"in \('(\"\".*?)'\) do", line):
+                    with self.subTest(source=source.name, line=number):
+                        self.assertNotIn("^>", command, "a caret inside the outer quotes reaches the command as text")
+
+    @unittest.skipUnless(os.name == "nt", "runs the batch policy check against the real reg.exe")
+    def test_batch_policy_check_reads_user_proxy_settings(self):
+        import winreg
+        for source in self.SOURCES[1:3]:
+            text = source.read_text(encoding="utf-8").replace("\r\n", "\n")
+            start = text.index("\n:proxy_policy\n") + 1
+            end = text.index("\n:", text.index("\n:proxy_flags\n") + 2) + 1
+            labels = text[start:end]
+            key = rf"Software\TheodoreProxyPolicyTest-{os.getpid()}"
+            labels = labels.replace(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings", "HKCU\\" + key)
+            labels = re.sub(r'(?m)^"%SYS32%\\netsh\.exe" winhttp dump.*$', "rem machine WinHTTP not read here", labels)
+            script = ('@echo off\nset "SYS32=%SystemRoot%\\System32"\ncall :proxy_policy\n'
+                      'echo POLICY=[%PX_POLICY%]\nexit /b 0\n' + labels)
+            settings = {
+                "none": [],
+                "manual": [("ProxyEnable", winreg.REG_DWORD, 1), ("ProxyServer", winreg.REG_SZ, "127.0.0.1:3128")],
+                "pac": [("AutoConfigURL", winreg.REG_SZ, "http://127.0.0.1:8765/p.pac")],
+                "detect": [(r"Connections\DefaultConnectionSettings", winreg.REG_BINARY,
+                            bytes([0x46, 0, 0, 0, 2, 0, 0, 0, 0x09, 0, 0, 0]) + bytes(32))],
+            }
+            for name, values in settings.items():
+                with self.subTest(source=source.name, settings=name), tempfile.TemporaryDirectory() as temp:
+                    try:
+                        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as root:
+                            winreg.SetValueEx(root, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+                            for value_name, kind, value in values:
+                                folder, _, leaf = value_name.rpartition("\\")
+                                with winreg.CreateKey(root, folder) if folder else winreg.OpenKey(root, "", 0, winreg.KEY_WRITE) as target:
+                                    winreg.SetValueEx(target, leaf, 0, kind, value)
+                        batch = Path(temp, "policy.cmd")
+                        batch.write_bytes(script.replace("\n", "\r\n").encode("ascii"))
+                        result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", str(batch)], capture_output=True,
+                                                text=True, timeout=30)
+                        self.assertNotIn("Invalid syntax", result.stdout + result.stderr)
+                        self.assertIn("POLICY=[]" if name == "none" else "POLICY=[1]", result.stdout, result.stderr)
+                    finally:
+                        subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)
