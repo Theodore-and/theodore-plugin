@@ -123,7 +123,7 @@ def user_message(cause: str, host: str, issuer: str = "", page: str = "", *, evi
     return f"{text} The steps for your company's administrators are at {page}." if page else text
 
 
-def proxy_detail(host: str, cause: str, server: str = "", status: int = 0, config: str = "") -> str:
+def proxy_detail(host: str, cause: str, server: str = "", status: int = 0, config: str = "", *, reason: str = "") -> str:
     if config:
         return f"{host} via proxy configuration {config}"
     route = f"{host} via proxy {server}" if server else host
@@ -131,5 +131,9 @@ def proxy_detail(host: str, cause: str, server: str = "", status: int = 0, confi
         during = " during CONNECT" if cause == "WEB_FILTER" else ""
         return f"{route} (HTTP {status}){during}"
     if cause == "NETWORK":
+        if reason == "refused":
+            return f"{route} (connection refused)"
+        if reason == "dns":
+            return f"{route} (proxy name resolution failed)"
         return f"{route}: the proxy route could not be established"
     return route

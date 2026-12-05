@@ -4,9 +4,11 @@ from __future__ import annotations
 import base64
 import contextlib
 import email.parser
+import errno
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,18 +17,28 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import proxy
+from . import network_diagnosis, proxy
 
 
 class ProxyFailure(OSError):
-    def __init__(self, cause="NETWORK", server="", *, status=0, preconnect=False, config="", resolution=False):
+    def __init__(self, cause="NETWORK", server="", *, status=0, preconnect=False, config="", resolution=False,
+                 reason="", detail=""):
         super().__init__(cause)
         self.cause, self.server, self.status = cause, server, status
         self.preconnect, self.config, self.resolution = preconnect, config, resolution
+        self.reason, self.detail = reason, detail
 
 
 class AuthUnavailable(ProxyFailure):
     pass
+
+
+def connection_reason(error):
+    if isinstance(error, socket.gaierror):
+        return "dns"
+    if isinstance(error, ConnectionRefusedError) or getattr(error, "errno", None) == errno.ECONNREFUSED:
+        return "refused"
+    return ""
 
 
 class Response:
@@ -58,7 +70,7 @@ def _spec(req, deadline, limit, error_limit):
 
 
 @contextlib.contextmanager
-def mac_exchange(req, selected, deadline, limit, error_limit, env, *, dictionary=None, config_host=""):
+def mac_exchange(req, selected, deadline, limit, error_limit, env, *, dictionary=None, config_host="", expected=None):
     spec = _spec(req, deadline, limit, error_limit)
     if selected:
         parts = urlsplit(selected)
@@ -68,25 +80,63 @@ def mac_exchange(req, selected, deadline, limit, error_limit, env, *, dictionary
         spec["proxyDictionary"] = dictionary
     server = proxy.endpoint(selected)
     with tempfile.TemporaryDirectory(prefix="theodore-proxy-") as folder:
-        src, body, result = (Path(folder) / name for name in ("request", "body", "result"))
+        src, body, result, head = (Path(folder) / name for name in ("request", "body", "result", "headers"))
         src.write_text(json.dumps(spec), encoding="utf-8")
         body.touch()
         cmd = ["/usr/bin/osascript", "-l", "JavaScript", str(proxy.HELPERS / "proxy-macos.js"),
-               str(src), str(body), str(result)]
+               str(src), str(body), str(result), str(head)]
+        child = None
         try:
-            subprocess.run(cmd, timeout=_wait(deadline), env=dict(env), check=True, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            child = subprocess.Popen(cmd, env=dict(env), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _wait(deadline)
+            headers = snapshot = None
+            seen = -1
+            with body.open("rb") as prefix_file:
+                while True:
+                    rc = child.poll()
+                    if expected and headers is None and head.exists():
+                        snapshot = json.loads(head.read_text(encoding="utf-8"))
+                        headers = _message(snapshot["headers"])
+                    bound = min(limit + 1, network_diagnosis.PREFIX_LIMIT)
+                    length = min(body.stat().st_size, bound) if headers is not None else -1
+                    if headers is not None and length != seen:
+                        seen = length
+                        prefix_file.seek(0)
+                        prefix = prefix_file.read(length) if length and req.get_method() != "HEAD" else None
+                        # An incomplete JSON token must not look like a substituted response.
+                        kind = expected if length == bound else ""
+                        diagnosis = network_diagnosis.classify(req.full_url, snapshot["status"], headers, prefix, kind)
+                        if diagnosis:
+                            raise ProxyFailure(diagnosis.cause, detail=diagnosis.with_proxy(_endpoint(snapshot, server)).detail)
+                    if rc is not None:
+                        if rc:
+                            raise ProxyFailure(server=server)
+                        break
+                    time.sleep(min(0.025, _wait(deadline)))
             meta = json.loads(result.read_text(encoding="utf-8"))
+        except ProxyFailure:
+            raise
         except (OSError, ValueError, subprocess.SubprocessError):
             raise ProxyFailure(server=server) from None
+        finally:
+            if child is not None:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
         yield from_response(meta, body, server, config_host)
 
 
-def from_response(meta, body, server, config_host):
+def _endpoint(meta, server):
     if meta.get("proxy"):
         host = meta["proxy"]
         host = f"[{host}]" if ":" in host and not host.startswith("[") else host
-        server = proxy.endpoint(f"http://{host}:{meta.get('port', 0)}") or server
+        return proxy.endpoint(f"http://{host}:{meta.get('port', 0)}") or server
+    return server
+
+
+def from_response(meta, body, server, config_host):
+    server = _endpoint(meta, server)
     connect = meta.get("connect", 0)
     if connect:
         raise ProxyFailure("PROXY_AUTH" if connect == 407 else "WEB_FILTER", server, status=connect)
@@ -95,7 +145,7 @@ def from_response(meta, body, server, config_host):
         cause = meta.get("cause", "TLS_INTERCEPT" if error in (-1201, -1202, -1203, -1204) else "NETWORK")
         raise ProxyFailure(cause, server, status=407 if cause == "PROXY_AUTH" else 0,
                            preconnect=error in (-1003, -1004), config=config_host if meta.get("resolution") else "",
-                           resolution=meta.get("resolution", False))
+                           resolution=meta.get("resolution", False), reason="dns" if error == -1003 else "")
     if not meta.get("status"):
         raise ProxyFailure(server=server)
     return Response(meta["status"], _message(meta.get("headers", {})), body.open("rb"), server)
@@ -228,13 +278,15 @@ def curl_exchange(req, selected, deadline, env, *, windows=False, auth=False):
                     if block is None:
                         rc = child.wait()
                         errors.seek(0)
-                        if windows and rc == 35 and not revoked and _REVOCATION.search(errors.read(8192)):
+                        stderr = errors.read(8192)
+                        if windows and rc == 35 and not revoked and _REVOCATION.search(stderr):
                             revoked = True
                             continue
                         if method and not authenticated_connect and rc in (2, 4):
                             raise AuthUnavailable("PROXY_AUTH", server, status=407)
                         cause = "TLS_INTERCEPT" if rc in (51, 60, 83, 90, 91) else "NETWORK"
-                        raise ProxyFailure(cause, server, preconnect=rc in (5, 7))
+                        reason = "dns" if rc == 5 else "refused" if rc == 7 and b"connection refused" in stderr.lower() else ""
+                        raise ProxyFailure(cause, server, preconnect=rc in (5, 7), reason=reason)
                     if authenticated_connect:
                         require_auth(selected, method)
                     yield Response(block[0], block[1], _PipeBody(child, server), server)

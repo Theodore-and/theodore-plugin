@@ -89,7 +89,7 @@ def _remaining(deadline):
 
 
 def windows_command(interop=False):
-    if interop:
+    if interop and sys.platform != "win32":
         return ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive"]
     root = os.environ.get("SystemRoot", r"C:\Windows")
     return [str(Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"),
@@ -114,6 +114,7 @@ class _WindowsResolver:
     def resolve(self, url, pac, env, deadline):
         if not self.lock.acquire(timeout=_remaining(deadline)):
             raise TimeoutError("proxy resolver busy")
+        worker = None
         try:
             interop = sys.platform != "win32"
             if self.child is None:
@@ -137,15 +138,17 @@ class _WindowsResolver:
 
             worker = threading.Thread(target=exchange, daemon=True)
             worker.start()
-            try:
-                result = answer.get(timeout=max(0, deadline - time.monotonic()))
-                if isinstance(result, Exception):
-                    raise result
-                return result
-            except (queue.Empty, OSError, ValueError):
-                self.close()
+            result = answer.get(timeout=max(0, deadline - time.monotonic()))
+            if isinstance(result, Exception):
+                raise result
+            return result
+        except (queue.Empty, OSError, ValueError) as error:
+            self.close()
+            if worker is not None:
                 worker.join()
-                raise TimeoutError("Windows proxy resolution failed") from None
+            if isinstance(error, FileNotFoundError):
+                raise  # WSL without interop can still use Linux policy when no PAC was configured.
+            raise TimeoutError("Windows proxy resolution failed") from None
         finally:
             self.lock.release()
 
@@ -260,6 +263,34 @@ def _windows_generation():
     return tuple(generation)
 
 
+def _windows_policy_configured():
+    # Read the same policy as the resolver without starting PowerShell or doing network discovery.
+    pointer = ctypes.c_void_p
+
+    class User(ctypes.Structure):
+        _fields_ = [("detect", ctypes.c_int), ("pac", pointer), ("proxy", pointer), ("bypass", pointer)]
+
+    class Machine(ctypes.Structure):
+        _fields_ = [("access", ctypes.c_uint32), ("proxy", pointer), ("bypass", pointer)]
+
+    winhttp = ctypes.WinDLL("winhttp", use_last_error=True)
+    free = ctypes.WinDLL("kernel32").GlobalFree
+    free.argtypes = [pointer]
+    free.restype = pointer
+    user, machine = User(), Machine()
+    try:
+        user_ok = winhttp.WinHttpGetIEProxyConfigForCurrentUser(ctypes.byref(user))
+        if user_ok and (user.detect or any(value and ctypes.wstring_at(value) for value in (user.pac, user.proxy))):
+            return True
+        user_direct = user_ok or ctypes.get_last_error() == 2  # ERROR_FILE_NOT_FOUND: no user proxy settings.
+        machine_ok = winhttp.WinHttpGetDefaultProxyConfiguration(ctypes.byref(machine))
+        return not (user_direct and machine_ok and machine.access == 1)
+    finally:
+        for allocated in (user.pac, user.proxy, user.bypass, machine.proxy, machine.bypass):
+            if allocated:
+                free(allocated)
+
+
 def _mac_route(url, generation):
     import plistlib
     if not generation:
@@ -291,6 +322,8 @@ def _mac_route(url, generation):
 
 def _discover(url, env, deadline, generation):
     pac = env.get("WSL_PAC_URL", "")
+    if sys.platform == "win32" and not _windows_policy_configured():
+        return Route(static=True)
     if sys.platform == "win32" or pac or env.get("WSL_INTEROP") or env.get("WSL_DISTRO_NAME"):
         try:
             result = _windows.resolve(url, pac, env, deadline)

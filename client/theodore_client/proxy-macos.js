@@ -7,8 +7,8 @@ function readText(path) {
     return ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null));
 }
 
-function writeText(path, content) {
-    $(content).writeToFileAtomicallyEncodingError(path, false, $.NSUTF8StringEncoding, null);
+function writeText(path, content, atomic = false) {
+    $(content).writeToFileAtomicallyEncodingError(path, atomic, $.NSUTF8StringEncoding, null);
 }
 
 function systemSettings() {
@@ -101,6 +101,14 @@ function evaluatePAC(script, target) {
     return result ? proxyChoices(ObjC.deepUnwrap(ObjC.castRefToObject(result)) || []) : [];
 }
 
+function addEndpoint(response, dictionary, url) {
+    if (!response.proxy && dictionary) {
+        const secure = url.startsWith('https:');
+        response.proxy = secure ? dictionary.HTTPSProxy : dictionary.HTTPProxy;
+        response.port = secure ? dictionary.HTTPSPort : dictionary.HTTPPort;
+    }
+}
+
 function run(argv) {
     if (argv[0] === 'route') {
         writeText(argv[2], route(readText(argv[1])) + '\n');
@@ -135,12 +143,12 @@ function run(argv) {
         const dictionary = choice ? dictionaryFor(choice) : spec.proxyDictionary;
         file.truncateFileAtOffset(0);
         response = transfer({...spec, proxyDictionary: dictionary, timeout: (end - Date.now()) / 1000},
-            data => file.writeData(data));
-        if (!response.proxy && dictionary) {
-            const secure = spec.url.startsWith('https:');
-            response.proxy = secure ? dictionary.HTTPSProxy : dictionary.HTTPProxy;
-            response.port = secure ? dictionary.HTTPSPort : dictionary.HTTPPort;
-        }
+            data => file.writeData(data), !bootstrap && argv[3] ? head => {
+                const snapshot = {...head};
+                addEndpoint(snapshot, dictionary, spec.url);
+                writeText(argv[3], JSON.stringify(snapshot), true);
+            } : undefined);
+        addEndpoint(response, dictionary, spec.url);
         if (response.status || ![-1003, -1004].includes(response.error)) break;
     }
     file.closeFile;
@@ -162,7 +170,7 @@ function run(argv) {
     }
 }
 
-function transfer(spec, receive) {
+function transfer(spec, receive, announce) {
     const config = $.NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.timeoutIntervalForResource = spec.timeout;
     config.timeoutIntervalForRequest = spec.timeout;
@@ -181,10 +189,11 @@ function transfer(spec, receive) {
     let length = 0;
 
     function record(http) {
-        if (http.isNil() || !http.isKindOfClass($.NSHTTPURLResponse)) return;
+        if (response.status || http.isNil() || !http.isKindOfClass($.NSHTTPURLResponse)) return;
         response.status = Number(http.statusCode);
         response.headers = ObjC.deepUnwrap(http.allHeaderFields);
         if (response.status >= 300) limit = Math.min(limit, spec.errorLimit);
+        if (announce) announce(response);
     }
 
     ObjC.registerSubclass({
@@ -249,6 +258,7 @@ function transfer(spec, receive) {
     const end = Date.now() + spec.timeout * 1000;
     while (!finished && Date.now() < end) {
         $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.025));
+        if (announce && !response.status) record(task.response);
     }
     session.invalidateAndCancel;
     if (!finished) response.error = -1001;

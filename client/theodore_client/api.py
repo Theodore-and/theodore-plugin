@@ -48,9 +48,10 @@ class TooLarge(Exception):
 class NetworkError(Exception):
     """No answer from the server: DNS, connection, timeout, TLS or proxy."""
 
-    def __init__(self, detail: str, cause: str = "NETWORK"):
+    def __init__(self, detail: str, cause: str = "NETWORK", *, reason: str = ""):
         super().__init__(detail)
         self.detail, self.cause = detail, cause
+        self.reason = reason
 
 
 class LocalFault(NetworkError):
@@ -559,8 +560,10 @@ def _connect_failure(exc, server):
         if status == 403 and sandbox_blocked(str(reason)):
             return None
         return proxy_transport.ProxyFailure("PROXY_AUTH" if status == 407 else "WEB_FILTER", server, status=status)
-    if isinstance(reason, (_ProxyUnavailable, ConnectionRefusedError, socket.gaierror)):
-        return proxy_transport.ProxyFailure(server=server, preconnect=True)
+    failure = reason.__cause__ if isinstance(reason, _ProxyUnavailable) else reason
+    hint = proxy_transport.connection_reason(failure)
+    if isinstance(reason, _ProxyUnavailable) or hint:
+        return proxy_transport.ProxyFailure(server=server, preconnect=True, reason=hint)
     if isinstance(reason, ssl.SSLCertVerificationError):
         return proxy_transport.ProxyFailure("TLS_INTERCEPT", server)
     if isinstance(reason, (ConnectionError, TimeoutError, ssl.SSLError)):
@@ -568,21 +571,26 @@ def _connect_failure(exc, server):
     return None
 
 
+def _windows_proxy_auth(route):
+    return route.source == "windows" or (route.source == "env" and sys.platform == "win32")
+
+
 @contextlib.contextmanager
-def _one_exchange(req, route, selected, deadline, limit, env, redirects, routes_left):
+def _one_exchange(req, route, selected, deadline, limit, env, redirects, routes_left, expected=None):
     server = proxy.endpoint(selected)
     if route.native == "mac":
         with proxy_transport.mac_exchange(req, None, deadline, limit, ERROR_LIMIT, env,
-                                         config_host=route.config_host) as response:
+                                         config_host=route.config_host, expected=expected) as response:
             with contextlib.closing(response):
                 yield response
         return
-    if selected and (route.native == "wsl" or (route.source == "windows" and proxy_transport.auth_method(selected) == "powershell")):
+    windows_auth = _windows_proxy_auth(route)
+    if selected and (route.native == "wsl" or (windows_auth and proxy_transport.auth_method(selected) == "powershell")):
         with proxy_transport.powershell_exchange(req, selected, deadline, limit, ERROR_LIMIT, env,
-                                                 interop=True) as response:
+                                                 interop=route.native == "wsl") as response:
             yield response
         return
-    automatic_auth = bool(selected) and route.source in ("mac", "windows")
+    automatic_auth = bool(selected) and (route.source == "mac" or windows_auth)
     remaining = proxy._remaining(deadline)
     needs_auth = automatic_auth and proxy_transport.auth_method(selected)
     if not needs_auth and selected and urllib.parse.urlsplit(selected).scheme not in ("http",):
@@ -614,7 +622,7 @@ def _one_exchange(req, route, selected, deadline, limit, env, redirects, routes_
                 yield response
             return
     if route.source == "mac":
-        with proxy_transport.mac_exchange(req, selected, deadline, limit, ERROR_LIMIT, env) as response:
+        with proxy_transport.mac_exchange(req, selected, deadline, limit, ERROR_LIMIT, env, expected=expected) as response:
             proxy_transport.require_auth(selected, "native")
             with contextlib.closing(response):
                 yield response
@@ -631,7 +639,7 @@ def _one_exchange(req, route, selected, deadline, limit, env, redirects, routes_
 
 
 @contextlib.contextmanager
-def _exchange(req, timeout, exact, redirects, limit, *, initial=None):
+def _exchange(req, timeout, exact, redirects, limit, *, initial=None, expected=None):
     if initial is None:
         route, env, start = None, dict(os.environ), time.monotonic()
     else:
@@ -653,7 +661,7 @@ def _exchange(req, timeout, exact, redirects, limit, *, initial=None):
                 try:
                     response = stack.enter_context(_one_exchange(req, route, selected, deadline, limit, env,
                                                                  redirects if direct else None,
-                                                                 len(route.choices) - index))
+                                                                 len(route.choices) - index, expected))
                 except proxy_transport.ProxyFailure as error:
                     if error.preconnect:
                         proxy.invalidate(url, env)
@@ -684,8 +692,10 @@ def _exchange(req, timeout, exact, redirects, limit, *, initial=None):
 def _network_error(exc: Exception, url: str = "") -> NetworkError:
     if isinstance(exc, proxy_transport.ProxyFailure):
         host = network_diagnosis.hostname(url)
-        return NetworkError(network_diagnosis.proxy_detail(host, exc.cause, exc.server, exc.status, exc.config if not exc.resolution else exc.config or "system settings"),
-                            exc.cause)
+        config = exc.config or ("system settings" if exc.resolution else "")
+        detail = exc.detail or network_diagnosis.proxy_detail(host, exc.cause, exc.server, exc.status, config,
+                                                              reason=exc.reason)
+        return NetworkError(detail, exc.cause, reason=exc.reason)
     reason = exc
     if not isinstance(exc, ssl.SSLCertVerificationError) and isinstance(exc, urllib.error.URLError):
         reason = exc.reason
@@ -731,9 +741,9 @@ _SANDBOX_BLOCKED = re.compile(r"Tunnel connection failed: 403|\(HTTP 403\) durin
                               r"nodename nor servname|getaddrinfo failed|No address associated|Connection refused", re.I)
 
 
-def sandbox_blocked(detail: str) -> bool:
+def sandbox_blocked(detail: str, reason: str = "") -> bool:
     """True in a cloud sandbox whose network refused or could not resolve our hosts."""
-    return core.cloud_sandbox() and bool(_SANDBOX_BLOCKED.search(detail or ""))
+    return core.cloud_sandbox() and (reason in ("refused", "dns") or bool(_SANDBOX_BLOCKED.search(detail or "")))
 
 
 DEFAULT_LIMIT = 8 << 20          # an API answer (manifest, guide part, list) is far smaller
@@ -815,7 +825,7 @@ def _request(method, url, bearer, body, headers, timeout, redirects, limit, exac
     kind = _expected_kind(url, headers, expected)
     try:
         bound = DEFAULT_LIMIT if limit is None else limit
-        with _exchange(req, timeout, exact_timeout, redirects, bound, initial=initial) as resp:
+        with _exchange(req, timeout, exact_timeout, redirects, bound, initial=initial, expected=kind) as resp:
             return _request_answer(resp, bound, resp.target_url, kind, method, hdrs, bearer, learn_refusals)
     except (OSError, http.client.HTTPException) as exc:
         raise _network_error(exc, url) from None
@@ -997,7 +1007,7 @@ class KeptAlive:
         if decision.failed or decision.native or len(decision.choices) != 1:
             return None
         proxy_url = decision.choices[0]
-        if proxy_url and decision.source in ("mac", "windows") and proxy_transport.auth_method(proxy_url):
+        if proxy_url and (decision.source == "mac" or _windows_proxy_auth(decision)) and proxy_transport.auth_method(proxy_url):
             return None
         if scheme == "http":
             return (scheme, host, port, None) if proxy_url is None and core.is_loopback_api() else None
@@ -1158,7 +1168,7 @@ class KeptAlive:
             except (OSError, http.client.HTTPException) as exc:
                 selected = route[3]
                 failure = _connect_failure(exc, proxy.endpoint(selected)) if selected else None
-                if failure and failure.status == 407 and decision.source in ("windows", "mac"):
+                if failure and failure.status == 407 and (decision.source == "mac" or _windows_proxy_auth(decision)):
                     proxy_transport.require_auth(selected, "native" if decision.source == "mac" else "probe")
                     return _request(method, url, bearer, body, headers, deadline - start, redirects, limit,
                                     True, learn_refusals, expected, initial=(decision, env, start))
@@ -1275,7 +1285,7 @@ def _download_once(url: str, dest: Path, *, sha256: str, bearer: str | None = No
     digest, done = hashlib.sha256(), 0
     bound = size or DOWNLOAD_LIMIT
     try:
-        with _exchange(req, timeout, False, redirects, max(bound, network_diagnosis.PREFIX_LIMIT)) as resp, \
+        with _exchange(req, timeout, False, redirects, max(bound, network_diagnosis.PREFIX_LIMIT), expected="binary") as resp, \
                 open(part, "wb") as out:
             url = resp.target_url
             if not 200 <= resp.status < 300:
@@ -1333,12 +1343,12 @@ def sign_in_required(detail: str = "this computer is not signed in to Theodore."
 
 def setup_network_failed(error: NetworkError, what: str) -> Status:
     detail = f"{error.detail} ({what})" if error.cause in network_diagnosis.DIAGNOSTIC_CAUSES or " via proxy" in error.detail else f"{what} ({error.detail})"
-    return setup_failed(error.cause, detail)
+    return setup_failed(error.cause, detail, reason=error.reason)
 
 
-def setup_failed(cause: str, detail: str) -> Status:
+def setup_failed(cause: str, detail: str, *, reason: str = "") -> Status:
     if cause in network_diagnosis.DIAGNOSTIC_CAUSES or " via proxy configuration " in detail or " via proxy " in detail:
-        if not sandbox_blocked(detail):
+        if not sandbox_blocked(detail, reason):
             return _diagnosis_status("SETUP_FAILED", cause, detail)
         cause = "NETWORK"       # a hosted sandbox's refusal: CONNECTOR_REQUIRED below, as for any refused connection there
     nexts = {
@@ -1358,7 +1368,7 @@ def setup_failed(cause: str, detail: str) -> Status:
         "DISK": "Theodore could not write its files. The disk may be full or the folder protected.",
         "HASH_MISMATCH": "A Theodore download arrived damaged. I am trying again.",
     }
-    if cause == "NETWORK" and sandbox_blocked(detail):
+    if cause == "NETWORK" and sandbox_blocked(detail, reason):
         status = Status("CONNECTOR_REQUIRED", f"cause {cause}: {detail}; this cloud workspace cannot reach Theodore's sites, so "
                         "Theodore's engine cannot run here.", core.SANDBOX_NETWORK_NEXT, core.sandbox_network_tell())
     else:
@@ -1391,7 +1401,7 @@ def _offline(error: NetworkError, what: str) -> Status:
     # A hosted sandbox's proxy refusing Theodore's hosts (claude.ai answers CONNECT with 403) is the chat route's
     # CONNECTOR_REQUIRED, whatever cause the refusal was given where it was made; a company network's page elsewhere
     # keeps its own message.
-    if sandbox_blocked(error.detail):
+    if sandbox_blocked(error.detail, error.reason):
         return Status("CONNECTOR_REQUIRED", f"{what}: the Theodore service could not be reached from this cloud workspace "
                       f"({error.detail}), so Theodore's engine cannot run here.", core.SANDBOX_NETWORK_NEXT, core.sandbox_network_tell())
     if error.cause in network_diagnosis.DIAGNOSTIC_CAUSES or " via proxy configuration " in error.detail or " via proxy " in error.detail:

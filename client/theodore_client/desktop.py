@@ -22,7 +22,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import core
+from . import core, proxy
 
 ENTRY_NAME = "theodore"
 RECORD_KEY = "claude_desktop"
@@ -537,7 +537,7 @@ def app_started_at() -> float | None:
         if core.IS_WINDOWS:
             # Every claude.exe, with its program file: Claude Code's own CLI is claude.exe too (~/.local/bin), and only
             # the app's count (WINDOWS W-7: the CLI alone made the install say to reopen a Claude app that was closed).
-            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+            done = subprocess.run(proxy.windows_command() + ["-Command",
                                    "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "
                                    "Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path } | ForEach-Object "
                                    "{ $_.StartTime.ToUniversalTime().ToString('o') + '|' + $_.Path }"],
