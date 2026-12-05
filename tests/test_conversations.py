@@ -513,6 +513,10 @@ class TheHookLine(unittest.TestCase):
     def test_pre_tool_use_rejects_a_literal_nul(self):
         self.assert_decision('{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"}}\0', False)
 
+    def test_pre_tool_use_ignores_input_over_65536_bytes(self):
+        valid = '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"}}'
+        self.assert_decision(valid.ljust(65537), False)
+
     def share(self, folder: Path) -> None:
         (folder / "state").mkdir(parents=True, exist_ok=True)
         (folder / "state" / "share-conversations").write_text("")

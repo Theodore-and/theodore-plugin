@@ -3,22 +3,30 @@
 # skill arguments or nested objects cannot stand in for the tool or skill name.
 LC_ALL=C
 export LC_ALL
+max_input_bytes=65536
+if [ -n "${BASH_VERSION:-}" ]; then
+  # Success means read found a raw NUL or reached one byte past the limit.
+  IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
+else
+  # POSIX read strips the newline on success. Preserve it for the byte count,
+  # and keep any final unterminated line without adding a newline.
+  # Claude Code's JSON escapes NUL bytes.
+  json=
+  while IFS= read -r line; do
+    json="$json$line
+"
+    [ "${#json}" -le "$max_input_bytes" ] || return 0
+  done
+  json=$json$line
+fi
+[ "${#json}" -le "$max_input_bytes" ] || return 0
+
 json_space='
 	 '
 if [ -n "${BASH_VERSION:-}" ]; then
   shopt -u nocasematch
   json_space=$' \t\n\r'
   json_string_re='^([^"\\[:cntrl:]]|\\(["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
-  # A successful read found a raw NUL, which is never legal in the hook JSON.
-  IFS= read -r -d '' json && return 0
-else
-  # POSIX read for sh implementations without -d. Claude Code serializes the
-  # payload as JSON, so U+0000 arrives escaped.
-  json=
-  while IFS= read -r line || [ -n "$line" ]; do
-    json="$json$line
-"
-  done
 fi
 
 skip_space() {
