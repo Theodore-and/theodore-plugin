@@ -828,3 +828,52 @@ def serve(stdin=None, stdout=None, blocked=None, for_host: str | None = None, pl
             with contextlib.suppress(OSError):
                 marker.unlink()
     return 0
+
+
+def _flush_handler(handler) -> None:
+    if not getattr(handler, "flushOnClose", True):
+        return
+    lock = handler.lock
+    if lock is not None and not lock.acquire(blocking=False):
+        return
+    try:
+        handler.flush()
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def exit_process(code: int) -> None:
+    """Leave after a bounded attempt at cleanup, since daemon threads can still own buffered streams."""
+    from . import proxy
+
+    deadline = time.monotonic() + 1.0
+    workers = []
+
+    def start(action, *args):
+        # Streams and native cleanup calls have no timeout of their own. A stuck operation leaves the others free.
+        def attempt():
+            with contextlib.suppress(Exception):
+                action(*args)
+
+        worker = threading.Thread(target=attempt, name="relay-exit-cleanup", daemon=True)
+        with contextlib.suppress(RuntimeError):  # thread creation can fail at the process's resource limit
+            worker.start()
+            workers.append(worker)
+
+    start(proxy.stop_wsl_resolver, deadline)
+    if sys.platform == "win32":
+        start(proxy.cancel_windows_network_watches)
+    logging = sys.modules.get("logging")
+    if logging is not None:
+        # The same handler list as logging.shutdown, including handlers detached from loggers.
+        for ref in reversed(logging._handlerList[:]):
+            if (handler := ref()) is not None:
+                start(_flush_handler, handler)
+    # The relay redirects sys.stdout to stderr. Include the original protocol stream as well.
+    streams = {id(stream): stream for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__) if stream is not None}
+    for stream in streams.values():
+        start(stream.flush)
+    for worker in workers:
+        worker.join(timeout=max(0, deadline - time.monotonic()))
+    os._exit(code)

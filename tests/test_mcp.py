@@ -980,6 +980,62 @@ class InputClosedWhileWritingReply(unittest.TestCase):
         self.assertEqual(json.loads(relay.out.getvalue())["result"]["_meta"]["exitCode"], 3)
 
 
+class RelayExit(unittest.TestCase):
+    @unittest.skipIf(IS_WINDOWS, "WSL uses the POSIX helper process")
+    def test_exit_reaps_the_wsl_helper_during_an_exchange(self):
+        import socket
+        import textwrap
+
+        box = Sandbox()
+        self.addCleanup(box.close)
+        listener = self.enterContext(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(15)
+        helper = textwrap.dedent("""\
+            import socket, sys
+            assert sys.stdin.readline()
+            print('{"routes": [null]}', flush=True)
+            assert sys.stdin.readline()
+            with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as peer:
+                peer.recv(1)
+            """)
+        launcher = textwrap.dedent("""\
+            import contextlib, os, runpy, sys, threading, time
+            entry, helper, port = sys.argv[1:]
+            sys.path.insert(0, entry)
+            from theodore_client import proxy
+            proxy.windows_command = lambda interop: [sys.executable, "-I", "-c", helper, port]
+
+            def resolve():
+                return proxy._windows.resolve("https://example.test/", "", os.environ, time.monotonic() + 60)
+
+            assert resolve() == {"routes": [None]}
+
+            def exchange():
+                with contextlib.suppress(TimeoutError):
+                    resolve()
+
+            threading.Thread(target=exchange, daemon=True).start()
+            sys.argv = [entry, "mcp"]
+            runpy.run_path(entry, run_name="__main__")
+            """)
+        proc = self.enterContext(subprocess.Popen(
+            [sys.executable, "-I", "-c", launcher, str(CLIENT_DIR), helper, str(listener.getsockname()[1])],
+            env=box.env, cwd=box.tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        # The helper connects only once its second request is in flight. It stays alive until killed or this test exits.
+        peer = self.enterContext(listener.accept()[0])
+        stdout, stderr = proc.communicate(input=b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n', timeout=15)
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertEqual(json.loads(stdout), {"jsonrpc": "2.0", "id": 1, "result": {}})
+        peer.settimeout(2)
+        try:
+            self.assertEqual(peer.recv(1), b"")
+        except TimeoutError:
+            self.fail("the WSL helper was still running after the relay exited")
+
+
 class HeldBounds(unittest.TestCase):
     """What the service's texts hold (service/texts.py, contract C6): bodies in memory only, bounded in bytes, least
     recently used first; an item larger than the bound is not held; a refusal empties it (tests/test_texts.py)."""
