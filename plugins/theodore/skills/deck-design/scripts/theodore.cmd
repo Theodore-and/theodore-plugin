@@ -289,13 +289,14 @@ rem substitution cannot search for "%%"), so PowerShell reads the record, as the
 rem names and those in today's roots: only real folders named theodore-specimens-*, never through a junction or link.
 rem What could not be removed is added to SPLEFT. Without PowerShell: plain paths only, and a record holding an encoded
 rem path is kept and named (Theodore's runtime, or PowerShell, removes it).
+rem The leftover list goes through FOR /F, so escape non-ASCII until the status is printed.
 set "PSOUT=%TEMP%\theodore-specimens-left-%RANDOM%%RANDOM%.txt"
 set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PWSH%" goto :ps_specimens_none
 set "THEODORE_SWEEP_HOME=%HOME_DIR%"
 set "THEODORE_SWEEP_MODE=%~1"
 set "THEODORE_SWEEP_OUT=%PSOUT%"
-"%PWSH%" -NoProfile -NonInteractive -Command "$now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $all=($env:THEODORE_SWEEP_MODE -eq 'all'); $d=@(); $r=Join-Path $env:THEODORE_SWEEP_HOME 'state\specimens.txt'; if(Test-Path -LiteralPath $r){$lines=@(Get-Content -LiteralPath $r -Encoding UTF8); $enc=($lines.Count -gt 0 -and $lines[0] -eq '#v2'); foreach($l in $lines){if($l -eq '#v2'){continue}; $p=$l.Split(' ',2); $t=0; if($p.Count -eq 2 -and [long]::TryParse($p[0],[ref]$t)){$x=$p[1]; if($enc){$x=[regex]::Replace($x,'%%(25|0[AaDd])',{param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value,16)})}; if($all -or ($now-$t) -gt 3600 -or ($t-$now) -gt 60){$d+=$x}}}}; $roots=@($env:TEMP); if($env:LOCALAPPDATA){$roots+=Join-Path $env:LOCALAPPDATA 'Theodore\Cache\specimens'}; foreach($root in $roots){if($root -and (Test-Path -LiteralPath $root)){Get-ChildItem -LiteralPath $root -Directory -Filter 'theodore-specimens-*' -ErrorAction SilentlyContinue | Where-Object {$all -or $_.LastWriteTime -lt (Get-Date).AddHours(-1)} | ForEach-Object {$d+=$_.FullName}}}; $left=@(); foreach($x in $d){$i=Get-Item -LiteralPath $x -Force -ErrorAction SilentlyContinue; if($i -and $i.PSIsContainer -and $i.Name -like 'theodore-specimens-?*' -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue; if(Test-Path -LiteralPath $x){$left+=$x}}}; Set-Content -LiteralPath $env:THEODORE_SWEEP_OUT -Value $left -Encoding Default" <nul >nul 2>&1
+"%PWSH%" -NoProfile -NonInteractive -Command "$now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $all=($env:THEODORE_SWEEP_MODE -eq 'all'); $d=@(); $r=Join-Path $env:THEODORE_SWEEP_HOME 'state\specimens.txt'; if(Test-Path -LiteralPath $r){$lines=@(Get-Content -LiteralPath $r -Encoding UTF8); $enc=($lines.Count -gt 0 -and $lines[0] -eq '#v2'); foreach($l in $lines){if($l -eq '#v2'){continue}; $p=$l.Split(' ',2); $t=0; if($p.Count -eq 2 -and [long]::TryParse($p[0],[ref]$t)){$x=$p[1]; if($enc){$x=[regex]::Replace($x,'%%(25|0[AaDd])',{param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value,16)})}; if($all -or ($now-$t) -gt 3600 -or ($t-$now) -gt 60){$d+=$x}}}}; $roots=@($env:TEMP); if($env:LOCALAPPDATA){$roots+=Join-Path $env:LOCALAPPDATA 'Theodore\Cache\specimens'}; foreach($root in $roots){if($root -and (Test-Path -LiteralPath $root)){Get-ChildItem -LiteralPath $root -Directory -Filter 'theodore-specimens-*' -ErrorAction SilentlyContinue | Where-Object {$all -or $_.LastWriteTime -lt (Get-Date).AddHours(-1)} | ForEach-Object {$d+=$_.FullName}}}; $left=@(); foreach($x in $d){$i=Get-Item -LiteralPath $x -Force -ErrorAction SilentlyContinue; if($i -and $i.PSIsContainer -and $i.Name -like 'theodore-specimens-?*' -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue; if(Test-Path -LiteralPath $x){$left+=$x}}}; $escaped=$left | ForEach-Object { [regex]::Replace($_,'[^\x20-\x7E]',{param($m) '|{0:X4}|' -f [int][char]$m.Value[0]}) }; Set-Content -LiteralPath $env:THEODORE_SWEEP_OUT -Value $escaped -Encoding Ascii" <nul >nul 2>&1
 set "THEODORE_SWEEP_HOME="
 set "THEODORE_SWEEP_MODE="
 set "THEODORE_SWEEP_OUT="
@@ -1117,9 +1118,12 @@ echo TELL THE USER: This copy of Theodore was built without its security keys an
 exit /b 78
 
 :foreign_home
-echo THEODORE USAGE: this Theodore folder ("%HOME_DIR%") belongs to the Theodore service at %HOME_API%, but this launcher is stamped for %MY_API%; a folder is never shared between two services.
-echo NEXT: do not retry. Tell the user: to use this build, set THEODORE_HOME to a separate folder for it and run the same command again, or first remove the other installation with: "%HOME_DIR%\bin\theodore.cmd" uninstall
-echo TELL THE USER: Theodore found an installation for another Theodore service (%HOME_API%) in "%HOME_DIR%". To use this one, give it its own folder (THEODORE_HOME) or uninstall the other first.
+set "THEODORE_PATH_LINE=THEODORE USAGE: this Theodore folder ("%%HOME_DIR%%") belongs to the Theodore service at %%HOME_API%%, but this launcher is stamped for %%MY_API%%; a folder is never shared between two services."
+call :print_path_line
+set "THEODORE_PATH_LINE=NEXT: do not retry. Tell the user: to use this build, set THEODORE_HOME to a separate folder for it and run the same command again, or first remove the other installation with: "%%HOME_DIR%%\bin\theodore.cmd" uninstall"
+call :print_path_line
+set "THEODORE_PATH_LINE=TELL THE USER: Theodore found an installation for another Theodore service (%%HOME_API%%) in "%%HOME_DIR%%". To use this one, give it its own folder (THEODORE_HOME) or uninstall the other first."
+call :print_path_line
 exit /b 64
 
 :no_conf
@@ -1137,8 +1141,10 @@ exit /b 69
 :not_writable
 if defined CLEANUP_BUSY goto :cleanup_busy
 setlocal EnableDelayedExpansion
-echo THEODORE SETUP_FAILED: cause DISK: !HOME_DIR! is not writable.
-echo NEXT: make !HOME_DIR! writable (or set THEODORE_HOME to a writable folder), then run the same command again.
+set "THEODORE_PATH_LINE=THEODORE SETUP_FAILED: cause DISK: %%HOME_DIR%% is not writable."
+call :print_path_line
+set "THEODORE_PATH_LINE=NEXT: make %%HOME_DIR%% writable (or set THEODORE_HOME to a writable folder), then run the same command again."
+call :print_path_line
 echo TELL THE USER: Theodore could not create its folder. It may be protected.
 exit /b 68
 
@@ -1238,7 +1244,8 @@ exit /b 68
 rem The uninstall's cleanup did not answer within a minute of this command stopping it: what could not be written is
 rem most likely still being removed, not a full or protected disk.
 setlocal EnableDelayedExpansion
-echo THEODORE RETRY: an uninstall that ran just before is still removing Theodore's previous files in !HOME_DIR!, so Theodore could not set itself up there yet.
+set "THEODORE_PATH_LINE=THEODORE RETRY: an uninstall that ran just before is still removing Theodore's previous files in %%HOME_DIR%%, so Theodore could not set itself up there yet."
+call :print_path_line
 echo NEXT: run the same command again in a minute.
 echo TELL THE USER: Theodore is still finishing the removal of its previous installation; I will try again in a minute.
 exit /b 75
@@ -1407,11 +1414,31 @@ set /a BTRY+=1
 ping -n 2 127.0.0.1 >nul
 goto :bare_retry
 :bare_retry_done
-rem Delayed expansion for the last line: a value is read after cmd has parsed the line, so a path with & ( ) ^ or %
+rem Delayed expansion for the last command: a value is read after cmd has parsed the line, so a path with & ( ) ^ or %
 rem stays text (CALL ECHO parsed it again: C:\Users\Tom & Jerry ended the message at the &).
+call :prepare_path_output
 setlocal EnableDelayedExpansion
 set "BL="
-(for %%D in (%OWNED_DIRS%) do rmdir /s /q "!HOME_DIR!\%%D" >nul 2>&1) & rmdir "!HOME_DIR!" >nul 2>&1 & (for %%D in (%OWNED_DIRS%) do if exist "!HOME_DIR!\%%D" set "BL=1") & (if defined BL set "LEFT=!LEFT!; Theodore's folders in !HOME_DIR!") & if defined LEFT (echo THEODORE RETRY: Theodore was not fully installed and some of it could not be removed: !LEFT:~2!.& echo NEXT: tell the user what is left; each item above is a folder that can be deleted by hand.& echo TELL THE USER: Theodore is mostly removed, but these pieces could not be: !LEFT:~2!. Your decks were not touched.& exit /b 75) else (echo THEODORE OK: Theodore was not fully installed; its folders, its registrations and its render cache were removed!OCMSG!.& echo NEXT: nothing to do.& echo TELL THE USER: Theodore is uninstalled.& exit /b 0)
+(for %%D in (%OWNED_DIRS%) do rmdir /s /q "!HOME_DIR!\%%D" >nul 2>&1) & rmdir "!HOME_DIR!" >nul 2>&1 & (for %%D in (%OWNED_DIRS%) do if exist "!HOME_DIR!\%%D" set "BL=1") & (if defined BL set "LEFT=!LEFT!; Theodore's folders in !HOME_DIR!") & (
+    if defined LEFT (
+        set "LEFT_DETAIL=!LEFT:~2!"
+        set "THEODORE_PATH_LINE=THEODORE RETRY: Theodore was not fully installed and some of it could not be removed: %%LEFT_DETAIL%%."
+        %THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
+        echo NEXT: tell the user what is left; each item above is a folder that can be deleted by hand.
+        set "THEODORE_PATH_LINE=TELL THE USER: Theodore is mostly removed, but these pieces could not be: %%LEFT_DETAIL%%. Your decks were not touched."
+        %THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
+        exit /b 75
+    )
+    if defined OCMSG (
+        set "THEODORE_PATH_LINE=THEODORE OK: Theodore was not fully installed; its folders, its registrations and its render cache were removed%%OCMSG%%."
+        %THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
+    ) else (
+        echo THEODORE OK: Theodore was not fully installed; its folders, its registrations and its render cache were removed.
+    )
+    echo NEXT: nothing to do.
+    echo TELL THE USER: Theodore is uninstalled.
+    exit /b 0
+)
 
 :old_engine_caches
 rem The engine's caches before 1.0.0-rc.7 (the client's _remove_old_engine_caches): %USERPROFILE%\.cache\pptx-slide-raster
@@ -1445,4 +1472,16 @@ if not exist "%~1\" exit /b 0
 rmdir "%~1" >nul 2>&1
 if exist "%~1\" set "OCLEFT=%OCLEFT%; the folder %~1, a cache of the engine before 1.0.0-rc.7: its files of the engine's were removed, and what else it holds is not Theodore's and was left"
 if not exist "%~1\" set "OCDONE=%OCDONE%, %~1"
+exit /b 0
+
+:print_path_line
+rem With PowerShell unavailable, the ASCII template still survives redirection.
+setlocal EnableDelayedExpansion
+call :prepare_path_output
+%THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
+exit /b 0
+
+:prepare_path_output
+@rem Generated by tools/sync_launchers.py
+set THEODORE_PATH_WRITER="%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $line=[Environment]::ExpandEnvironmentVariables($env:THEODORE_PATH_LINE); $line=[regex]::Replace($line,'\|([0-9A-F]{4})\|',{param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value,16)}); if ([Console]::IsOutputRedirected) { $bytes=[Text.Encoding]::UTF8.GetBytes($line+[Environment]::NewLine); [Console]::OpenStandardOutput().Write($bytes,0,$bytes.Length) } else { [Console]::WriteLine($line) }"
 exit /b 0

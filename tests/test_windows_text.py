@@ -859,6 +859,27 @@ class AccentedFolders(unittest.TestCase):
         return subprocess.run(support.cmd_command(str(batch)), capture_output=True, text=True, timeout=30,
                               env={**os.environ, **env})
 
+    def test_installer_prints_the_arabic_launcher_path_as_utf8(self):
+        text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
+        output_labels = text[text.index("\n:print_stable_launcher\n"):]
+        script = (
+            '@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n'
+            'chcp 437 >nul || exit /b 1\n'
+            'set "SYS32=%SystemRoot%\\System32"\n'
+            'set "T=%USERPROFILE%\\.theodore\\bin\\theodore.cmd"\n'
+            'call :print_stable_launcher\nexit /b\n' + output_labels
+        )
+        with self.accented("اختبار ł") as root:
+            batch = root / "Temp" / "launcher-output.cmd"
+            batch.write_text(script, encoding="ascii", newline="\r\n")
+            result = subprocess.run(support.cmd_command(str(batch)), capture_output=True, timeout=30,
+                                    creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=root,
+                                    env={**os.environ, "USERPROFILE": str(root)})
+            self.assertEqual(0, result.returncode, result.stderr)
+            launcher = root / ".theodore" / "bin" / "theodore.cmd"
+            self.assertEqual(f'theodore-install: the stable launcher is "{launcher}"\r\n'.encode("utf-8"),
+                             result.stdout)
+
     def test_env_proxy_challenge_with_negotiate_and_ntlm(self):
         from tests.test_proxy_review import WindowsFirstHop
         for name in self.NAMES:

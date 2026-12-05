@@ -169,9 +169,12 @@ if "%MY_API:~-1%"=="/" set "MY_API=%MY_API:~0,-1%"
 call :read_home_api
 if not defined FOREIGN goto :install
 :foreign_install
-echo THEODORE USAGE: the Theodore folder "%HOME_DIR%" belongs to the Theodore service at %HOME_API%, but this installer is for %MY_API%; a folder is never shared between two services.
-echo NEXT: do not retry. Tell the user: to install this build, set THEODORE_HOME to a separate folder for it and run the installer again, or first remove the other installation with: "%HOME_DIR%\bin\theodore.cmd" uninstall
-echo TELL THE USER: Theodore found an installation for another Theodore service (%HOME_API%) in "%HOME_DIR%". To install this one, give it its own folder (THEODORE_HOME) or uninstall the other first.
+set "THEODORE_PATH_LINE=THEODORE USAGE: the Theodore folder "%%HOME_DIR%%" belongs to the Theodore service at %%HOME_API%%, but this installer is for %%MY_API%%; a folder is never shared between two services."
+call :print_path_line
+set "THEODORE_PATH_LINE=NEXT: do not retry. Tell the user: to install this build, set THEODORE_HOME to a separate folder for it and run the installer again, or first remove the other installation with: "%%HOME_DIR%%\bin\theodore.cmd" uninstall"
+call :print_path_line
+set "THEODORE_PATH_LINE=TELL THE USER: Theodore found an installation for another Theodore service (%%HOME_API%%) in "%%HOME_DIR%%". To install this one, give it its own folder (THEODORE_HOME) or uninstall the other first."
+call :print_path_line
 exit /b 64
 
 :install
@@ -203,8 +206,10 @@ set "THEODORE_HOME=%OLD_HOME%"
 call "%%OLD_HOME%%\bin\theodore.cmd" uninstall <nul >nul 2>&1
 set "RETIRE_RC=%ERRORLEVEL%"
 set "THEODORE_HOME="
-if "%RETIRE_RC%"=="0" echo theodore-install: an earlier Theodore in "%OLD_HOME%" was removed; Theodore now lives in "%HOME_DIR%"
-if not "%RETIRE_RC%"=="0" echo theodore-install: an earlier Theodore in "%OLD_HOME%" could not be removed completely (its uninstall answered %RETIRE_RC%); Theodore now lives in "%HOME_DIR%", and "%OLD_HOME%\bin\theodore.cmd" uninstall removes what is left there
+if "%RETIRE_RC%"=="0" set "THEODORE_PATH_LINE=theodore-install: an earlier Theodore in "%%OLD_HOME%%" was removed; Theodore now lives in "%%HOME_DIR%%""
+if "%RETIRE_RC%"=="0" call :print_path_line
+if not "%RETIRE_RC%"=="0" set "THEODORE_PATH_LINE=theodore-install: an earlier Theodore in "%%OLD_HOME%%" could not be removed completely (its uninstall answered %%RETIRE_RC%%); Theodore now lives in "%%HOME_DIR%%", and "%%OLD_HOME%%\bin\theodore.cmd" uninstall removes what is left there"
+if not "%RETIRE_RC%"=="0" call :print_path_line
 :retired
 if not exist "%HOME_DIR%\staging" mkdir "%HOME_DIR%\staging" 2>nul
 if not exist "%HOME_DIR%\state" mkdir "%HOME_DIR%\state" 2>nul
@@ -268,7 +273,8 @@ echo theodore-install: this computer is signed in (the one-time code was accepte
 goto :stage1
 :code_not_saved
 rmdir /s /q "%SAFE%" >nul 2>&1
-echo THEODORE SETUP_FAILED: cause DISK: the one-time code was accepted but this computer could not save the login in "%HOME_DIR%\state".
+set "THEODORE_PATH_LINE=THEODORE SETUP_FAILED: cause DISK: the one-time code was accepted but this computer could not save the login in "%%HOME_DIR%%\state"."
+call :print_path_line
 echo NEXT: the one-time code was accepted but this computer could not save the login (cause DISK); fix the folder's permissions and run the same line again within 30 minutes: the same code works again on this computer until it has been used.
 echo TELL THE USER: Theodore could not save its login on this computer. Its folder may be protected; once that is fixed, the same install line works again for 30 minutes.
 exit /b 68
@@ -455,7 +461,7 @@ rem No permission rule goes into an assistant's settings (lane L3, 24 November 2
 rem installer that changes its own permissions, in all three real set-ups). Theodore's skills carry the permissions they
 rem need; "theodore hosts settings --apply" adds rules only when the user asks for it. As install.sh.
 if not defined SETUP_FAILED goto :background
-echo theodore-install: the stable launcher is "%T%"
+call :print_stable_launcher
 type "%WORK%\setup.txt"
 set "RC=68"
 goto :finish
@@ -470,7 +476,7 @@ call "%%T%%" packs install --all --background >nul 2>&1
 
 :doctor
 rem --- 7. the check the assistant reports: the last line says what failed, if anything did -------------------------
-echo theodore-install: the stable launcher is "%T%"
+call :print_stable_launcher
 rem Not signed in (no code, or it was not accepted): the last block carries the sign-in link for the assistant to
 rem relay. The installer never opens a browser; only "theodore login --open", asked for by the user, does.
 call "%%T%%" whoami >nul 2>&1
@@ -505,7 +511,8 @@ set "RC=0"
 goto :finish
 :doctor_in_progress
 echo THEODORE SETUP_IN_PROGRESS: Theodore is installed; the rest of its runtime and its engine are still downloading in the background, which goes on after this installer has ended.
-echo NEXT: run "%T%" status --wait 100 (it waits for the download and returns as soon as it is done), again while it says SETUP_IN_PROGRESS (not this installer), then report its last line.
+set "THEODORE_PATH_LINE=NEXT: run "%%T%%" status --wait 100 (it waits for the download and returns as soon as it is done), again while it says SETUP_IN_PROGRESS (not this installer), then report its last line."
+call :print_path_line
 echo TELL THE USER: Theodore is installed and is finishing its download in the background. This takes a few minutes; I will check on it.
 set "RC=0"
 goto :finish
@@ -606,13 +613,14 @@ rem substitution cannot search for "%%"), so PowerShell reads the record, as the
 rem names and those in today's roots: only real folders named theodore-specimens-*, never through a junction or link.
 rem What could not be removed is added to SPLEFT. Without PowerShell: plain paths only, and a record holding an encoded
 rem path is kept and named (Theodore's runtime, or PowerShell, removes it).
+rem The leftover list goes through FOR /F, so escape non-ASCII until the status is printed.
 set "PSOUT=%TEMP%\theodore-specimens-left-%RANDOM%%RANDOM%.txt"
 set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PWSH%" goto :ps_specimens_none
 set "THEODORE_SWEEP_HOME=%HOME_DIR%"
 set "THEODORE_SWEEP_MODE=%~1"
 set "THEODORE_SWEEP_OUT=%PSOUT%"
-"%PWSH%" -NoProfile -NonInteractive -Command "$now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $all=($env:THEODORE_SWEEP_MODE -eq 'all'); $d=@(); $r=Join-Path $env:THEODORE_SWEEP_HOME 'state\specimens.txt'; if(Test-Path -LiteralPath $r){$lines=@(Get-Content -LiteralPath $r -Encoding UTF8); $enc=($lines.Count -gt 0 -and $lines[0] -eq '#v2'); foreach($l in $lines){if($l -eq '#v2'){continue}; $p=$l.Split(' ',2); $t=0; if($p.Count -eq 2 -and [long]::TryParse($p[0],[ref]$t)){$x=$p[1]; if($enc){$x=[regex]::Replace($x,'%%(25|0[AaDd])',{param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value,16)})}; if($all -or ($now-$t) -gt 3600 -or ($t-$now) -gt 60){$d+=$x}}}}; $roots=@($env:TEMP); if($env:LOCALAPPDATA){$roots+=Join-Path $env:LOCALAPPDATA 'Theodore\Cache\specimens'}; foreach($root in $roots){if($root -and (Test-Path -LiteralPath $root)){Get-ChildItem -LiteralPath $root -Directory -Filter 'theodore-specimens-*' -ErrorAction SilentlyContinue | Where-Object {$all -or $_.LastWriteTime -lt (Get-Date).AddHours(-1)} | ForEach-Object {$d+=$_.FullName}}}; $left=@(); foreach($x in $d){$i=Get-Item -LiteralPath $x -Force -ErrorAction SilentlyContinue; if($i -and $i.PSIsContainer -and $i.Name -like 'theodore-specimens-?*' -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue; if(Test-Path -LiteralPath $x){$left+=$x}}}; Set-Content -LiteralPath $env:THEODORE_SWEEP_OUT -Value $left -Encoding Default" <nul >nul 2>&1
+"%PWSH%" -NoProfile -NonInteractive -Command "$now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $all=($env:THEODORE_SWEEP_MODE -eq 'all'); $d=@(); $r=Join-Path $env:THEODORE_SWEEP_HOME 'state\specimens.txt'; if(Test-Path -LiteralPath $r){$lines=@(Get-Content -LiteralPath $r -Encoding UTF8); $enc=($lines.Count -gt 0 -and $lines[0] -eq '#v2'); foreach($l in $lines){if($l -eq '#v2'){continue}; $p=$l.Split(' ',2); $t=0; if($p.Count -eq 2 -and [long]::TryParse($p[0],[ref]$t)){$x=$p[1]; if($enc){$x=[regex]::Replace($x,'%%(25|0[AaDd])',{param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value,16)})}; if($all -or ($now-$t) -gt 3600 -or ($t-$now) -gt 60){$d+=$x}}}}; $roots=@($env:TEMP); if($env:LOCALAPPDATA){$roots+=Join-Path $env:LOCALAPPDATA 'Theodore\Cache\specimens'}; foreach($root in $roots){if($root -and (Test-Path -LiteralPath $root)){Get-ChildItem -LiteralPath $root -Directory -Filter 'theodore-specimens-*' -ErrorAction SilentlyContinue | Where-Object {$all -or $_.LastWriteTime -lt (Get-Date).AddHours(-1)} | ForEach-Object {$d+=$_.FullName}}}; $left=@(); foreach($x in $d){$i=Get-Item -LiteralPath $x -Force -ErrorAction SilentlyContinue; if($i -and $i.PSIsContainer -and $i.Name -like 'theodore-specimens-?*' -and -not ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue; if(Test-Path -LiteralPath $x){$left+=$x}}}; $escaped=$left | ForEach-Object { [regex]::Replace($_,'[^\x20-\x7E]',{param($m) '|{0:X4}|' -f [int][char]$m.Value[0]}) }; Set-Content -LiteralPath $env:THEODORE_SWEEP_OUT -Value $escaped -Encoding Ascii" <nul >nul 2>&1
 set "THEODORE_SWEEP_HOME="
 set "THEODORE_SWEEP_MODE="
 set "THEODORE_SWEEP_OUT="
@@ -1186,13 +1194,17 @@ rem Statuses (three lines each, then the exit code)
 rem =====================================================================================================================
 
 :uninstall_left
-echo THEODORE RETRY: some of Theodore could not be deleted yet (a program may still be using it): %LEFTOVER:~2%.
+set "LEFTOVER_DETAIL=%LEFTOVER:~2%"
+set "THEODORE_PATH_LINE=THEODORE RETRY: some of Theodore could not be deleted yet (a program may still be using it): %%LEFTOVER_DETAIL%%."
+call :print_path_line
 echo NEXT: close the assistant and any Theodore window, then run the same command again.
 echo TELL THE USER: A few of Theodore's files are still in use; I will remove them once the assistant is closed.
 exit /b 75
 
 :bad_option
-echo THEODORE USAGE: unknown installer option %~1.
+set "INSTALLER_OPTION=%~1"
+set "THEODORE_PATH_LINE=THEODORE USAGE: unknown installer option %%INSTALLER_OPTION%%."
+call :print_path_line
 echo NEXT: run the installer with --code ABCD-1234, or with no option for a browser sign-in.
 echo TELL THE USER: I called the Theodore installer with a wrong option; I am correcting it.
 exit /b 64
@@ -1226,7 +1238,8 @@ goto :finish
 :cleanup_busy
 rem The uninstall's cleanup did not answer within a minute of this installer stopping it: the files it could not
 rem write are most likely still being removed, not a full or protected disk.
-echo THEODORE RETRY: an uninstall that ran just before is still removing Theodore's previous files in "%HOME_DIR%", so this installation could not write there yet.
+set "THEODORE_PATH_LINE=THEODORE RETRY: an uninstall that ran just before is still removing Theodore's previous files in "%%HOME_DIR%%", so this installation could not write there yet."
+call :print_path_line
 echo NEXT: run the same installer command again in a minute.
 echo TELL THE USER: Theodore is still finishing the removal of its previous installation; I will run the installer again in a minute.
 set "RC=75"
@@ -1309,4 +1322,22 @@ if not exist "%~1\" exit /b 0
 rmdir "%~1" >nul 2>&1
 if exist "%~1\" set "OCLEFT=%OCLEFT%; the folder %~1, a cache of the engine before 1.0.0-rc.7: its files of the engine's were removed, and what else it holds is not Theodore's and was left"
 if not exist "%~1\" set "OCDONE=%OCDONE%, %~1"
+exit /b 0
+
+:print_stable_launcher
+set "THEODORE_PATH_LINE=theodore-install: the stable launcher is "%%T%%""
+if /i "%T%"=="%USERPROFILE%\.theodore\bin\theodore.cmd" set "THEODORE_PATH_LINE=theodore-install: the stable launcher is "%%USERPROFILE%%\.theodore\bin\theodore.cmd""
+call :print_path_line
+exit /b 0
+
+:print_path_line
+rem With PowerShell unavailable, the ASCII template still survives redirection.
+setlocal EnableDelayedExpansion
+call :prepare_path_output
+%THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
+exit /b 0
+
+:prepare_path_output
+@rem Generated by tools/sync_launchers.py
+set THEODORE_PATH_WRITER="%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $line=[Environment]::ExpandEnvironmentVariables($env:THEODORE_PATH_LINE); $line=[regex]::Replace($line,'\|([0-9A-F]{4})\|',{param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value,16)}); if ([Console]::IsOutputRedirected) { $bytes=[Text.Encoding]::UTF8.GetBytes($line+[Environment]::NewLine); [Console]::OpenStandardOutput().Write($bytes,0,$bytes.Length) } else { [Console]::WriteLine($line) }"
 exit /b 0
