@@ -1395,8 +1395,8 @@ call :old_engine_caches
 if defined OCLEFT set "LEFT=%LEFT%%OCLEFT%"
 set "OCMSG="
 if defined OCDONE set "OCMSG=; the engine's former caches were removed: %OCDONE:~2%"
-rem Only Theodore's own subfolders: the folder may hold things that are not Theodore's. One line, because this file
-rem may be inside one of them: delete, then report what is still there (if defined and call echo run late enough).
+rem Only Theodore's own subfolders: the folder may hold things that are not Theodore's. The final deletion,
+rem report and exit are one command so cmd reads them all before this file can be removed.
 rem Theodore's own programs still running from inside the folder (a background download, the tool server) are stopped
 rem first, found by where their program file is; then every folder but bin is removed, retried for ten seconds while
 rem Windows releases the last files (a scanner may hold a file it has just seen). Never this command or anything above
@@ -1416,28 +1416,31 @@ goto :bare_retry
 :bare_retry_done
 rem Delayed expansion for the last command: a value is read after cmd has parsed the line, so a path with & ( ) ^ or %
 rem stays text (CALL ECHO parsed it again: C:\Users\Tom & Jerry ended the message at the &).
+rem The explicit exit must be last: cmd /c can return 0 when exit /b skips later commands in a block.
 call :prepare_path_output
 setlocal EnableDelayedExpansion
 set "BL="
 (for %%D in (%OWNED_DIRS%) do rmdir /s /q "!HOME_DIR!\%%D" >nul 2>&1) & rmdir "!HOME_DIR!" >nul 2>&1 & (for %%D in (%OWNED_DIRS%) do if exist "!HOME_DIR!\%%D" set "BL=1") & (if defined BL set "LEFT=!LEFT!; Theodore's folders in !HOME_DIR!") & (
     if defined LEFT (
+        set "BARE_RC=75"
         set "LEFT_DETAIL=!LEFT:~2!"
         set "THEODORE_PATH_LINE=THEODORE RETRY: Theodore was not fully installed and some of it could not be removed: %%LEFT_DETAIL%%."
         %THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
         echo NEXT: tell the user what is left; each item above is a folder that can be deleted by hand.
         set "THEODORE_PATH_LINE=TELL THE USER: Theodore is mostly removed, but these pieces could not be: %%LEFT_DETAIL%%. Your decks were not touched."
         %THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
-        exit /b 75
-    )
-    if defined OCMSG (
-        set "THEODORE_PATH_LINE=THEODORE OK: Theodore was not fully installed; its folders, its registrations and its render cache were removed%%OCMSG%%."
-        %THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
     ) else (
-        echo THEODORE OK: Theodore was not fully installed; its folders, its registrations and its render cache were removed.
+        set "BARE_RC=0"
+        if defined OCMSG (
+            set "THEODORE_PATH_LINE=THEODORE OK: Theodore was not fully installed; its folders, its registrations and its render cache were removed%%OCMSG%%."
+            %THEODORE_PATH_WRITER% <nul 2>nul || echo !THEODORE_PATH_LINE!
+        ) else (
+            echo THEODORE OK: Theodore was not fully installed; its folders, its registrations and its render cache were removed.
+        )
+        echo NEXT: nothing to do.
+        echo TELL THE USER: Theodore is uninstalled.
     )
-    echo NEXT: nothing to do.
-    echo TELL THE USER: Theodore is uninstalled.
-    exit /b 0
+    exit /b !BARE_RC!
 )
 
 :old_engine_caches

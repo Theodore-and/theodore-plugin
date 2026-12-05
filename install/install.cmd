@@ -121,7 +121,10 @@ if defined HASH echo theodore-install: installer sha256 %HASH: =% (compare with 
 if not defined UNINSTALL goto :env_check
 rem The launcher's uninstall stops Theodore's processes and starts the cleanup that removes the folder once the last
 rem files are released; its status is the answer (checking the folder now would race that cleanup).
-if exist "%HOME_DIR%\bin\theodore.cmd" (call "%%HOME_DIR%%\bin\theodore.cmd" uninstall & exit /b)
+if not exist "%HOME_DIR%\bin\theodore.cmd" goto :uninstall_without_launcher
+call "%%HOME_DIR%%\bin\theodore.cmd" uninstall
+exit /b %ERRORLEVEL%
+:uninstall_without_launcher
 rem No launcher left (a removal already ran, or was interrupted): remove what is left of every path the uninstall is
 rem documented to remove (Theodore's own folders and the engine's render cache) and say whether anything remains.
 set "LEFTOVER="
