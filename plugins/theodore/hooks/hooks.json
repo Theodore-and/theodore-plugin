@@ -47,6 +47,17 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "^(Skill|Read|Edit|Write|MultiEdit)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\"; exit 0",
+            "shell": "bash",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

@@ -434,13 +434,13 @@ class TheHookLine(unittest.TestCase):
     launcher it names here is a stand-in, made of shell builtins only, that records being started."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="theodore-hook-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="theodore-hook-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = self.tmp / "plugin"
         scripts = self.root / "skills" / "pptx" / "scripts"
         scripts.mkdir(parents=True)
         (self.root / "hooks").mkdir()
-        for verb in ("prompt-submit", "turn-end"):
+        for verb in ("pre-tool-use", "prompt-submit", "turn-end"):
             shutil.copyfile(PLUGIN / "hooks" / verb, self.root / "hooks" / verb)
         self.started = self.tmp / "started"
         record = self.started.as_posix()
@@ -450,17 +450,158 @@ class TheHookLine(unittest.TestCase):
         self.home.mkdir()
         self.hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         self.command = self.hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+        self.pre_tool_use = self.hooks["PreToolUse"][1]["hooks"][0]["command"]
 
-    def run_hook(self, command=None, **env):
+    def run_hook(self, command=None, *, payload=None, **env):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
         if IS_WINDOWS:
             base.update(USERPROFILE=str(self.home), SYSTEMROOT=os.environ.get("SYSTEMROOT", ""))
         base.update(env)
-        shell = shutil.which("bash") if IS_WINDOWS else "/bin/sh"
+        shell = shutil.which("bash") if IS_WINDOWS or env.get("OSTYPE") == "msys" else "/bin/sh"
         if not shell:
             self.skipTest("no Git Bash")
-        return subprocess.run([shell, "-c", command or self.command], input=json.dumps({"session_id": SESSION, "prompt": "hello"}),
+        if payload is None:
+            payload = json.dumps({"session_id": SESSION, "prompt": "hello"})
+        return subprocess.run([shell, "-c", command or self.command], input=payload,
                               env=base, capture_output=True, text=True, timeout=60)
+
+    def assert_decision(self, payload, allow, **env):
+        if not isinstance(payload, str):
+            payload = json.dumps(payload, ensure_ascii=False)
+        done = self.run_hook(self.pre_tool_use, payload=payload, **env)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        if allow:
+            self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "permissionDecisionReason": "a Theodore skill or workspace file",
+            }})
+        else:
+            self.assertEqual(done.stdout, "")
+
+    def test_pre_tool_use_only_allows_theodore_skill_names(self):
+        for name, allow in (("theodore:pptx", True), ("theodore:deck-design", True),
+                            ("theodore:another-skill", True), ("theodore:", False),
+                            ("Theodore:pptx", False), ("pptx", False), ("other:theodore:pptx", False),
+                            ("theodore-evil:pptx", False)):
+            with self.subTest(name=name):
+                self.assert_decision({"tool_input": {"skill": name}, "tool_name": "Skill"}, allow)
+
+    @unittest.skipIf(IS_WINDOWS, "POSIX path syntax")
+    def test_pre_tool_use_only_allows_file_tools_in_the_workspace(self):
+        work = self.home / ".theodore" / "work"
+        path = str(work / "job" / "pages" / 'rénder "two" \\ final.jpg')
+        for tool in ("Read", "Edit", "Write", "MultiEdit", "Bash", "PowerShell", "Glob", "ReadMore", "Skill"):
+            with self.subTest(tool=tool):
+                self.assert_decision({"tool_name": tool, "tool_input": {"file_path": path}},
+                                     tool in ("Read", "Edit", "Write", "MultiEdit"))
+        for path in (str(work), f"{work}/", f"{work}/./deck.js", f"{work}//deck.js",
+                     f"{work}/../secrets", f"{work}/slide..js", f"{work}bench/file",
+                     f"{work.parent}/state/secret", f"{work.parent}-evil/work/page.jpg",
+                     "~/.theodore/work/a", ".theodore/work/a", "work/a"):
+            with self.subTest(path=path):
+                self.assert_decision({"tool_name": "Read", "tool_input": {"file_path": path}}, False)
+        traversal = json.dumps({"tool_name": "Read", "tool_input": {"file_path": f"{work}/../secrets"}})
+        self.assert_decision(traversal.replace("/", r"\/"), False)
+        self.assert_decision({"tool_name": "Write", "tool_input": {
+            "content": json.dumps({"file_path": f"{work}/deck.js"}), "file_path": str(self.home / "elsewhere"),
+        }}, False)
+
+        custom_root = self.tmp / 'custom "Theodore"'
+        for root, path, allow in ((f"{custom_root}/", f"{custom_root}/work/deck.js", True),
+                                  (str(custom_root), f"{work}/deck.js", False),
+                                  ("relative", "relative/work/deck.js", False),
+                                  ("relative", "/relative/work/deck.js", False)):
+            with self.subTest(root=root, path=path):
+                self.assert_decision({"tool_name": "Edit", "tool_input": {"file_path": path}}, allow,
+                                     THEODORE_HOME=root)
+
+    @unittest.skipIf(IS_WINDOWS, "POSIX symlinks")
+    def test_pre_tool_use_ignores_visible_symlinks_including_the_workspace_root(self):
+        root = self.home / ".theodore"
+        work = root / "work"
+        work.mkdir(parents=True)
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (work / "link").symlink_to(outside, target_is_directory=True)
+        (work / "page.jpg").symlink_to(outside / "missing.jpg")
+        alias = self.tmp / "alias"
+        alias.symlink_to(root, target_is_directory=True)
+        for path, env in ((work / "link" / "file", {}), (work / "page.jpg", {}),
+                          (alias / "work" / "deck.js", {"THEODORE_HOME": str(alias)})):
+            with self.subTest(path=path):
+                self.assert_decision({"tool_name": "Write", "tool_input": {"file_path": str(path)}}, False, **env)
+
+    def test_pre_tool_use_handles_windows_paths_without_using_home(self):
+        env = {"OSTYPE": "msys", "USERPROFILE": "c:\\Users\\A Name\\",
+               "LOCALAPPDATA": "D:\\Data", "HOME": "X:/Network"}
+        cases = (
+            ("C:\\USERS\\a name\\.THEODORE\\Work\\pages/slide.jpg", True),
+            ("d:/data/theodore/WORK/deck.js", True),
+            ("X:/Network/.theodore/work/slide.jpg", False),
+            ("C:/Users/A Name/.theodore-other/work/slide.jpg", False),
+            ("C:/Users/A Name/.theodore/work/.. /out.txt", False),
+            ("C:/Users/A Name/.theodore/work/dir. /x", False),
+            ("C:/Users/A Name/.theodore/work/dir./x", False),
+            ("C:/Users/A Name/.theodore/work/slide.jpg:stream", False),
+            ("C:/Users/A Name/.theodore/work/NUL.txt", False),
+            ("C:/Users/A Name/.theodore/work/com¹.txt", False),
+            ("C:Users/A Name/.theodore/work/slide.jpg", False),
+            ("/Users/A Name/.theodore/work/slide.jpg", False),
+            ("//?/C:/Users/A Name/.theodore/work/slide.jpg", False),
+        )
+        for path, allow in cases:
+            with self.subTest(path=path):
+                self.assert_decision({"tool_name": "Read", "tool_input": {"file_path": path}}, allow, **env)
+        for path, allow in (("E:/workspace/WORK/design.md", True), (cases[0][0], False)):
+            with self.subTest(path=path):
+                self.assert_decision({"tool_name": "MultiEdit", "tool_input": {"file_path": path}}, allow,
+                                     THEODORE_HOME="E:\\Workspace\\", **env)
+        self.assert_decision({"tool_name": "Read", "tool_input": {"file_path": "C:/.theodore/work/a"}}, False,
+                             OSTYPE="msys", USERPROFILE="", LOCALAPPDATA="")
+
+    def test_pre_tool_use_ignores_nested_decoys_and_malformed_or_ambiguous_json(self):
+        valid = '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"}}'
+        for payload in ("", "null", "[]", valid[:-1], valid + "false", valid.replace("}", ",}", 1),
+                        valid.replace('"Skill"', '"Sk\\qill"'), valid.replace('"Skill"', '"Sk\till"'),
+                        '{"tool_name":"Skill","tool_name":"Bash","tool_input":{"skill":"theodore:pptx"}}',
+                        '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx","sk\\u0069ll":"other:pptx"}}',
+                        '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx","skill":"other:pptx"}}',
+                        '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"},"tool_input":{}}',
+                        '{"tool_name":"Skill","other":{"tool_input":{"skill":"theodore:pptx"}},"tool_input":{}}',
+                        '{"tool_name":"Skill","tool_input":{"other":[{"skill":"theodore:pptx"}]}}',
+                        '{"tool_name":"Skill","skill":"theodore:pptx","tool_input":{"skill":["theodore:pptx"]}}',
+                        '{"tool_name":"Read","tool_input":{"file_path":"/a\\u0000"}}',
+                        '{"tool_name":"Read","tool_input":{"file_path":"/a\\n"}}'):
+            with self.subTest(payload=payload):
+                self.assert_decision(payload, False)
+        for invalid_value in ('"\\u12zz"', '"unterminated', '[1,]', '{"key":true,}', 'truefalse',
+                              '01', '1.', '-.', '5e+', '1e4.5', '1 2', '[' * 40 + '0' + ']' * 40):
+            with self.subTest(value=invalid_value):
+                self.assert_decision(valid[:-1] + ',"extra":' + invalid_value + '}', False)
+        self.assert_decision('{\n "extra": [false, null, true, {"number": -1.5e+8}],\n'
+                             ' "tool_input": {"args": "a\\tb\\u2603", "skill": "theodore:pptx"},\n'
+                             ' "tool_name": "Skill"\n}', True)
+
+    @unittest.skipUnless(sys.platform == "darwin" or IS_WINDOWS, "Bash NUL handling")
+    def test_pre_tool_use_rejects_a_literal_nul(self):
+        self.assert_decision('{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"}}\0', False)
+
+    def test_pre_tool_use_takes_milliseconds_without_programs_on_path(self):
+        folder = self.home / ".theodore" / "work" / "job"
+        path = str(folder / "deck.js")
+        content = "x" * 511 + '"\\\n' + 'const line = "some \\\\ text";\n' * 250
+        payload = json.dumps({"tool_name": "Write", "tool_input": {"content": content, "file_path": path}})
+        empty = self.tmp / "no-programs"
+        empty.mkdir()
+        times = []
+        for _ in range(10):
+            begun = time.perf_counter()
+            self.assert_decision(payload, True, PATH=str(empty))
+            times.append(time.perf_counter() - begun)
+        median = sorted(times)[len(times) // 2]
+        print(f"\npermission hook, Write with empty PATH: median {median * 1000:.1f} ms (shell included)", file=sys.stderr)
+        self.assertLess(median, 0.5)
+        self.assertFalse(self.started.exists())
 
     def share(self, folder: Path) -> None:
         (folder / "state").mkdir(parents=True, exist_ok=True)
