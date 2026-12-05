@@ -1,48 +1,40 @@
 # Sourced by Claude Code's hook shell. Use builtins throughout and leave an empty
 # response on unfamiliar input. Match JSON fields by object and key, so text in
 # skill arguments or nested objects cannot stand in for the tool or skill name.
+# Bash can bound the read and detect a NUL delimiter. Dash's read has no byte
+# limit and may drop raw NULs, which Claude Code's JSON serializer escapes.
+# All non-Bash shells leave the normal prompt in place without reading stdin.
+[ -n "${BASH_VERSION:-}" ] || return 0
+
 LC_ALL=C
 export LC_ALL
-max_input_bytes=8192
-if [ -n "${BASH_VERSION:-}" ]; then
-  # Success means read found a raw NUL or reached one byte past the limit.
-  IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
-else
-  # POSIX read strips the newline on success. Preserve it for the byte count,
-  # and keep any final unterminated line without adding a newline.
-  # Claude Code's JSON escapes NUL bytes.
-  json=
-  while IFS= read -r line; do
-    json="$json$line
-"
-    [ "${#json}" -le "$max_input_bytes" ] || return 0
-  done
-  json=$json$line
-fi
-[ "${#json}" -le "$max_input_bytes" ] || return 0
+max_input_bytes=2048
+# Success means read found a raw NUL or reached one byte past the limit.
+IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
 
-json_space='
-	 '
-if [ -n "${BASH_VERSION:-}" ]; then
-  shopt -u nocasematch
-  json_space=$' \t\n\r'
-  json_string_re='^([^"\\[:cntrl:]]|\\(["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
-fi
+shopt -u nocasematch
+json_space=$' \t\n\r'
+# In the C locale the range runs from a literal space through tilde.
+case "$json" in *[!\ -~$json_space]*) return 0 ;; esac
+
+# A Unicode escape is a non-surrogate code unit or a high/low surrogate pair.
+hex='[0-9a-fA-F]'
+unicode_re="u([0-9a-cA-Ce-fE-F]$hex{3}|[dD][0-7]$hex{2}|[dD][89a-bA-B]$hex{2}\\\\u[dD][c-fC-F]$hex{2})"
+json_string_re='^([^"\\[:cntrl:]]|\\(["\\/bfnrt]|'"$unicode_re"'))*'
 
 skip_space() {
   json=${json#"${json%%[!$json_space]*}"}
 }
 
-# Copy plain spans in one step. Only decode the three simple escapes that can
-# occur in names we compare. Leave other spellings to Claude Code, including
-# escaped keys that might alias a selector.
+# Copy plain spans in one step. Unicode and control escapes in keys or selector
+# values leave the normal prompt in place, including keys that alias a selector.
 json_string() {
   local span offset length
   case "$json" in
     \"*) json=${json#?} ;;
     *) return 1 ;;
   esac
-  if [ "$1" = skip ] && [ -n "${BASH_VERSION:-}" ]; then
+  if [ "$1" = skip ]; then
     # Work in bounded chunks: repeatedly slicing the entire remaining input at
     # each escape is slow on macOS's Bash 3.2 for escaped arguments.
     offset=0
@@ -62,20 +54,13 @@ json_string() {
   while :; do
     span=${json%%[\"\\[:cntrl:]]*}
     json=${json#"$span"}
-    [ "$1" = skip ] || string=$string$span
+    string=$string$span
     case "$json" in
       \"*) json=${json#?}; return 0 ;;
       \\*)
         json=${json#?}
         case "$json" in
-          [\"\\/]*)
-            [ "$1" = skip ] || string=$string${json%"${json#?}"}
-            ;;
-          [bfnrt]*) [ "$1" = skip ] || return 1 ;;
-          u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]*)
-            [ "$1" = skip ] || return 1
-            json=${json#????}
-            ;;
+          [\"\\/]*) string=$string${json:0:1} ;;
           *) return 1 ;;
         esac
         json=${json#?}
