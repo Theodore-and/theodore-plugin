@@ -496,9 +496,16 @@ class Sandbox:
         runtime = self.home / "runtime"
         base = runtime / RUNTIME_ID
         base.mkdir(parents=True)
-        # Keep Python's path under each home (the hot-path tests rename its entry point). Read-only
-        # hardlinks preserve the native binaries' inodes, so macOS can reuse its execution checks.
-        shutil.copytree(root / "python", base / "python", symlinks=True, copy_function=os.link)
+        python = root / "python"
+
+        def copy_python_file(source, destination):
+            # Concurrent macOS launches of a hard-linked executable can resolve its path in another
+            # sandbox. Python uses that path to locate its standard library, which teardown can remove.
+            if sys.platform == "darwin" and Path(source).parent == python / "bin":
+                return shutil.copy2(source, destination)
+            return os.link(source, destination)
+
+        shutil.copytree(python, base / "python", symlinks=True, copy_function=copy_python_file)
         for name in ("node", "node_modules", "licenses"):
             (base / name).symlink_to(root / name, target_is_directory=True)
         system, arch = core.platform_arch()
