@@ -88,13 +88,14 @@ def main() -> int:
     order = sorted(units, key=lambda u: -u[1])
     out: dict[str, tuple[int, str, float]] = {}
     base = Path(tempfile.mkdtemp(prefix="par-"))
+    fixtures = base / "fixtures"
 
     def run(unit):
         name, _, names = unit
         # a neutral name: a test's own output contains its temporary paths, and one asserts that a word (its module's
         # name, "usage") is absent from it
         tmp = Path(tempfile.mkdtemp(prefix="u", dir=base))
-        env = dict(os.environ, TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp))
+        env = dict(os.environ, TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp), THEODORE_TEST_FIXTURES=str(fixtures))
         t0 = time.monotonic()
         p = subprocess.run([sys.executable, "-c", RUNNER, mode, *names], cwd=ROOT, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

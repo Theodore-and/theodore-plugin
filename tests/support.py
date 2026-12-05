@@ -329,19 +329,42 @@ def client_archive() -> tuple[str, bytes]:
         return archive.stem.removeprefix("client-"), archive.read_bytes()
 
 
-@lru_cache(maxsize=1)
-def _unpacked_runtime() -> tempfile.TemporaryDirectory:
-    """A process-local, read-only copy of the real runtime for tests that start after installation."""
+def _extract_runtime_fixture(root: Path) -> None:
     from theodore_client.install import extract_tar
 
-    scratch = tempfile.TemporaryDirectory(prefix="test-installed-runtime-")
-    root = Path(scratch.name)
     for _, archive in fake_runtime_parts().values():
         extract_tar(archive, root)
     for path in root.rglob("*"):
         if not path.is_symlink() and path.is_file():
             path.chmod(path.stat().st_mode & ~0o222)
+
+
+@lru_cache(maxsize=1)
+def _local_runtime_fixture() -> tempfile.TemporaryDirectory:
+    scratch = tempfile.TemporaryDirectory(prefix="test-installed-runtime-")
+    _extract_runtime_fixture(Path(scratch.name))
     return scratch
+
+
+@lru_cache(maxsize=1)
+def _unpacked_runtime() -> Path:
+    """Keep one read-only runtime per suite, with a process-local fallback for direct unittest runs."""
+    shared = os.environ.get("THEODORE_TEST_FIXTURES")
+    if not shared:
+        return Path(_local_runtime_fixture().name)
+    import fcntl
+
+    folder = Path(shared)
+    folder.mkdir(parents=True, exist_ok=True)
+    root = folder / "runtime"
+    with (folder / "runtime.lock").open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not root.exists():
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                staged = Path(tmp) / "runtime"
+                _extract_runtime_fixture(staged)
+                staged.rename(root)
+    return root
 
 
 class Sandbox:
@@ -469,7 +492,7 @@ class Sandbox:
         from theodore_client import core
         from theodore_client.install import _finalize_runtime
 
-        root = Path(_unpacked_runtime().name)
+        root = _unpacked_runtime()
         runtime = self.home / "runtime"
         base = runtime / RUNTIME_ID
         base.mkdir(parents=True)
