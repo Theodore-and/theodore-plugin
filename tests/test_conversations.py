@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import shutil
 import stat
 import subprocess
@@ -529,20 +530,35 @@ class TheHookLine(unittest.TestCase):
         self.run_hook(USERPROFILE=str(profile), LOCALAPPDATA=str(local))
         self.assertTrue(self.started.exists())
 
+    @staticmethod
+    def dead_share(name: str) -> str:
+        """A share on an address that does not answer and that this machine has not tried lately (Windows remembers
+        one that failed for a while, and a remembered one costs nothing)."""
+        return f"\\\\10.255.{random.randrange(1, 250)}.{random.randrange(1, 250)}\\{name}"
+
+    def dead_home_and_path(self) -> dict:
+        return {"HOME": self.dead_share("home"), "PATH": self.dead_share("tools") + os.pathsep + os.environ.get("PATH", "")}
+
+    def timed(self, command: str, **env):
+        begun = time.perf_counter()
+        done = self.run_hook(command, **env)
+        return time.perf_counter() - begun, done
+
     @unittest.skipUnless(IS_WINDOWS, "Git Bash")
-    def test_an_unreachable_share_in_path_and_home_costs_nothing(self):
+    def test_an_unreachable_share_in_path_and_home_costs_no_more_than_an_echo_hook(self):
         """The Windows computer's 10 s: a network folder that does not answer, first in PATH and as HOME (a disconnected
-        company share). The hook neither searches PATH nor tests HOME, so it ends as fast as without them."""
-        share = "\\\\10.255.255.1\\tools"
-        env = {"PATH": share + os.pathsep + os.environ.get("PATH", ""), "HOME": "\\\\10.255.255.1\\home"}
+        company share). The hook neither searches PATH nor tests HOME, so it takes what an `echo` hook takes there: in a
+        desktop session 0.06 s on the Windows test machine, where the 0.5.18 line took 21 s; in a service session (SSH)
+        Git's bash itself already waits 21 s for such a share before any line runs."""
+        echo, _ = self.timed("echo x", **self.dead_home_and_path())
         times = []
-        for event in ("UserPromptSubmit", "Stop", "UserPromptSubmit"):
-            begun = time.perf_counter()
-            done = self.run_hook(self.hooks[event][0]["hooks"][0]["command"], **env)
-            times.append(time.perf_counter() - begun)
+        for event in ("UserPromptSubmit", "Stop"):
+            took, done = self.timed(self.hooks[event][0]["hooks"][0]["command"], **self.dead_home_and_path())
+            times.append(took)
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), event)
-        print(f"\nhooks with an unreachable share in PATH and HOME: {', '.join(f'{t * 1000:.0f}' for t in times)} ms", file=sys.stderr)
-        self.assertLess(max(times), 3.0)
+        print(f"\nan unreachable share in PATH and HOME: echo {echo * 1000:.0f} ms, hooks {', '.join(f'{t * 1000:.0f}' for t in times)} ms",
+              file=sys.stderr)
+        self.assertLess(max(times), echo + 3.0)
         self.assertFalse(self.started.exists())
 
     @unittest.skipUnless(IS_WINDOWS, "Git Bash")
@@ -550,16 +566,14 @@ class TheHookLine(unittest.TestCase):
         """Git's bash puts $HOME/bin first in PATH; with HOME on a share that does not answer, a shell started by a Git
         Bash program (the launcher) took 21 s to start each program (session-start 21.4 s, `theodore version` 21.9 s on
         the Windows test machine). The launcher leaves network entries out of PATH, so its session-start, which starts
-        programs before it ends here (a session it never noted), takes what it takes without the share."""
+        programs before it ends here (a session it never noted), takes about what an `echo` hook takes there."""
         hook = self.hooks["SessionStart"][0]["hooks"][0]["command"]
-        env = {"CLAUDE_PLUGIN_ROOT": PLUGIN.as_posix(), "THEODORE_HOME": str(self.tmp / "theodore"),
-               "HOME": "\\\\10.255.254.1\\home", "PATH": "\\\\10.255.254.2\\tools" + os.pathsep + os.environ.get("PATH", "")}
-        begun = time.perf_counter()
-        done = self.run_hook(hook, **env)
-        took = time.perf_counter() - begun
-        print(f"\nsession-start, HOME and PATH on an unreachable share: {took * 1000:.0f} ms", file=sys.stderr)
+        theodore = {"CLAUDE_PLUGIN_ROOT": PLUGIN.as_posix(), "THEODORE_HOME": str(self.tmp / "theodore")}
+        echo, _ = self.timed("echo x", **theodore, **self.dead_home_and_path())
+        took, done = self.timed(hook, **theodore, **self.dead_home_and_path())
+        print(f"\nsession-start, HOME and PATH on an unreachable share: {took * 1000:.0f} ms (echo {echo * 1000:.0f} ms)", file=sys.stderr)
         self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
-        self.assertLess(took, 8.0)
+        self.assertLess(took, echo + 8.0)
 
 
 if __name__ == "__main__":
