@@ -428,9 +428,8 @@ def _hosts_pending_path() -> Path:
     return core.home().state / "hosts.pending"
 
 
-# The installer leaves state/hosts.pending before its long downloads and `hosts register` removes it. When a host's time
-# limit stopped the installer before it registered the plugin, the next guide, skill or doctor does it, as `hosts
-# register` does; a registration that failed is tried again at most once an hour.
+# The installer leaves state/hosts.pending before registering. If interrupted there, the next guide, skill or doctor
+# finishes the registration; a registration that failed is tried again at most once an hour.
 HOSTS_RETRY_S = 3600
 
 
@@ -772,7 +771,7 @@ def _agents_skills_take_back(record: dict, left: list[str]) -> None:
         record["agents_skills"] = kept
 
 
-def _register_hosts(ours: list[str] | None = None) -> list[str]:
+def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> list[str]:
     """Register the plugin in Claude Code and Codex when they are on this computer, and write the lines naming Theodore
     in their instructions. One line per assistant ("... FAILED (...)" when it did not work); prints nothing. Done, the
     installer's marker (state/hosts.pending) goes: nothing is left for the next command to register. A failure that is
@@ -796,11 +795,17 @@ def _register_hosts(ours: list[str] | None = None) -> list[str]:
             before_file, before = settings_path.exists(), _load_settings(settings_path) or {}
             market_before = _listed([claude, "plugin", "marketplace", "list"])
             url = str(cfg.get("marketplace_url") or "")
-            code, out = _run([claude, "plugin", "install", "theodore", "--marketplace", url]) if url else (1, "")
+            local_marketplace = (plugin_dir / ".claude-plugin" / "marketplace.json").exists()
+            code, out = 1, ""
+            if local and local_marketplace:
+                _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=20)
+                code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=20)
+            if code != 0 and url:
+                code, out = _run([claude, "plugin", "install", "theodore", "--marketplace", url])
             if code != 0 and url:
                 _run([claude, "plugin", "marketplace", "add", url])
                 code, out = _run([claude, "plugin", "install", "theodore@theodore"])
-            if code != 0 and (plugin_dir / ".claude-plugin" / "marketplace.json").exists():
+            if code != 0 and local_marketplace and not local:
                 _run([claude, "plugin", "marketplace", "add", str(plugin_dir)])
                 code, out = _run([claude, "plugin", "install", "theodore@theodore"])
             lines.append("claude-code: registered" if code == 0 else f"claude-code: FAILED ({out.splitlines()[-1] if out else 'no output'})")
@@ -949,11 +954,11 @@ def _other_assistants_not_added(lines: list[str]) -> tuple[list[str], list[str]]
     return softened, list(dict.fromkeys(l.split(":", 1)[0] for l in failed))
 
 
-def hosts(action: str, apply: bool, remove: bool = False) -> int:
+def hosts(action: str, apply: bool, remove: bool = False, *, local: bool = False) -> int:
     lines: list[str] = []
     claude, codex = core.host_executable("claude"), core.host_executable("codex")
     if action == "register":
-        lines += _register_hosts()
+        lines += _register_hosts(local=local)
     elif action == "unregister":
         left: list[str] = []
         edits: list[str] = []

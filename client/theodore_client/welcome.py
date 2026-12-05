@@ -284,19 +284,13 @@ def _for_a_person(engine_downloading: bool) -> int:
 
 
 def welcome(engine_downloading: bool = False) -> int:
-    """The installers' last status. `engine_downloading`: the runtime or engine is still downloading (the installer's
-    SETUP_IN_PROGRESS case). The welcome must be the last thing the assistant is given (an assistant finishes its tool
-    work before it speaks): while the download goes on, the installer only sends it to `status --wait`, marks the
-    welcome owed, and the first `status` that says OK gives it (`owed`). Codex runs nothing more in the set-up session,
-    so there the installer gives it at once. Run by a person, plain words (`_for_a_person`)."""
+    """Give the installers' welcome while detached downloads continue. A person running it gets plain words."""
     host = _host()
     if host is None:
         return _for_a_person(engine_downloading)
-    if engine_downloading and host != "codex":
-        return core.emit(_owe())
     return core.emit(_welcome_status("OK", "Theodore is set up and signed in" + (
         "; the rest of its runtime and its engine finish downloading by themselves in the background."
-        if engine_downloading else " (the check above)."), engine_downloading))
+        if engine_downloading else "."), engine_downloading))
 
 
 def _owe() -> Status:
