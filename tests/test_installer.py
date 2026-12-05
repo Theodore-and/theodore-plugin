@@ -367,10 +367,28 @@ class Installer(unittest.TestCase):
                 self.assertIn("cause WEB_FILTER", first)
                 self.assertIn("127.0.0.1", tell)
                 self.assertIn("/install/network", tell)
+                self.assertNotIn("/device?code=", result.stdout)
                 for hidden in ("private block text", "secret=hidden", "ABCD-1234", "this computer is signed in"):
                     self.assertNotIn(hidden, result.stdout + result.stderr)
                 self.assertEqual(pending.read_bytes(), saved)
                 self.assertFalse(any(r["path"].startswith("/dl/") for r in self.api.requests))
+
+    def test_proxy_auth_refusal_during_activation_preserves_pending_login(self):
+        state = self.box.home / "state"
+        state.mkdir(parents=True)
+        pending = state / "activation.pending"
+        saved = b'{"installation_id":"saved","installation_secret":"saved","entitlement_token":"saved"}'
+        pending.write_bytes(saved)
+        self.api.cf_ray = False
+        self.api.path_errors["/v1/device/activate"] = (407, "proxy_auth", {"Proxy-Authenticate": 'Basic realm="test"'})
+        result = self.install("--code", "ABCD-1234")
+        self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
+        first, _nxt, tell = status_lines(result.stdout)
+        self.assertIn("cause PROXY_AUTH", first)
+        self.assertIn("407", tell)
+        self.assertNotIn("/device?code=", result.stdout)
+        self.assertEqual(pending.read_bytes(), saved)
+        self.assertEqual([r["path"] for r in self.api.requests], ["/v1/device/activate"])
 
     def test_a_rate_limited_code_is_not_called_bad_and_the_last_status_says_when_to_run_again(self):
         """W-16: the service's per-account sign-in limit (429 rate_limited) is not a wrong code: install.sh and
@@ -418,6 +436,7 @@ class Installer(unittest.TestCase):
         self.assertNotIn("was not accepted", result.stdout, "the code is never reported as invalid")
         self.assertNotIn("SIGN_IN_REQUIRED", result.stdout)
         self.assertNotIn("/device?code=", result.stdout)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
         # The runtime arrives by a background job the installer waits for only so long: under load it can still be
         # running when the installer returns (seen once with 8 suites at once on Windows, 2026-11-17).
         self.box.wait_jobs()
@@ -427,6 +446,33 @@ class Installer(unittest.TestCase):
         done = self.install("--code", "ABCD-1234", env={"THEODORE_TEST_UPDATE_WAIT": "120"})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(len(self.api.activations), 1, "the same code works once a computer is removed")
+        self.box.wait_jobs()
+
+    def test_an_account_refusal_ends_with_the_saved_reason_and_no_sign_in_link(self):
+        self.api.issue_activation_code("ABCD-1234")
+        self.api.activation_failure = (403, "account_suspended")
+        result = self.install("--code", "ABCD-1234")
+        self.assertEqual(result.returncode, 70, result.stdout + result.stderr)
+        first, nxt, tell = status_lines(result.stdout)
+        self.assertTrue(first.startswith("THEODORE NO_ENTITLEMENT:"), first)
+        self.assertIn("account_suspended", first)
+        self.assertIn("do not retry or start a sign-in", nxt)
+        self.assertIn("suspended", tell)
+        self.assertNotIn("/device?code=", result.stdout)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
+        self.box.wait_jobs()
+
+    def test_an_expired_code_ends_with_a_browser_sign_in_link(self):
+        self.api.issue_activation_code("ABCD-1234", expired=True)
+        result = self.install("--code", "ABCD-1234")
+        self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
+        first, nxt, tell = status_lines(result.stdout)
+        self.assertIn("the one-time code was not accepted (it may have expired or been used)", result.stdout)
+        self.assertTrue(first.startswith("THEODORE SIGN_IN_REQUIRED:"), first)
+        self.assertIn("/device?code=", nxt)
+        self.assertIn("/device?code=", tell)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
+        self.assertEqual(self.api.activations, [])
         self.box.wait_jobs()
 
     def test_a_failure_of_the_service_is_not_called_a_bad_code(self):
@@ -457,6 +503,7 @@ class Installer(unittest.TestCase):
         done = self.install("--code", "ABCD-1234", env=ASSISTANT)       # as an assistant runs it: its ending is a status
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(status_lines(done.stdout)[0].startswith("THEODORE OK: Theodore is set up and signed in"), done.stdout)
+        self.assertNotIn("/device?code=", done.stdout)
         self.assertEqual(len(self.api.activations), 1, "one code, one installation")
         self.box.wait_jobs()
 

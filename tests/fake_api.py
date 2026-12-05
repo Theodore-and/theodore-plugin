@@ -167,7 +167,7 @@ class FakeApi:
         self.dl_delays: dict[str, float] = {}         # /dl/<key> -> seconds to stall that one download (a large file on a slow link)
         self.dl_stalls: dict[str, tuple[int, float]] = {}  # bytes to send on the first attempt, then seconds to stall
         self.dl_ranges: dict[str, list[str]] = {}
-        self.activation_codes: dict[str, dict] = {}   # code -> {used: bool}
+        self.activation_codes: dict[str, dict] = {}   # code -> {used: bool, expired: bool}
         self.devices: dict[str, dict] = {}            # device_code -> {user_code, status}
         self.installations: dict[str, dict] = {}      # id -> {secret, revoked, gen}
         self.released: list[str] = []                 # installations that released themselves (logout, uninstall)
@@ -323,8 +323,8 @@ class FakeApi:
         return time.time() + self.clock_offset
 
     # --- test controls -----------------------------------------------------------------------------------------------
-    def issue_activation_code(self, code: str = "ABCD-1234") -> str:
-        self.activation_codes[normalize_code(code)] = {"used": False}
+    def issue_activation_code(self, code: str = "ABCD-1234", *, expired: bool = False) -> str:
+        self.activation_codes[normalize_code(code)] = {"used": False, "expired": expired}
         return code
 
     def issue_cloud_pass(self, workspace_key: str, ttl: float = 300) -> str:
@@ -807,6 +807,8 @@ class FakeApi:
             entry = self.activation_codes.get(normalize_code(body.get("code")))
             if not entry or entry["used"]:
                 return self._device_error(h, "invalid_grant")
+            if entry["expired"]:
+                return self._device_error(h, "expired_token")
             if self.computer_limit is not None:
                 return self._computer_limit(h)
             entry["used"] = True
