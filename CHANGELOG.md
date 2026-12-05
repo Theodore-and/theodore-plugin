@@ -1,12 +1,10 @@
 # Changes
 
-## Unreleased
-
-- Set-up, downloads and sign-in can use the operating system’s corporate proxy settings. Proxy failures identify the
-  destination and, when available, the proxy endpoint.
-
 ## 0.5.18
 
+- Behind a company proxy, set-up, downloads and sign-in use this computer's own proxy settings, an automatic
+  configuration (PAC) file and the computer's own sign-in to the proxy included, so they work with no IT step. When a
+  proxy refuses, the message names the destination and the proxy.
 - On a company network that inspects TLS, Windows set-up and Theodore's downloads now work when the inspecting proxy's
   certificates carry no reachable revocation data: Windows' curl tries once more, checking revocation as far as it can,
   and only on that error. A revoked or untrusted certificate still stops it.
