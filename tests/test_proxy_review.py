@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests import support
-from theodore_client import api, core, desktop, proxy, proxy_transport
+from theodore_client import api, core, desktop, proxy, proxy_transport, proxy_winhttp
 
 ROOT = support.ROOT
 PAGE = ROOT / "install" / "install.md"
@@ -343,11 +343,19 @@ else:
     @unittest.skipUnless(os.name == "nt", "runs the actual Windows batch labels")
     def test_review_batch_env_challenge_and_unconfigured_direct_path(self):
         for source in (ROOT / "install" / "install.cmd", support.LAUNCHER_DIR / "theodore.cmd"):
-            for mode in ("direct", "negotiate", "ntlm", "configured"):
+            for mode in ("direct", "negotiate", "ntlm", "configured", "machine"):
                 with self.subTest(source=source.name, mode=mode), tempfile.TemporaryDirectory() as temp:
                     self.run_batch(source, mode, Path(temp))
 
-    def run_batch(self, source, mode, folder):
+    @unittest.skipUnless(os.name == "nt", "runs the actual Windows batch labels")
+    def test_wpad_only_runs_release_curl_first_and_resolves_only_route_failures(self):
+        for source in (ROOT / "install" / "install.cmd", support.LAUNCHER_DIR / "theodore.cmd"):
+            for rc, http in ((0, 200), (5, 0), (6, 0), (7, 0), (28, 0), (56, 0),
+                             (56, 407), (0, 407), (0, 403), (35, 0), (60, 0)):
+                with self.subTest(source=source, exit=rc, http=http), tempfile.TemporaryDirectory() as temp:
+                    self.run_batch(source, "wpad", Path(temp), rc, http)
+
+    def run_batch(self, source, mode, folder, direct_rc=0, direct_http=200):
         fixture = folder / "curl-fixture.py"
         fixture.write_text('''import os, sys
 from pathlib import Path
@@ -355,9 +363,13 @@ args = sys.argv[1:]
 mode = os.environ['REVIEW_MODE']
 work = Path(os.environ['WORK'])
 if args[0] == 'reg':
-    if mode == 'configured' and len(args) == 3: print('    AutoDetect    REG_DWORD    0x1')
+    if mode == 'configured' and len(args) == 3:
+        print('    ProxyEnable    REG_DWORD    0x1')
+        print('    ProxyServer    REG_SZ    127.0.0.1:3128')
+    if mode in ('wpad', 'machine') and len(args) > 3:
+        print('    DefaultConnectionSettings    REG_BINARY    460000000200000009000000')
 elif args[0] == 'netsh':
-    print('reset proxy')
+    print('set proxy 127.0.0.1:3128' if mode == 'machine' else 'reset proxy')
 elif '-V' in args:
     print('Features: SSPI')
 elif '--help' in args:
@@ -365,6 +377,12 @@ elif '--help' in args:
 else:
     with (work / 'calls').open('a') as log: print(' '.join(args), file=log)
     headers = Path(args[args.index('-D') + 1])
+    if mode == 'wpad' and '--proxy' not in args:
+        http = int(os.environ['REVIEW_HTTP'])
+        rc = int(os.environ['REVIEW_RC'])
+        headers.write_text(f'HTTP/1.1 {http} Fixture Status\\n' if http else '')
+        print(f'{0 if rc == 56 else http:03d} 0.000000')
+        sys.exit(rc)
     if mode in ('negotiate', 'ntlm') and '-U' not in args:
         headers.write_text('HTTP/1.1 407 Proxy Authentication Required\\nProxy-Authenticate: ' + mode + '\\n')
         print('000 0')
@@ -380,7 +398,11 @@ else:
         for name in ("reg", "netsh"):
             labels = labels.replace(f'"%SYS32%\\{name}.exe"', f'"%REVIEW_PY%" "%REVIEW_CURL%" {name}')
         labels = re.sub(r"(?m)^for /f .* -Command .* do call :proxy_route_line .*$",
-                        'echo resolver-called\ncall :proxy_route_line "FAILED"', labels)
+                        lambda _: ('echo resolver>>"%WORK%\\calls"\n'
+                                   'if "%REVIEW_MODE%"=="wpad" (call :proxy_route_line "' + PROXY +
+                                   '") else (call :proxy_route_line "FAILED")'), labels)
+        labels += '\n:host_addresses\nset "CH_ADDRS=192.0.2.1"\nexit /b 0\n'
+
         batch = folder / "review.cmd"
         batch.write_bytes((r'''@echo off
 setlocal DisableDelayedExpansion
@@ -393,20 +415,33 @@ echo %PX_STATUS% %HTTP% %CRC%
 exit /b 0
 ''' + labels).replace("\n", "\r\n").encode("ascii"))
         env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
-        url = WINDOWS_TARGET if mode in ("negotiate", "ntlm") else "http://127.0.0.1/artifact"
-        env.update(WORK=str(folder), REVIEW_PY=sys.executable, REVIEW_CURL=str(fixture), REVIEW_MODE=mode, REVIEW_URL=url)
+        url = WINDOWS_TARGET if mode in ("negotiate", "ntlm", "wpad") else "http://127.0.0.1/artifact"
+        env.update(WORK=str(folder), REVIEW_PY=sys.executable, REVIEW_CURL=str(fixture), REVIEW_MODE=mode,
+                   REVIEW_URL=url, REVIEW_RC=str(direct_rc), REVIEW_HTTP=str(direct_http))
         if mode in ("negotiate", "ntlm"):
             env["HTTPS_PROXY"] = PROXY
         result = subprocess.run([env["COMSPEC"], "/d", "/c", str(batch)], env=env, timeout=30,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        if mode == "configured":
-            self.assertIn("resolver-called", result.stdout)
+        calls = (folder / "calls").read_text().splitlines()
+        if mode in ("configured", "machine"):
             self.assertIn("FAILED 000 5", result.stdout)
-            self.assertFalse((folder / "calls").exists())
+            self.assertEqual(calls, ["resolver"])
+        elif mode == "wpad":
+            host = urllib.parse.urlsplit(url).hostname
+            self.assertTrue(calls[0].startswith(f"-q --retry 0 --connect-timeout 4 --resolve {host}:443:192.0.2.1 -D "),
+                            calls)
+            self.assertTrue(calls[0].endswith(url), calls)
+            if direct_rc in (5, 6, 7, 28, 56) or direct_http == 407:
+                self.assertEqual(calls[-2], "resolver", calls)
+                self.assertTrue(calls[-1].startswith(f"-q --retry 0 --proxy {PROXY} "), calls)
+                self.assertEqual(calls.count("resolver"), 1)
+                self.assertIn("200 0", result.stdout)
+            else:
+                self.assertEqual(len(calls), 1, calls)
+                self.assertIn(f"DIRECT {direct_http:03d} {direct_rc}", result.stdout)
         else:
-            self.assertNotIn("resolver-called", result.stdout)
-            calls = (folder / "calls").read_text().splitlines()
+            self.assertNotIn("resolver", calls)
             if mode in ("negotiate", "ntlm"):
                 self.assertIn("ENV 200 0", result.stdout)
                 self.assertEqual(len(calls), 2)
@@ -499,8 +534,8 @@ class RuntimeReview(unittest.TestCase):
                 self.assertEqual(api.offline(caught.exception, "fixture").name, "CONNECTOR_REQUIRED")
                 self.assertEqual(api.setup_network_failed(caught.exception, "fixture").name, "CONNECTOR_REQUIRED")
 
-    def test_review_late_popen_is_reaped_and_unregistered(self):
-        resolver = proxy._WindowsResolver()
+    def test_review_late_wsl_popen_is_reaped_and_unregistered(self):
+        resolver = proxy._WSLResolver()
         child = mock.Mock()
         child.poll.return_value = None
         now = [10.0]
@@ -517,24 +552,29 @@ class RuntimeReview(unittest.TestCase):
         child.wait.assert_called_once_with()
         self.assertIsNone(resolver.child)
 
-    def test_unavailable_resolver_program_still_reports_file_not_found(self):
-        resolver = proxy._WindowsResolver()
+    def test_unavailable_wsl_resolver_program_still_reports_file_not_found(self):
+        resolver = proxy._WSLResolver()
         with mock.patch.object(subprocess, "Popen", side_effect=FileNotFoundError):
             with self.assertRaises(FileNotFoundError):
                 resolver.resolve(WINDOWS_TARGET, "", {}, self.deadline)
         self.assertIsNone(resolver.child)
 
-    def test_review_windows_no_policy_stays_direct_without_resolver(self):
-        native = mock.Mock(return_value={"failed": True})
+    def test_review_windows_no_policy_stays_direct_without_automatic_discovery(self):
+        native = mock.Mock()
+        native.user.return_value = (False, "", "", "")
+        native.machine.return_value = ("", "")
+        resolver = proxy_winhttp.WindowsResolver(native)
         with mock.patch.object(sys, "platform", "win32"), \
-                mock.patch.object(proxy, "_windows_policy_configured", create=True, return_value=False), \
-                mock.patch.object(proxy._windows, "resolve", native):
+                mock.patch.object(proxy_winhttp, "resolver", return_value=resolver), \
+                mock.patch.object(subprocess, "Popen") as spawn:
             route = proxy._discover(WINDOWS_TARGET, {}, self.deadline, None)
         self.assertEqual(route.choices, (None,))
         self.assertFalse(route.failed)
-        native.assert_not_called()
+        native.open.assert_not_called()
+        native.automatic.assert_not_called()
+        spawn.assert_not_called()
 
-    def test_review_windows_empty_user_store_and_direct_winhttp_need_no_resolver(self):
+    def test_review_windows_empty_user_store_and_direct_winhttp_need_no_automatic_discovery(self):
         winhttp = mock.Mock()
         winhttp.WinHttpGetIEProxyConfigForCurrentUser.return_value = 0
 
@@ -545,7 +585,10 @@ class RuntimeReview(unittest.TestCase):
         winhttp.WinHttpGetDefaultProxyConfiguration.side_effect = machine_configuration
         with mock.patch.object(proxy.ctypes, "WinDLL", create=True, side_effect=[winhttp, mock.Mock()]), \
                 mock.patch.object(proxy.ctypes, "get_last_error", create=True, return_value=2):
-            self.assertFalse(proxy._windows_policy_configured())
+            resolver = proxy_winhttp.WindowsResolver(proxy_winhttp.WinHTTP())
+            route = resolver.resolve(WINDOWS_TARGET, None, self.deadline)
+        self.assertEqual(route, proxy.Route(static=True))
+        winhttp.WinHttpGetProxyForUrl.assert_not_called()
 
     def test_review_native_metadata_with_html_headers_stops_before_any_body(self):
         child = mock.Mock()
@@ -689,7 +732,8 @@ class BatchProxyPolicy(unittest.TestCase):
                         result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", str(batch)], capture_output=True,
                                                 text=True, timeout=30)
                         self.assertNotIn("Invalid syntax", result.stdout + result.stderr)
-                        self.assertIn("POLICY=[]" if name == "none" else "POLICY=[1]", result.stdout, result.stderr)
+                        expected = {"none": "", "detect": "WPAD"}.get(name, "1")
+                        self.assertIn(f"POLICY=[{expected}]", result.stdout, result.stderr)
                     finally:
                         subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)
 

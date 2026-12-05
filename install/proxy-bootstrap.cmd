@@ -9,10 +9,27 @@ if defined HTTPS_PROXY if /i "%PX_URL:~0,8%"=="https://" goto :proxy_env
 if defined HTTP_PROXY if /i "%PX_URL:~0,7%"=="http://" goto :proxy_env
 if defined ALL_PROXY goto :proxy_env
 call :proxy_policy
-if not defined PX_POLICY (
-  set "PX_STATUS=DIRECT"
-  exit /b 0
-)
+if "%PX_POLICY%"=="1" goto :proxy_resolve
+set "PX_STATUS=DIRECT"
+exit /b 0
+
+:proxy_wpad_retry
+rem The normal curl path already ran. Discover WPAD only for a route failure or a proxy challenge.
+if "%HTTP%"=="407" goto :proxy_wpad_resolve
+if not "%HTTP%"=="000" exit /b 0
+if "%CRC%"=="0" exit /b 0
+"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul 2>&1 && goto :proxy_wpad_resolve
+if defined CH_APPC if not "%CH_APPC%"=="0.000000" exit /b 0
+for %%C in (5 6 7 28 56) do if "%CRC%"=="%%C" goto :proxy_wpad_resolve
+exit /b 0
+
+:proxy_wpad_resolve
+call :proxy_resolve
+if defined PX_ROUTE goto :proxy_carry
+exit /b 0
+
+:proxy_resolve
+set "PX_STATUS="
 set "PX_SCRIPT=@@WIN_HELPER@@"
 rem Keep the destination in the environment, never interpolate it into executable PowerShell.
 rem PWSH has no spaces (System32), so it needs no quotes: the script's parentheses then stay inside quotes when cmd
@@ -25,10 +42,11 @@ exit /b 0
 
 :proxy_policy
 set "PX_POLICY="
+set "PX_DETECT="
 set "PX_KEY=HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 for /f "tokens=1,2,*" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%" 2>nul"') do (
   if /i "%%P"=="ProxyEnable" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
-  if /i "%%P"=="AutoDetect" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
+  if /i "%%P"=="AutoDetect" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_DETECT=1"
   if /i "%%P"=="AutoConfigURL" if /i "%%Q"=="REG_SZ" if not "%%R"=="" set "PX_POLICY=1"
 )
 if defined PX_POLICY exit /b 0
@@ -37,13 +55,15 @@ for /f "tokens=2,3" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%\Connections" /v 
 if defined PX_POLICY exit /b 0
 rem The WinHTTP dump uses command names even on localized versions of Windows. Never run the output.
 "%SYS32%\netsh.exe" winhttp dump 2>nul | "%SYS32%\findstr.exe" /i /r /c:"^[ ]*set proxy " /c:"^[ ]*set advproxy " >nul && set "PX_POLICY=1"
+if not defined PX_POLICY if defined PX_DETECT set "PX_POLICY=WPAD"
 exit /b 0
 
 :proxy_flags
 set "PX_FLAGS=%~1"
 if "%PX_FLAGS:~17,1%"=="" exit /b 0
-set /a "PX_FLAGS=0x%PX_FLAGS:~16,2% & 14" >nul 2>&1
-if not "%PX_FLAGS%"=="0" set "PX_POLICY=1"
+set /a "PX_MANUAL=0x%PX_FLAGS:~16,2% & 6, PX_AUTO=0x%PX_FLAGS:~16,2% & 8" >nul 2>&1
+if not "%PX_MANUAL%"=="0" set "PX_POLICY=1"
+if not "%PX_AUTO%"=="0" set "PX_DETECT=1"
 exit /b 0
 
 :proxy_env
@@ -54,7 +74,7 @@ exit /b 0
 if "%~1"=="FAILED" set "PX_STATUS=FAILED"
 if "%~1"=="DIRECT" (
   set "PX_STATUS=DIRECT"
-  set "PX_ROUTE=%PX_ROUTE% DIRECT"
+  if not "%PX_POLICY%"=="WPAD" set "PX_ROUTE=%PX_ROUTE% DIRECT"
 )
 if "%~1"=="ENV" set "PX_STATUS=ENV"
 for /f "tokens=1 delims=:" %%S in ("%~1") do if /i "%%S"=="http" set "PX_ROUTE=%PX_ROUTE% %~1"

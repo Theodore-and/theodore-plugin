@@ -96,8 +96,8 @@ def windows_command(interop=False):
             "-NoLogo", "-NoProfile", "-NonInteractive"]
 
 
-class _WindowsResolver:
-    """A single interactive-user resolver. An exchange owns the pipes until it finishes."""
+class _WSLResolver:
+    """A single interactive-user resolver for WSL. An exchange owns the pipes until it finishes."""
     def __init__(self):
         self.lock = threading.Lock()
         self.child = None
@@ -153,7 +153,7 @@ class _WindowsResolver:
             self.lock.release()
 
 
-_windows = _WindowsResolver()
+_windows = _WSLResolver()
 atexit.register(_windows.close)
 
 
@@ -263,34 +263,6 @@ def _windows_generation():
     return tuple(generation)
 
 
-def _windows_policy_configured():
-    # Read the same policy as the resolver without starting PowerShell or doing network discovery.
-    pointer = ctypes.c_void_p
-
-    class User(ctypes.Structure):
-        _fields_ = [("detect", ctypes.c_int), ("pac", pointer), ("proxy", pointer), ("bypass", pointer)]
-
-    class Machine(ctypes.Structure):
-        _fields_ = [("access", ctypes.c_uint32), ("proxy", pointer), ("bypass", pointer)]
-
-    winhttp = ctypes.WinDLL("winhttp", use_last_error=True)
-    free = ctypes.WinDLL("kernel32").GlobalFree
-    free.argtypes = [pointer]
-    free.restype = pointer
-    user, machine = User(), Machine()
-    try:
-        user_ok = winhttp.WinHttpGetIEProxyConfigForCurrentUser(ctypes.byref(user))
-        if user_ok and (user.detect or any(value and ctypes.wstring_at(value) for value in (user.pac, user.proxy))):
-            return True
-        user_direct = user_ok or ctypes.get_last_error() == 2  # ERROR_FILE_NOT_FOUND: no user proxy settings.
-        machine_ok = winhttp.WinHttpGetDefaultProxyConfiguration(ctypes.byref(machine))
-        return not (user_direct and machine_ok and machine.access == 1)
-    finally:
-        for allocated in (user.pac, user.proxy, user.bypass, machine.proxy, machine.bypass):
-            if allocated:
-                free(allocated)
-
-
 def _mac_route(url, generation):
     import plistlib
     if not generation:
@@ -321,10 +293,11 @@ def _mac_route(url, generation):
 
 
 def _discover(url, env, deadline, generation):
+    if sys.platform == "win32":
+        from .proxy_winhttp import resolver
+        return resolver().resolve(url, generation, deadline)
     pac = env.get("WSL_PAC_URL", "")
-    if sys.platform == "win32" and not _windows_policy_configured():
-        return Route(static=True)
-    if sys.platform == "win32" or pac or env.get("WSL_INTEROP") or env.get("WSL_DISTRO_NAME"):
+    if pac or env.get("WSL_INTEROP") or env.get("WSL_DISTRO_NAME"):
         try:
             result = _windows.resolve(url, pac, env, deadline)
             config_host = endpoint(result.get("pac") or pac)
@@ -334,9 +307,9 @@ def _discover(url, env, deadline, generation):
             if not choices:
                 return Route((), failed=True, config_host=config_host)
             return Route(choices, source="windows", config_host=config_host, static=bool(result.get("static")),
-                         native="wsl" if sys.platform != "win32" and any(choices) else "")
+                         native="wsl" if any(choices) else "")
         except FileNotFoundError:
-            if pac or sys.platform == "win32":
+            if pac:
                 return Route((), failed=True, config_host=endpoint(pac))
     if _mac_settings is not None:
         return _mac_route(url, generation)

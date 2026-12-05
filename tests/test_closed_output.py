@@ -7,8 +7,10 @@ closed it. The command's output had nowhere to go; nothing in Theodore failed.
 from __future__ import annotations
 
 import os
+import select
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -25,16 +27,23 @@ class ClosedOutputThroughTheService(ServiceCase):
 
     def into_closed_pipe(self, *args: str) -> tuple[int, str]:
         command = [sys.executable, "-I", "-S", "-X", "importtime", str(CLIENT_DIR / "__main__.py"), *args]
-        proc = subprocess.Popen(command, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, cwd=str(self.box.tmp))
-        proc.stdout.read(64)
-        proc.stdout.close()
-        try:
-            _out, err = proc.communicate(timeout=60)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            raise AssertionError("the command never ended once its reader had gone")
-        return proc.returncode, err.decode("utf-8", "replace")
+        # Import timings can fill a pipe before the command writes any stdout.
+        with tempfile.TemporaryFile() as timings, subprocess.Popen(
+            command, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=timings, cwd=str(self.box.tmp),
+        ) as proc:
+            if not select.select([proc.stdout], [], [], 60)[0]:
+                proc.kill()
+                self.fail("the command did not write to stdout")
+            proc.stdout.read1(64)
+            proc.stdout.close()
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                self.fail("the command never ended once its reader had gone")
+            timings.seek(0)
+            return proc.returncode, timings.read().decode("utf-8", "replace")
 
     def test_both_fronts_end_with_the_commands_code_and_say_nothing_more(self):
         self.service()

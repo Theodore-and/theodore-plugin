@@ -1,4 +1,4 @@
-# One JSON line per resolution when hosted by Python. Bootstrap callers can call Resolve-TheodoreProxy directly.
+# One JSON line per resolution when hosted by Python in WSL. Bootstrap callers can call Resolve-TheodoreProxy directly.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
@@ -20,10 +20,9 @@ public static class TheodoreWinHttp {
         public int Type;
         public IntPtr Proxy, Bypass;
     }
-    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct Auto {
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct Auto {
         public int Flags, Detect;
-        public string Pac;
-        public IntPtr Reserved;
+        public IntPtr Pac, Reserved;
         public int Reserved2, Login;
     }
     [DllImport("winhttp", SetLastError=true)] static extern bool WinHttpGetIEProxyConfigForCurrentUser(out User config);
@@ -51,19 +50,27 @@ public static class TheodoreWinHttp {
         }
         return new string[4];
     }
+    public static Auto AutoOptions(IntPtr pac) {
+        return new Auto {Flags = pac == IntPtr.Zero ? 1 : 2, Detect = pac == IntPtr.Zero ? 3 : 0, Pac = pac};
+    }
     public static string[] AutoRoute(string url, string pac, int ms) {
-        IntPtr session = WinHttpOpen(null, 1, null, null, 0);
+        IntPtr session = WinHttpOpen("Theodore", 1, null, null, 0);
         if (session == IntPtr.Zero) return new string[]{"failed", null};
+        IntPtr pacUrl = IntPtr.Zero;
         try {
+            if (!String.IsNullOrEmpty(pac)) pacUrl = Marshal.StringToHGlobalUni(pac);
             WinHttpSetTimeouts(session, ms, ms, ms, ms);
-            Auto options = new Auto {Flags = pac == null ? 1 : 2, Detect = pac == null ? 3 : 0, Pac = pac, Login = 0};
+            Auto options = AutoOptions(pacUrl);
             Info info;
             if (!WinHttpGetProxyForUrl(session, url, ref options, out info))
                 return new string[]{Marshal.GetLastWin32Error().ToString(), null};
             string proxies = Take(info.Proxy);
             Take(info.Bypass);
             return new string[]{"ok", proxies};
-        } finally { WinHttpCloseHandle(session); }
+        } finally {
+            if (pacUrl != IntPtr.Zero) Marshal.FreeHGlobal(pacUrl);
+            WinHttpCloseHandle(session);
+        }
     }
 }
 '@
@@ -99,7 +106,8 @@ function Resolve-TheodoreProxy([Uri]$u, [string]$overridePac, [int]$ms) {
     if ($overridePac) { $pac = $overridePac }
     $failed = @{failed=$true; pac=$pac}
     try {
-        if (!$overridePac) {
+        # WPAD-only uses WinHTTP directly, including the no-script result.
+        if (!$overridePac -and ($pac -or $config[2] -or $config[0] -ne '1')) {
             $operation = [Windows.Networking.Connectivity.NetworkInformation]::GetProxyConfigurationAsync($u)
             $task = $asTask.Invoke($null, @($operation))
             if (!$task.Wait($ms)) { $operation.Cancel(); return $failed }
@@ -114,7 +122,7 @@ function Resolve-TheodoreProxy([Uri]$u, [string]$overridePac, [int]$ms) {
         }
         if ($pac -or $config[0] -eq '1') {
             # Distinguish an explicit PAC failure from a successful PAC DIRECT or WPAD with no script.
-            $native = [TheodoreWinHttp]::AutoRoute($u.AbsoluteUri, $(if ($pac) {$pac}), $ms)
+            $native = [TheodoreWinHttp]::AutoRoute($u.AbsoluteUri, $pac, $ms)
             if ($native[0] -eq 'ok') {
                 $routes = @()
                 foreach ($entry in ($native[1] -split '[;\s]+')) {

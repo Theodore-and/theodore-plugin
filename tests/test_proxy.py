@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import ctypes
 import http.server
 import os
 import socket
@@ -16,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
-from theodore_client import api, core, proxy, proxy_transport
+from theodore_client import api, core, proxy, proxy_transport, proxy_winhttp
 
 URL = "https://theodore.invalid/first"
 SECOND = "http://backup.invalid:8080"
@@ -215,8 +216,123 @@ curl_once https://dl.invalid/client -q -sS --proto =https --connect-timeout 20 -
                     "--retry", "2", "-w", "%{http_code} %{time_appconnect}", "https://dl.invalid/client"])
 
 
+class WinHTTPResolver(unittest.TestCase):
+    def test_windows_structures_and_auto_options(self):
+        pointer = ctypes.sizeof(ctypes.c_void_p)
+        self.assertEqual(ctypes.sizeof(proxy_winhttp.UserConfig), 4 * pointer)
+        self.assertEqual(proxy_winhttp.UserConfig.pac.offset, pointer)
+        self.assertEqual(ctypes.sizeof(proxy_winhttp.ProxyInfo), 3 * pointer)
+        self.assertEqual(proxy_winhttp.ProxyInfo.proxy.offset, pointer)
+        self.assertEqual(ctypes.sizeof(proxy_winhttp.AutoProxyOptions), 16 + 2 * pointer)
+        self.assertEqual(proxy_winhttp.AutoProxyOptions.pac.offset, 8)
+        self.assertEqual(proxy_winhttp.AutoProxyOptions.reserved_flags.offset, 8 + 2 * pointer)
+        for pac, flags, detect in ((None, 1, 3), ("", 1, 3), ("http://pac.invalid/a.pac", 2, 0)):
+            with self.subTest(pac=pac):
+                opts = proxy_winhttp.auto_options(pac)
+                self.assertEqual((opts.flags, opts.detect, opts.pac), (flags, detect, pac or None))
+                self.assertEqual((opts.reserved, opts.reserved_flags, opts.auto_logon), (None, 0, 0))
+
+    def test_no_wpad_is_direct_and_cached_across_urls_until_settings_change(self):
+        api = mock.Mock()
+        api.user.return_value = (True, "", "", "")
+        api.machine.return_value = ("", "")
+        error = OSError("WPAD not found")
+        error.winerror = proxy_winhttp.ERROR_WINHTTP_AUTODETECTION_FAILED
+        api.automatic.side_effect = error
+        resolver = proxy_winhttp.WindowsResolver(api)
+        with mock.patch.object(proxy_winhttp, "resolver", return_value=resolver), \
+                mock.patch.object(proxy, "_mac_settings", None), \
+                mock.patch.object(proxy, "_windows_generation", return_value=(0,)) as generation, \
+                mock.patch.object(proxy.sys, "platform", "win32"), \
+                mock.patch.object(subprocess, "Popen") as spawn:
+            self.addCleanup(proxy.invalidate)
+            deadline = time.monotonic() + 3
+            self.assertEqual(proxy.route_for(URL, {}, deadline), proxy.Route(static=True))
+            self.assertEqual(proxy.route_for("https://other.invalid/", {}, deadline), proxy.Route(static=True))
+            api.automatic.assert_called_once_with(api.open.return_value, URL, "", mock.ANY)
+            api.machine.assert_called_once()
+            generation.return_value = (1,)
+            api.machine.return_value = ("http=plain.invalid:3128;https=secure.invalid:8080", "*.inside.invalid")
+            self.assertEqual(proxy.route_for(URL, {}, deadline).choices, ("http://secure.invalid:8080",))
+            self.assertEqual(proxy.route_for("https://test.inside.invalid/", {}, deadline).choices, (None,))
+            self.assertEqual(api.automatic.call_count, 2)
+            api.close.assert_called_once()
+            spawn.assert_not_called()
+
+    def test_deadline_bounds_a_blocked_native_call(self):
+        api = mock.Mock()
+        pac = "http://pac.invalid/config"
+        api.user.return_value = (False, pac, "", "")
+        entered, release = threading.Event(), threading.Event()
+
+        def blocked(*_):
+            entered.set()
+            release.wait(5)
+            return (FIRST,)
+
+        api.automatic.side_effect = blocked
+        resolver = proxy_winhttp.WindowsResolver(api)
+        try:
+            route = resolver.resolve(URL, (0,), time.monotonic() + 0.2)
+            self.assertTrue(entered.is_set())
+            self.assertTrue(route.failed)
+            self.assertEqual(route.config_host, "pac.invalid")
+            self.assertFalse(release.is_set())
+            self.assertTrue(resolver.lock.locked())
+        finally:
+            release.set()
+            if resolver.lock.acquire(timeout=5):
+                resolver.lock.release()
+
+    @unittest.skipUnless(sys.platform == "win32", "calls WinHTTP with a local PAC")
+    def test_native_pac_returns_routes_for_each_url(self):
+        class Pac(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = (b'function FindProxyForURL(url, host) { '
+                        b'if (shExpMatch(url, "*/direct")) return "DIRECT"; '
+                        b'return "PROXY proxy.invalid:3128; PROXY backup.invalid:8080"; }')
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ns-proxy-autoconfig")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        native = proxy_winhttp.WinHTTP()
+        native.user()  # Exercise the real WinINET struct and the matching GlobalFree calls.
+        native.machine()
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pac) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            session = native.open("Theodore tests", proxy_winhttp.WINHTTP_ACCESS_TYPE_NO_PROXY, None, None, 0)
+            self.assertTrue(session)
+            try:
+                pac = f"http://127.0.0.1:{server.server_port}/test.pac"
+                deadline = time.monotonic() + 10
+                self.assertEqual(native.automatic(session, "http://theodore.invalid/direct", pac, deadline), (None,))
+                self.assertEqual(native.automatic(session, "http://theodore.invalid/other", pac, deadline),
+                                 (FIRST, SECOND))
+            finally:
+                native.close(session)
+                server.shutdown()
+                thread.join()
+
+
 @unittest.skipUnless(sys.platform == "win32", "inbox Windows PowerShell")
 class WindowsPolicy(unittest.TestCase):
+    def test_powershell_helper_builds_wpad_and_pac_parameters(self):
+        source = str(proxy.HELPERS / "proxy-windows.ps1.txt").replace("'", "''")
+        code = ("$env:THEODORE_PROXY_SOURCE_ONLY='1'; "
+                f". ([ScriptBlock]::Create([IO.File]::ReadAllText('{source}'))); "
+                "foreach ($ptr in @([IntPtr]::Zero, [IntPtr]::new(1))) { "
+                "$o=[TheodoreWinHttp]::AutoOptions($ptr); "
+                "'{0},{1},{2},{3},{4},{5}' -f $o.Flags,$o.Detect,$o.Pac,$o.Reserved,$o.Reserved2,$o.Login }")
+        result = subprocess.run(proxy.windows_command() + ["-Command", code], check=True, timeout=25,
+                                capture_output=True, text=True)
+        self.assertEqual(result.stdout.splitlines(), ["1,3,0,0,0,0", "2,0,1,0,0,0"])
+
     def test_machine_static_scheme_and_bypass(self):
         helper = proxy.HELPERS / "proxy-windows.ps1.txt"
         source = str(helper).replace("'", "''")

@@ -448,11 +448,28 @@ if defined HTTPS_PROXY if /i "%PX_URL:~0,8%"=="https://" goto :proxy_env
 if defined HTTP_PROXY if /i "%PX_URL:~0,7%"=="http://" goto :proxy_env
 if defined ALL_PROXY goto :proxy_env
 call :proxy_policy
-if not defined PX_POLICY (
-  set "PX_STATUS=DIRECT"
-  exit /b 0
-)
-set "PX_SCRIPT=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"
+if "%PX_POLICY%"=="1" goto :proxy_resolve
+set "PX_STATUS=DIRECT"
+exit /b 0
+
+:proxy_wpad_retry
+rem The normal curl path already ran. Discover WPAD only for a route failure or a proxy challenge.
+if "%HTTP%"=="407" goto :proxy_wpad_resolve
+if not "%HTTP%"=="000" exit /b 0
+if "%CRC%"=="0" exit /b 0
+"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul 2>&1 && goto :proxy_wpad_resolve
+if defined CH_APPC if not "%CH_APPC%"=="0.000000" exit /b 0
+for %%C in (5 6 7 28 56) do if "%CRC%"=="%%C" goto :proxy_wpad_resolve
+exit /b 0
+
+:proxy_wpad_resolve
+call :proxy_resolve
+if defined PX_ROUTE goto :proxy_carry
+exit /b 0
+
+:proxy_resolve
+set "PX_STATUS="
+set "PX_SCRIPT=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"
 rem Keep the destination in the environment, never interpolate it into executable PowerShell.
 rem PWSH has no spaces (System32), so it needs no quotes: the script's parentheses then stay inside quotes when cmd
 rem parses this `for` (an outer-quoted form left them bare and the set ended at the first ")").
@@ -464,10 +481,11 @@ exit /b 0
 
 :proxy_policy
 set "PX_POLICY="
+set "PX_DETECT="
 set "PX_KEY=HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 for /f "tokens=1,2,*" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%" 2>nul"') do (
   if /i "%%P"=="ProxyEnable" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
-  if /i "%%P"=="AutoDetect" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
+  if /i "%%P"=="AutoDetect" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_DETECT=1"
   if /i "%%P"=="AutoConfigURL" if /i "%%Q"=="REG_SZ" if not "%%R"=="" set "PX_POLICY=1"
 )
 if defined PX_POLICY exit /b 0
@@ -476,13 +494,15 @@ for /f "tokens=2,3" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%\Connections" /v 
 if defined PX_POLICY exit /b 0
 rem The WinHTTP dump uses command names even on localized versions of Windows. Never run the output.
 "%SYS32%\netsh.exe" winhttp dump 2>nul | "%SYS32%\findstr.exe" /i /r /c:"^[ ]*set proxy " /c:"^[ ]*set advproxy " >nul && set "PX_POLICY=1"
+if not defined PX_POLICY if defined PX_DETECT set "PX_POLICY=WPAD"
 exit /b 0
 
 :proxy_flags
 set "PX_FLAGS=%~1"
 if "%PX_FLAGS:~17,1%"=="" exit /b 0
-set /a "PX_FLAGS=0x%PX_FLAGS:~16,2% & 14" >nul 2>&1
-if not "%PX_FLAGS%"=="0" set "PX_POLICY=1"
+set /a "PX_MANUAL=0x%PX_FLAGS:~16,2% & 6, PX_AUTO=0x%PX_FLAGS:~16,2% & 8" >nul 2>&1
+if not "%PX_MANUAL%"=="0" set "PX_POLICY=1"
+if not "%PX_AUTO%"=="0" set "PX_DETECT=1"
 exit /b 0
 
 :proxy_env
@@ -493,7 +513,7 @@ exit /b 0
 if "%~1"=="FAILED" set "PX_STATUS=FAILED"
 if "%~1"=="DIRECT" (
   set "PX_STATUS=DIRECT"
-  set "PX_ROUTE=%PX_ROUTE% DIRECT"
+  if not "%PX_POLICY%"=="WPAD" set "PX_ROUTE=%PX_ROUTE% DIRECT"
 )
 if "%~1"=="ENV" set "PX_STATUS=ENV"
 for /f "tokens=1 delims=:" %%S in ("%~1") do if /i "%%S"=="http" set "PX_ROUTE=%PX_ROUTE% %~1"
@@ -625,6 +645,12 @@ if "%PX_STATUS%"=="FAILED" (
   exit /b 0
 )
 if defined PX_ROUTE goto :proxy_carry
+if not "%PX_STATUS%"=="DIRECT" goto :curl_direct
+if not "%PX_POLICY%"=="WPAD" goto :curl_direct
+call :curl_direct
+goto :proxy_wpad_retry
+
+:curl_direct
 set "CH_HOST="
 set "CH_PORT="
 set "CH_ADDRS="

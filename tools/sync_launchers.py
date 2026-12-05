@@ -243,6 +243,8 @@ if ($r.failed) { 'FAILED' } else {
     return text[:start] + body.rstrip().replace("\n", eol) + eol + text[end:]
 
 
+# The first hop uses browser-style WinINET settings, PAC and WPAD. Install.cmd, the launchers and the client
+# handle machine-only WinHTTP proxies and failover past a dead first PAC proxy.
 # Some inbox PowerShell builds return the response but leave -OutFile empty with -PassThru.
 # Use the raw response bytes in that case, after checking the status.
 WINDOWS_NATIVE_FETCH = (
