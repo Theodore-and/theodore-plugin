@@ -403,7 +403,8 @@ class HostLimits(unittest.TestCase):
         self.assertNotIn("skill", claude["description"].lower(), "the listing's short description is public copy")
 
     def test_the_one_hook_runs_session_start_after_a_compaction_or_a_resume_only(self):
-        self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()), ["hooks.json", "prompt-submit", "turn-end"])
+        self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()),
+                         ["hooks.json", "pre-tool-use", "prompt-submit", "turn-end"])
         hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"])
         # The prompt hook (metrics v2, shared requests): every prompt of every session runs it, so off it is the hook
@@ -456,14 +457,14 @@ class HostLimits(unittest.TestCase):
         self.assertNotIn("args", hook)
         self.assertNotIn("shell", hook)
 
-    def test_the_pre_tool_hook_allows_theodores_own_tools_and_nothing_else(self):
+    def test_the_mcp_hook_allows_theodores_own_server_tools_and_nothing_else(self):
         """0.5.13: Claude Code keeps a skill's allowed-tools only for the turn that loaded it; in a later turn (a background
         agent's result, the next request) the plugin's own tools asked for permission (staging rig, 3 Dec). The hook
         allows exactly the tools of Theodore's own server: never Bash, Edit or another server's."""
         sys.path.insert(0, str(ROOT / "client"))
         from theodore_client import mcp
         entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
-        self.assertEqual(len(entries), 1)
+        self.assertEqual(len(entries), 2)
         matcher = re.compile(entries[0]["matcher"])
         own = [f"mcp__plugin_theodore_theodore__{name}" for name in mcp.PLUGIN_TOOLS]
         for name in own:
@@ -486,6 +487,17 @@ class HostLimits(unittest.TestCase):
             answer = json.loads(out.stdout)
             self.assertEqual(answer, {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                                               "permissionDecisionReason": "a tool of the Theodore plugin"}}, shell[0])
+
+    def test_skill_and_file_hook_command_only_sources_a_file_inside_the_plugin(self):
+        entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        entry = entries[1]
+        self.assertEqual(entry["matcher"], "^(Skill|Read|Edit|Write|MultiEdit)$")
+        # Directory checklist: each path starts at CLAUDE_PLUGIN_ROOT and the
+        # command contains no other variable, substitution, wildcard or inline program.
+        self.assertEqual(entry["hooks"], [{
+            "type": "command", "command": '. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use"; exit 0',
+            "shell": "bash", "timeout": 5,
+        }])
 
     def test_every_file_is_text_and_under_256_kib_and_there_are_few(self):
         files = repo_files()
