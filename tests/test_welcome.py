@@ -184,32 +184,15 @@ class Welcome(ClientCase):
             self.assertNotIn("ask them to start a new session first", nxt, sid)
             self.assertNotIn("run no Theodore command", nxt, "Studio on or off still runs here")
 
-    def test_still_downloading_the_welcome_waits_for_the_first_status_that_says_ok(self):
-        """Lead's staging run (2026-11-19): an assistant finishes its tool work before it speaks, so a welcome given with
-        a NEXT that sends it to `status --wait` was lost. The installer now only sends it there and marks the welcome
-        owed; the first `status` that says OK gives it, once."""
-        _f, nxt, tell = self.assertStatus(self.welcome("--downloading"), "SETUP_IN_PROGRESS", 67)
-        self.assertEqual(tell, "TELL THE USER: Theodore is installed and is finishing a download in the background; this "
-                               "takes a few minutes.")
-        self.assertIn("status --wait 100 (it returns as soon as the download is done), again while it says "
-                      "SETUP_IN_PROGRESS; when it says OK, its answer holds a short welcome for the user.", nxt)
-        self.assertNotIn("Welcome", tell + nxt)
-        self.assertTrue(self.state("state/welcome.json")["owed"])
-
-        first, nxt, tell = self.assertStatus(self.client("status", "--wait", "5", env=ASSISTANT), "OK", 0)
-        self.assertIn("Set-up is finished.", first)
+    def test_claude_code_gets_the_welcome_while_the_download_is_running(self):
+        _f, nxt, tell = self.assertStatus(self.welcome("--downloading"), "OK", 0)
         self.assertTrue(tell.startswith("TELL THE USER: " + WELCOME), tell)
-        self.assertIn(STUDIO_ON, tell)
-        self.assertNotIn("A last download", tell)
-        self.assertTrue(nxt.startswith("NEXT: give the user this welcome now, in this conversation, in at most five short lines"), nxt)
-        self.assertIn("studio off", nxt)
+        self.assertIn("A last download finishes by itself", tell)
+        self.assertIn("/reload-plugins", tell)
+        self.assertNotIn("status --wait", nxt)
         state = self.state("state/welcome.json")
         self.assertFalse(state["owed"])
         self.assertTrue(state["given"])
-
-        _f, nxt, tell = self.assertStatus(self.client("status", env=ASSISTANT), "OK", 0)    # given: later statuses as before
-        self.assertEqual(tell, f"TELL THE USER: Theodore is ready. {STUDIO_ON} {PACKS_READY}")
-        self.assertNotIn("welcome", nxt)
 
     def test_run_by_a_person_while_it_downloads(self):
         result = self.welcome("--downloading", env={})

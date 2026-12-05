@@ -165,6 +165,8 @@ class FakeApi:
                                                       # server's lock: a network round trip, so requests overlap as on a real one
         self.dl_delay = 0.0                           # seconds to stall every /dl/ download (a slow connection)
         self.dl_delays: dict[str, float] = {}         # /dl/<key> -> seconds to stall that one download (a large file on a slow link)
+        self.dl_stalls: dict[str, tuple[int, float]] = {}  # bytes to send on the first attempt, then seconds to stall
+        self.dl_ranges: dict[str, list[str]] = {}
         self.activation_codes: dict[str, dict] = {}   # code -> {used: bool}
         self.devices: dict[str, dict] = {}            # device_code -> {user_code, status}
         self.installations: dict[str, dict] = {}      # id -> {secret, revoked, gen}
@@ -736,6 +738,27 @@ class FakeApi:
             if self.dl_damaged.get(key):                # a flaky network: these next answers arrive damaged
                 self.dl_damaged[key] -= 1
                 data = bytes([data[0] ^ 0xFF]) + data[1:] if data else data
+            range_ = h.headers.get("Range")
+            if range_:
+                self.dl_ranges.setdefault(key, []).append(range_)
+                start = int(range_.removeprefix("bytes=").removesuffix("-"))
+                return self._send(h, 206, data[start:], {"Content-Range": f"bytes {start}-{len(data) - 1}/{len(data)}"},
+                                  content_type="application/octet-stream")
+            if key in self.dl_stalls:
+                prefix, delay = self.dl_stalls.pop(key)
+                h.send_response(200)
+                h.send_header("Content-Type", "application/octet-stream")
+                h.send_header("Content-Length", str(len(data)))
+                h.end_headers()
+                h.wfile.write(data[:prefix])
+                h.wfile.flush()
+                self.lock.release()
+                try:
+                    time.sleep(delay)
+                finally:
+                    self.lock.acquire()
+                h.close_connection = True
+                return
             return self._send(h, 200, data, content_type="application/octet-stream")
         if seg[:1] != ["v1"]:
             return self._error(h, 404, "not_found")

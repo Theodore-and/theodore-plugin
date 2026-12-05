@@ -12,12 +12,9 @@
 # What it does, in order: prints its own SHA-256; redeems the one-time code (it lasts an hour); downloads
 # Theodore's Python and client and checks each against the SHA-256 pinned below; with them, fetches the signed
 # plugin release document, checks its signature against the keys pinned below, then fetches the plugin archive it
-# names and checks its SHA-256 and size; starts the rest of the runtime and the engine (about 100 to 130 MB in all
-# before the first deck) as a background job and waits for it a few minutes at most, so that a host's time limit on
-# the assistant's command never stops it; registers the plugin in Claude Code and Codex when they are installed; starts
-# the asset packs (about 95 MB) in the background; ends
-# with `theodore doctor`, or with SETUP_IN_PROGRESS while the background download goes on. Running it again is safe:
-# a code that was already used never removes the sign-in an earlier run saved.
+# names and checks its SHA-256 and size; registers the assistants using those files; starts the remaining runtime,
+# engine and asset packs as detached jobs and prints the welcome. A code that was already used never removes the
+# sign-in an earlier run saved.
 #
 # Trust: this file is the root. Everything it runs was checked first: Python and the client against the pinned
 # SHA-256 values, the plugin against a document signed with a pinned key (verified by that Python, because a stock
@@ -65,6 +62,41 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+# Bound the entire foreground install, including DNS, proxy discovery, retries and assistant CLIs. Detached
+# setup jobs run in their own session. Leave time for the launcher download before the host's ten-minute limit.
+if [ -z "$UNINSTALL" ] && [ -z "${THEODORE_INSTALL_RUNNING:-}" ]; then
+  export THEODORE_INSTALL_RUNNING=1
+  if [ "$(uname -s)" = Darwin ]; then
+    /usr/bin/perl -MPOSIX -e '
+      my $pid = fork();
+      defined $pid or die "cannot start installer: $!";
+      if (!$pid) {
+        defined POSIX::setsid() or die "cannot create installer process group: $!";
+        exec "/bin/sh", @ARGV or die "cannot run installer: $!";
+      }
+      sub stop {
+        kill "TERM", -$pid;
+        sleep 2;
+        kill "KILL", -$pid;
+      }
+      $SIG{ALRM} = sub { stop(); exit 124 };
+      $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { stop(); exit 130 };
+      alarm 350;
+      waitpid($pid, 0);
+      exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+    ' "$0" "--code=$CODE"
+  else
+    timeout -k 2 350 sh "$0" "--code=$CODE"
+  fi
+  rc=$?
+  if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    status SETUP_FAILED 68 "cause TIMEOUT: Theodore's installer reached its time limit." \
+      "tell the user the message below." "Theodore could not finish installation in time. Please run the same set-up line again."
+  fi
+  exit "$rc"
+fi
+unset THEODORE_INSTALL_RUNNING
 
 [ -f "$0" ] && say "installer sha256 $(sha256_of "$0") (compare with https://theodoreand.ai/install)"
 # install.md carries a one-time code in its first line. A copy the agent saved is removed: in this installer's own
@@ -878,7 +910,7 @@ trap 'rm -rf "$WORK"; cleanup_self' EXIT
 trap 'rm -rf "$WORK"; cleanup_self; exit 130' INT TERM HUP
 
 # curl: HTTPS only (plain HTTP only for a loopback test server), no redirect followed (no -L), 20 s to connect,
-# abort when slower than 1 KB/s for 60 s, 30 minutes at most.
+# resumable bootstrap downloads restart after 30 s below 50 KiB/s.
 proto() { case "$1" in http://127.0.0.1[:/]*|http://localhost[:/]*) echo =https,http ;; *) echo =https ;; esac; }
 # --- every address of Theodore's hosts (begin) ---
 # Theodore's hosts resolve to several addresses, and from some networks one of them does not answer, or completes the
@@ -1041,20 +1073,33 @@ unexpected_activation_response() {
   network_status WEB_FILTER "$activate_url" "sign-in"
 }
 fetch() { # url dest what
-  curl_host 3 "$1" -q -sS --proto "$(proto "$1")" --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 \
-    -D "$WORK/headers" -o "$2" >"$WORK/http" 2>"$WORK/err"
-  rc=$?; http=$(cat "$WORK/http")
-  cause=NETWORK
-  [ "$rc" -eq 23 ] && cause=DISK
-  if [ "$rc" -ne 0 ] && certificate_error "$rc" "$WORK/err"; then cause=TLS_INTERCEPT; fi
-  if [ "$http" = 407 ] || grep -Eqi 'CONNECT.*[^0-9:]407([^0-9]|$)|HTTP code 407 from proxy after CONNECT' "$WORK/err"; then
-    cause=PROXY_AUTH
-  elif filter_response "$1" "$http" "$WORK/headers" "$2" ||
-       { ! edge_response "$WORK/headers" && ! in_sandbox && grep -Eqi 'CONNECT.*[^0-9:]403([^0-9]|$)|HTTP code 403 from proxy after CONNECT' "$WORK/err"; }; then
-    cause=WEB_FILTER
-  fi
-  case "$cause" in WEB_FILTER|TLS_INTERCEPT|PROXY_AUTH) network_status "$cause" "$1" "$3 could not be downloaded" ;; esac
-  [ "$rc" -eq 0 ] && [ "$http" = 200 ] && return 0
+  resume=0
+  for attempt in 1 2 3; do
+    # curl's own --retry can truncate the output before retrying. Keep the partial archive ourselves.
+    curl_host 1 "$1" -q -sS --proto "$(proto "$1")" --connect-timeout 20 --speed-limit 51200 --speed-time 30 -m 150 \
+      -C "$resume" -D "$WORK/headers" -o "$2" >"$WORK/http" 2>"$WORK/err"
+    rc=$?; http=$(cat "$WORK/http")
+    cause=NETWORK
+    [ "$rc" -eq 23 ] && cause=DISK
+    if [ "$rc" -ne 0 ] && certificate_error "$rc" "$WORK/err"; then cause=TLS_INTERCEPT; fi
+    if [ "$http" = 407 ] || grep -Eqi 'CONNECT.*[^0-9:]407([^0-9]|$)|HTTP code 407 from proxy after CONNECT' "$WORK/err"; then
+      cause=PROXY_AUTH
+    elif filter_response "$1" "$http" "$WORK/headers" "$2" ||
+         { ! edge_response "$WORK/headers" && ! in_sandbox && grep -Eqi 'CONNECT.*[^0-9:]403([^0-9]|$)|HTTP code 403 from proxy after CONNECT' "$WORK/err"; }; then
+      cause=WEB_FILTER
+    fi
+    case "$cause" in WEB_FILTER|TLS_INTERCEPT|PROXY_AUTH) network_status "$cause" "$1" "$3 could not be downloaded" ;; esac
+    case "$rc:$http" in 0:200|0:206) return 0 ;; esac
+    [ "$attempt" -lt 3 ] && [ "$cause" = NETWORK ] || break
+    case "$rc:$http" in
+      18:200|18:206|28:200|28:206|56:200|56:206)
+        if [ -s "$2" ]; then resume=-; say "$3 stopped downloading; resuming it"; fi ;;
+      33:*|*:416|*:408|*:429|*:5??)
+        rm -f "$2"; resume=0 ;;
+      7:000|18:000|28:000|35:000|52:000|55:000|56:000) ;;
+      *) break ;;
+    esac
+  done
   [ ! -s "$WORK/proxy.failure" ] || network_status "$cause" "$1" "$3 could not be downloaded"
   case "$(cat "$WORK/http" 2>/dev/null)" in 3??) detail="it answered with a redirect, which is not followed" ;; *) detail="curl exit $rc, HTTP $(cat "$WORK/http" 2>/dev/null)" ;; esac
   if [ "$cause" = NETWORK ] && in_sandbox; then
@@ -1242,133 +1287,55 @@ rc=$?
 [ "$rc" -eq 0 ] || exit "$rc"
 SCRIPTS="$HOME_DIR/plugin/plugins/theodore/skills/pptx/scripts"
 LAUNCHER="$SCRIPTS/theodore"
-# Until step 5 has registered the plugin, this marker says so: if this installer is stopped before then, the next
-# Theodore command registers it (as `theodore hosts register` does, which removes the marker).
+# The signed plugin and its stage-1 launcher are ready. Register before starting any remaining downloads.
 [ -e "$HOME_DIR/state/hosts.pending" ] || ( umask 077; : > "$HOME_DIR/state/hosts.pending" )
-
-# --- 4. runtime and engine: a background job, so the first deck request does not wait -------------------------------
-# The job outlives this installer. It is waited for a few minutes at most: an assistant's command has a time limit
-# (Claude Code stops a command after 10 minutes), and the job must not be what that limit stops.
-# Codex (CODEX_THREAD_ID: its CLI, the ChatGPT app's Codex mode, ChatGPT's Work mode) lets a command run longer and asks
-# before each command of the session that runs this installer (its rules load at the next session): wait longer here,
-# so the assistant has nothing to poll.
-SETUP_WAIT_DEFAULT=180
-[ -n "${CODEX_THREAD_ID:-}" ] && SETUP_WAIT_DEFAULT=540
-SETUP_WAIT=${THEODORE_INSTALL_WAIT:-$SETUP_WAIT_DEFAULT}
-case "$SETUP_WAIT" in ''|*[!0-9]*) SETUP_WAIT=$SETUP_WAIT_DEFAULT ;; esac
-say "downloading the rest of Theodore's runtime and its engine (about 100 to 130 MB in all) in the background; this is the long step"
-if [ -n "${CODEX_THREAD_ID:-}" ]; then
-  # Codex shows a long command's output as it comes: a line a minute says the download is moving, so the assistant has
-  # no reason to inspect processes (each such command asks first in this session).
-  setup_dir=$(mktemp -d "${TMPDIR:-/tmp}/theodore-setup.XXXXXX") || exit 70
-  ( THEODORE_HOME=$HOME_DIR THEODORE_BOOTSTRAP_WAIT=$SETUP_WAIT sh "$LAUNCHER" setup --wait "$SETUP_WAIT" >"$setup_dir/out"
-    echo $? >"$setup_dir/rc" ) &
-  setup_pid=$!
-  waited=0
-  while kill -0 "$setup_pid" 2>/dev/null; do
-    sleep 5; waited=$((waited + 5))
-    if [ $((waited % 60)) -eq 0 ] && kill -0 "$setup_pid" 2>/dev/null; then
-      job=$(cat "$HOME_DIR/state/jobs/setup.json" 2>/dev/null)
-      phase=$(printf '%s' "$job" | sed -n 's/.*"phase": *"\([^"]*\)".*/\1/p')
-      pct=$(printf '%s' "$job" | sed -n 's/.*"percent": *\([0-9]*\).*/\1/p')
-      say "still downloading (${phase:-starting}, ${pct:-0}%); this installer waits at most $((SETUP_WAIT - waited > 0 ? SETUP_WAIT - waited : 0)) s more, then the download goes on by itself"
-    fi
-  done
-  wait "$setup_pid" 2>/dev/null
-  setup_out=$(cat "$setup_dir/out" 2>/dev/null)
-  rc=$(cat "$setup_dir/rc" 2>/dev/null); rc=${rc:-70}
-  rm -rf "$setup_dir"
-else
-  setup_out=$(THEODORE_HOME=$HOME_DIR THEODORE_BOOTSTRAP_WAIT=$SETUP_WAIT sh "$LAUNCHER" setup --wait "$SETUP_WAIT")
-  rc=$?
-fi
-SETUP_FAILED_OUT=
-case "$rc" in
-  0) ;;
-  67) say "the download goes on in the background after this installer has ended" ;;
-  68) SETUP_FAILED_OUT=$setup_out ;;          # reported after the plugin is registered: the next command resumes it
-  *) printf '%s\n' "$setup_out"; exit "$rc" ;;
-esac
 T="$HOME_DIR/bin/theodore"
-[ -f "$T" ] || T=$LAUNCHER
-theodore() { THEODORE_HOME=$HOME_DIR sh "$T" "$@"; }
+# Let the plugin's launcher create the stable copy on a new installation. Use the client this installer
+# verified for its own commands, even if an earlier installation still selects another client.
+if [ ! -f "$T" ]; then THEODORE_HOME=$HOME_DIR sh "$LAUNCHER" version >/dev/null || exit $?; fi
+theodore() {
+  THEODORE_HOME=$HOME_DIR THEODORE_LAUNCHER=$T THEODORE_SKILL_DIR=${SCRIPTS%/*} "$PY" -I "$HOME_DIR/client/$CV" "$@"
+}
 
-# --- 5. the assistants on this computer ----------------------------------------------------------------------------------
+# --- 4. the assistants on this computer -----------------------------------------------------------------------------
 say "registering Theodore in the assistants found on this computer"
 # Its lines say what it registered; its own status block is left out (lane L3): the installer's last status is the
 # welcome, and the block's sentence about the Claude app's chats sent an assistant to tell the user to reopen the app.
-hosts_out=$(theodore hosts register)
+hosts_out=$(theodore hosts register --local)
 HOSTS_RC=$?
 printf '%s\n' "$hosts_out" | grep -v -E '^(THEODORE [A-Z_]+: |NEXT: |TELL THE USER: )'
 # No permission rule goes into an assistant's settings (lane L3, 24 November 2026: the assistant running this declined
 # an installer that changes its own permissions, in all three real set-ups). Theodore's skills carry the permissions
 # they need; `theodore hosts settings --apply` adds rules only when the user asks for it.
-if [ -n "$SETUP_FAILED_OUT" ]; then
-  say "the stable launcher is \"$T\""
-  printf '%s\n' "$SETUP_FAILED_OUT"
-  exit 68
-fi
 
-# --- 6. background downloads -----------------------------------------------------------------------------------------------
-if theodore whoami >/dev/null 2>&1; then
-  theodore guide pptx >/dev/null 2>&1          # installs the engine if the setup job has not done it yet
-  say "asset packs (icons, flags, maps, backgrounds; about 95 MB), when published for this channel, download in the background"
-  theodore packs install --all --background >/dev/null 2>&1
-fi
-
-# --- 7. the check the assistant reports: the last line says what failed, if anything did ------------------------------
+# --- 5. start the remaining runtime, engine and packs, then welcome without waiting for the job ---------------------
 say "the stable launcher is \"$T\""
-if [ -n "$RATE_WAIT" ] && ! theodore whoami >/dev/null 2>&1; then
-  status RETRY 75 "Theodore is installed, but this computer is not signed in: there have been too many log-ins on this Theodore account in the last hour, and the one-time code was not used. Try again in $RATE_WAIT minutes." \
-    "do not retry now. Tell the user, and run the same install line again in $RATE_WAIT minutes (with a fresh sentence from the Theodore site if the code has expired by then)." \
-    "There have been too many Theodore log-ins on your account in the last hour. Please try again in about $RATE_WAIT minutes; your code was not used."
-fi
-if [ -n "$LIMIT_REFUSED" ] && ! theodore whoami >/dev/null 2>&1; then
-  # The client reports the service's refusal instead of starting a browser sign-in.
-  theodore login --refused "$LIMIT_REFUSED"
-  exit $?
-fi
-if ! theodore whoami >/dev/null 2>&1; then
-  # Not signed in (no code, or it was not accepted): the last block carries the sign-in link for the assistant to
-  # relay. The installer never opens a browser; only `theodore login --open`, asked for by the user, does.
-  theodore login --start
-  exit $?
-fi
-doctor_out=$(theodore doctor)
+setup_out=$(theodore setup --background)
 rc=$?
-checks_only() { printf '%s\n' "$doctor_out" | sed -e :a -e '$d;N;2,3ba' -e 'P;D'; }
-# The last status is the client's welcome (lanes ONBOARD and L3): a few short lines for the assistant to give in this
-# conversation, with Studio's state and the asset packs' state, and what this host needs (a new session, the download
-# still going on); run by a person, plain words, and the welcome left owed for the assistant they go back to.
-# Its answer is 0 when ready, and 67 only for the still-downloading form. Any other answer (a launcher that says 67 for a
-# ready set-up included) leaves the ending as it was. The installer itself exits 0 for both: a download still going on in
-# the background, after every step of the installer succeeded, is not a failure (a host shows any other exit code as a
-# failed command).
-welcome() {
-  welcome_out=$(theodore welcome "$@")
-  welcome_rc=$?
-  [ "$welcome_rc" -eq 0 ] && return 0
-  [ "$welcome_rc" -eq 67 ] && [ "${1:-}" = --downloading ] && return 0
-  return 1
-}
-if [ "$rc" -eq 67 ] && printf '%s\n' "$doctor_out" | grep -q '^NEXT: run the same command again'; then
-  # Still downloading in the background: doctor's checks, then a status that names doctor itself (its own status says
-  # "the same command", which here would be this installer). In Codex the welcome says to run nothing more: every
-  # command of this session asks first, the download finishes by itself, and a deck request in a new session waits.
-  checks_only
-  if [ "$HOSTS_RC" -eq 0 ] && welcome --downloading; then printf '%s\n' "$welcome_out"; exit 0; fi
-  where=$(printf '%s\n' "$doctor_out" | sed -n 's/^THEODORE SETUP_IN_PROGRESS: \(.*\)\.$/\1/p' | tail -n 1)
-  status SETUP_IN_PROGRESS 0 "Theodore is installed; the rest of its runtime and its engine are still downloading in the background, which goes on after this installer has ended (${where:-downloading})." \
-    "run \"$T\" status --wait 100 (it waits for the download and returns as soon as it is done), again while it says SETUP_IN_PROGRESS (not this installer), then report its last line." \
-    "Theodore is installed and is finishing its download in the background. This takes a few minutes; I will check on it."
-fi
-[ "$rc" -eq 0 ] || { printf '%s\n' "$doctor_out"; exit "$rc"; }
-# Ready: doctor's checks, then the welcome as the only status (doctor's own ready line would come before it).
-if [ "$HOSTS_RC" -eq 0 ] && welcome; then checks_only; printf '%s\n' "$welcome_out"; exit "$welcome_rc"; fi
-printf '%s\n' "$doctor_out"
+case "$rc" in
+  0) downloading= ;;
+  67) downloading=--downloading
+      say "the rest of Theodore's runtime, its engine and asset packs download in the background" ;;
+  *) printf '%s\n' "$setup_out"; exit "$rc" ;;
+esac
 if [ "$HOSTS_RC" -ne 0 ]; then
   status RETRY 75 "Theodore is installed, but it could not be added to every assistant on this computer (see the claude-code and codex lines above)." \
     "register by hand with the commands under 'Other ways' at https://theodoreand.ai/install, then start a new session." \
     "Theodore is installed, but I could not add it to one of your assistants automatically. I will add it by hand."
 fi
-exit 0
+if theodore whoami >/dev/null 2>&1; then
+  theodore welcome ${downloading:+"$downloading"}
+  exit $?
+fi
+if [ -n "$RATE_WAIT" ]; then
+  status RETRY 75 "Theodore is installed, but this computer is not signed in: there have been too many log-ins on this Theodore account in the last hour, and the one-time code was not used. Try again in $RATE_WAIT minutes." \
+    "do not retry now. Tell the user, and run the same install line again in $RATE_WAIT minutes (with a fresh sentence from the Theodore site if the code has expired by then)." \
+    "There have been too many Theodore log-ins on your account in the last hour. Please try again in about $RATE_WAIT minutes; your code was not used."
+fi
+if [ -n "$LIMIT_REFUSED" ]; then
+  # The client reports the service's refusal instead of starting a browser sign-in.
+  theodore login --refused "$LIMIT_REFUSED"
+  exit $?
+fi
+# No code, or it was not accepted: relay the sign-in link without opening a browser.
+theodore login --start
