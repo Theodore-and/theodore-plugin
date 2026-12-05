@@ -464,7 +464,7 @@ class HostLimits(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "client"))
         from theodore_client import mcp
         entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
-        self.assertEqual(len(entries), 5)
+        self.assertEqual(len(entries), 8)
         matcher = re.compile(entries[0]["matcher"])
         own = [f"mcp__plugin_theodore_theodore__{name}" for name in mcp.PLUGIN_TOOLS]
         for name in own:
@@ -503,10 +503,11 @@ class HostLimits(unittest.TestCase):
         entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
         self.assertEqual(entries[2:], [
             {"matcher": f"^{tool}$", "hooks": [{
-                "type": "command", "if": f"{tool}(~/.theodore/work/**)",
+                "type": "command", "if": f"{tool}({path})",
                 "command": '. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use" workspace; exit 0',
                 "shell": "bash", "timeout": 5,
             }]}
+            for path in ("~/.theodore/work/**", "//**/.theodore/workspaces/**")
             for tool in ("Edit", "Write", "Read")
         ])
 
