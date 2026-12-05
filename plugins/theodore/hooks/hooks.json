@@ -18,7 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/shared-requests\" \"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore\" prompt-submit; exit 0",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/prompt-submit\"; exit 0",
+            "shell": "bash",
             "timeout": 10
           }
         ]
@@ -29,7 +30,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/shared-requests\" \"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore\" turn-end; exit 0",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/turn-end\"; exit 0",
+            "shell": "bash",
             "timeout": 10
           }
         ]
