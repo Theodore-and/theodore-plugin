@@ -86,6 +86,13 @@ class Server:
 
 
 class McpCase(ClientCase):
+    def test_local_initialize_stays_parseable_when_the_caller_has_a_bad_proxy(self):
+        server = self.server(env={"HTTP_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""})
+        version = server.send("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                             "clientInfo": {"name": "fixture", "version": "1"}})
+        self.assertEqual(version["jsonrpc"], "2.0")
+        self.assertIn("serverInfo", version["result"])
+
     def server(self, **kwargs) -> Server:
         server = Server(self, **kwargs)
         self.addCleanup(lambda: server.proc.poll() is None and server.proc.kill())

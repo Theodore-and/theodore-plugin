@@ -195,7 +195,10 @@ class SignIn(ClientCase):
     @unittest.skipUnless(sys.platform == "darwin", "macOS keychain only")
     def test_keychain_backend_in_a_scratch_keychain(self):
         keychain = self.box.tmp / "test.keychain-db"
-        subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychain)], check=True, capture_output=True)
+        created = subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychain)], capture_output=True)
+        if created.returncode == 50:
+            self.skipTest("the macOS security service would not create a scratch keychain (exit 50)")
+        created.check_returncode()
         self.addCleanup(lambda: subprocess.run(["/usr/bin/security", "delete-keychain", str(keychain)], capture_output=True))
         env = {"THEODORE_CREDENTIAL_STORE": "keychain", "THEODORE_TEST_KEYCHAIN": str(keychain)}
         self.api.issue_activation_code("KEYC-0001")
@@ -3585,13 +3588,13 @@ class ProxiesAndSandboxes(ClientCase):
         self.assertTrue(any("/v1/keys" in line for line in seen), seen)
         # without a proxy the short waits stay short
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
-        from theodore_client import api
+        from theodore_client import api, proxy as routes
         with mock.patch.dict(os.environ, {"HTTPS_PROXY": url, "https_proxy": url, "NO_PROXY": "", "no_proxy": ""}, clear=True):
             self.assertEqual(api._timeout("https://api.theodoreand.ai/v1/keys", 2.0), api.PROXIED_MIN_TIMEOUT)
             self.assertEqual(api._timeout("https://api.theodoreand.ai/v1/keys", 60.0), 60.0)
         with mock.patch.dict(os.environ, {"HTTPS_PROXY": url, "NO_PROXY": "api.theodoreand.ai"}, clear=True):
             self.assertEqual(api._timeout("https://api.theodoreand.ai/v1/keys", 2.0), 2.0)
-        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(_urlreq, "getproxies", lambda: {}):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(routes, "route_for", wraps=routes.route_for), mock.patch.object(routes, "_discover", return_value=routes.Route()):
             self.assertEqual(api._timeout("https://api.theodoreand.ai/v1/keys", 2.0), 2.0)
 
     def test_a_proxy_set_or_removed_after_the_first_request_is_followed(self):
@@ -3601,14 +3604,14 @@ class ProxiesAndSandboxes(ClientCase):
         suite a test that named a proxy reached the real API that way), and one that began behind a proxy kept sending
         to it after it was gone. The setting is read for each request, and an opener built again only when it changed."""
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
-        from theodore_client import api
+        from theodore_client import api, proxy as routes
         proxy, url, seen = _start_proxy()
         self.addCleanup(proxy.shutdown)
         keys = f"{self.api.base}/v1/keys"
         unset = {name: "" for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
                                        "NO_PROXY", "no_proxy")}
         self.enterContext(mock.patch.object(api, "_OPENERS", {}))
-        no_proxy_anywhere = lambda: mock.patch.object(_urlreq, "getproxies", lambda: {})      # noqa: E731
+        no_proxy_anywhere = lambda: mock.patch.object(routes, "_discover", return_value=routes.Route())      # noqa: E731
 
         with mock.patch.dict(os.environ, unset), no_proxy_anywhere():
             self.assertEqual(api.request("GET", keys)[0], 200)      # the process's first request: no proxy
@@ -3621,8 +3624,7 @@ class ProxiesAndSandboxes(ClientCase):
         self.assertEqual(seen, [f"GET {keys}"])
         # The system's own setting (macOS, Windows), which no environment variable carries, and a request that follows
         # no redirect (a download's opener): the same.
-        with mock.patch.dict(os.environ, unset), mock.patch.object(_urlreq, "getproxies", lambda: {"http": url}), \
-                mock.patch.object(_urlreq, "proxy_bypass", lambda host: False):
+        with mock.patch.dict(os.environ, unset), mock.patch.object(routes, "route_for", return_value=routes.Route((url,))):
             self.assertEqual(api.request("GET", keys, redirects=False)[0], 200)
             self.assertEqual(seen, [f"GET {keys}"] * 2)
             self.assertIs(api._opener(False), api._opener(False), "the same setting: the same opener, nothing built")

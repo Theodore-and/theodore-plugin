@@ -243,3 +243,50 @@ class NetworkDiagnosisTests(unittest.TestCase):
         with self.assertRaises(api.NetworkError) as caught:
             api.download(URL + "/denied", tmp_path / "file", sha256="0" * 64, bearer="held")
         self.assertEqual(caught.exception.cause, "WEB_FILTER")
+
+
+class ResolvedProxyTests(unittest.TestCase):
+    serve = NetworkDiagnosisTests.serve
+    patch_config = NetworkDiagnosisTests.patch_config
+    temp_path = NetworkDiagnosisTests.temp_path
+
+    def test_connect_refusals_do_not_bypass_proxy_or_learn_origin_credentials(self):
+        from theodore_client import proxy
+        choice = "http://user:proxy-private@proxy.invalid:3128"
+        for status, cause in ((407, "PROXY_AUTH"), (403, "WEB_FILTER")):
+            with self.subTest(status=status):
+                opener = self.serve(200, "application/json", b"{}")
+                opener.open.side_effect = urllib.error.URLError(OSError(f"Tunnel connection failed: {status}"))
+                with mock.patch.object(proxy, "route_for", return_value=proxy.Route((choice, None))), \
+                        self.assertRaises(api.NetworkError) as caught:
+                    api.request("POST", URL + "/activate?code=private-code", bearer="private-bearer", body=b"{}")
+                self.assertEqual(opener.open.call_count, 1)
+                self.assertEqual(caught.exception.cause, cause)
+                detail = str(caught.exception)
+                self.assertIn("proxy.invalid:3128", detail)
+                self.assertIn(api.network_diagnosis.hostname(URL), detail)
+                for secret in ("proxy-private", "private-code", "private-bearer"):
+                    self.assertNotIn(secret, detail)
+
+    def test_same_origin_redirect_reresolves_actual_target(self):
+        from theodore_client import proxy
+        opener = self.serve(200, "application/json", b"{}")
+        first = Response(302, b"", "text/plain")
+        first.headers["Location"] = "/next?policy=2"
+        opener.open.side_effect = [first, Response(200, b"{}", "application/json")]
+        with mock.patch.object(proxy, "route_for", side_effect=[
+            proxy.Route(("http://one.invalid:8080",)), proxy.Route(("http://two.invalid:8080",))
+        ]) as decide:
+            self.assertEqual(api.request("GET", URL + "/first", expected="json")[2], b"{}")
+        self.assertEqual([call.args[0] for call in decide.call_args_list], [URL + "/first", URL + "/next?policy=2"])
+
+    def test_proxy_download_overrun_cleans_partial_file(self):
+        from theodore_client import proxy
+        destination = self.temp_path() / "artifact"
+        opener = self.serve(200, "application/octet-stream", b"too long")
+        with mock.patch.object(proxy, "route_for", return_value=proxy.Route(("http://selected.invalid:8080",))), \
+                self.assertRaises(core.Status):
+            api._download_once(URL + "/artifact", destination, sha256="0" * 64, size=2)
+        self.assertFalse(destination.exists())
+        self.assertFalse(destination.with_suffix(".part").exists())
+        self.assertEqual(opener.open.call_count, 1)

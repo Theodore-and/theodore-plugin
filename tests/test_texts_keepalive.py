@@ -309,6 +309,33 @@ class KeptAliveCase(unittest.TestCase):
         self.assertEqual(other.requests[-1]["auth"], False)
         self.assertEqual(self.pool.opened, 0)
 
+    def test_automatic_route_delegates_and_warm_never_opens_an_origin_socket(self):
+        from theodore_client import proxy, proxy_transport
+        from email.message import Message
+        from io import BytesIO
+        import contextlib
+        observed = threading.Event()
+
+        def decide(*_):
+            observed.set()
+            return proxy.Route(native="mac", source="mac")
+
+        @contextlib.contextmanager
+        def transfer(*_, **_kwargs):
+            headers = Message()
+            headers["Content-Type"] = "application/json"
+            yield proxy_transport.Response(200, headers, BytesIO(b"{}"), "selected.invalid:8080")
+
+        with mock.patch.object(proxy, "route_for", side_effect=decide) as resolve, \
+                mock.patch.object(proxy_transport, "mac_exchange", side_effect=transfer) as exchange, \
+                mock.patch.object(self.pool, "_open", side_effect=AssertionError("unexpected socket")) as opened:
+            self.pool.warm()
+            self.assertTrue(observed.wait(2))
+            self.assertEqual(self.pool.request("GET", self.keys)[2], b"{}")
+            self.assertEqual(resolve.call_count, 2)
+            exchange.assert_called_once()
+            opened.assert_not_called()
+
     def test_warm_opens_one_connection_in_the_background(self):
         self.pool.warm()
         for _ in range(200):

@@ -1,0 +1,65 @@
+# JSON in on stdin, a JSON status line followed by bounded raw response bytes on stdout.
+$ErrorActionPreference = 'Stop'
+$response = $null
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+try {
+    $spec = ConvertFrom-Json ([Console]::ReadLine())
+    $req = [Net.HttpWebRequest]::Create([Uri]$spec.url)
+    $req.AllowAutoRedirect = $false
+    $req.Method = $spec.method
+    $req.Timeout = [Math]::Max(1, [int]($spec.timeout * 1000))
+    $req.ReadWriteTimeout = $req.Timeout
+    $req.UseDefaultCredentials = $false
+    $req.Proxy = New-Object Net.WebProxy($spec.proxy)
+    $req.Proxy.Credentials = [Net.CredentialCache]::DefaultCredentials
+    foreach ($item in $spec.headers.PSObject.Properties) {
+        switch ($item.Name.ToLowerInvariant()) {
+            'user-agent' { $req.UserAgent = $item.Value }
+            'accept' { $req.Accept = $item.Value }
+            'content-type' { $req.ContentType = $item.Value }
+            default { $req.Headers[$item.Name] = $item.Value }
+        }
+    }
+    try {
+        if ($null -ne $spec.body) {
+            $bytes = [Convert]::FromBase64String($spec.body)
+            $req.ContentLength = $bytes.Length
+            $stream = $req.GetRequestStream()
+            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+        }
+        $response = $req.GetResponse()
+    } catch [Net.WebException] {
+        $response = $_.Exception.Response
+        if (!$response) {
+            $cause = 'NETWORK'
+            $preconnect = $_.Exception.Status -in @('ProxyNameResolutionFailure', 'ConnectFailure')
+            if ($_.Exception.Status -eq 'TrustFailure') { $cause = 'TLS_INTERCEPT' }
+            $connect = 0
+            if ($_.Exception.Message -match '\((407|403)\)') {
+                $connect = [int]$Matches[1]
+                $cause = if ($connect -eq 407) { 'PROXY_AUTH' } else { 'WEB_FILTER' }
+                $preconnect = $false
+            }
+            [Console]::WriteLine((ConvertTo-Json -Compress @{error=$cause; preconnect=$preconnect; connect=$connect}))
+            exit 0
+        }
+    }
+    $status = [int]$response.StatusCode
+    $headers = @{}
+    foreach ($key in $response.Headers.AllKeys) { $headers[$key] = $response.Headers[$key] }
+    [Console]::WriteLine((ConvertTo-Json -Compress @{status=$status; headers=$headers}))
+    [Console]::Out.Flush()
+    if ($spec.method -ne 'HEAD') {
+        $max = [long]$spec.limit + 1
+        if ($status -ge 300) { $max = [Math]::Min($max, [long]$spec.errorLimit + 1) }
+        $buffer = New-Object byte[] 65536
+        $in = $response.GetResponseStream()
+        $out = [Console]::OpenStandardOutput()
+        while ($max -gt 0 -and ($count = $in.Read($buffer, 0, [Math]::Min($max, $buffer.Length))) -gt 0) {
+            $out.Write($buffer, 0, $count)
+            $max -= $count
+        }
+        $out.Flush()
+    }
+} catch { exit 1 }
+finally { if ($response) { $response.Dispose() } }

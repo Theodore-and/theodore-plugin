@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from urllib.parse import urljoin, urlsplit
 
 PREFIX_LIMIT = 4096
-DIAGNOSTIC_CAUSES = ("WEB_FILTER", "TLS_INTERCEPT")
+DIAGNOSTIC_CAUSES = ("WEB_FILTER", "TLS_INTERCEPT", "PROXY_AUTH")
 _VENDORS = (
     (b"zscaler", "Zscaler"), (b"netskope", "Netskope"), (b"palo alto", "Palo Alto"),
     (b"blue coat", "Blue Coat"), (b"symantec", "Symantec"), (b"forcepoint", "Forcepoint"),
@@ -21,10 +21,16 @@ class Diagnosis:
     cause: str
     host: str
     vendor: str = ""
+    proxy: str = ""
+
+    def with_proxy(self, server: str) -> Diagnosis:
+        return replace(self, proxy=server)
 
     @property
     def detail(self) -> str:
         hint = f" ({self.vendor})" if self.vendor else ""
+        if self.proxy:
+            return f"{self.host} via proxy {self.proxy} returned an unexpected response{hint}"
         return f"{self.host} returned an unexpected response or redirect{hint}"
 
 
@@ -85,9 +91,28 @@ def issuer_cn(error: Exception) -> str:
     return ""
 
 
-def user_message(cause: str, host: str, issuer: str = "", page: str = "") -> str:
+def user_message(cause: str, host: str, issuer: str = "", page: str = "", *, evidence: str = "") -> str:
     """`page`: the stamped site's page for administrators of a network that allows only listed sites (the client holds
     no address of its own; api._diagnosis_status builds it from launcher.json's site_base). Without one, no pointer."""
+    if evidence.startswith("via proxy configuration system settings"):
+        return f"This computer’s proxy configuration could not be loaded. Theodore could not connect to {host}."
+    config = re.match(r"via proxy configuration ([A-Za-z0-9.:%_\[\]-]+)", evidence)
+    selected = re.match(r"via proxy ([A-Za-z0-9.:%_\[\]-]+)", evidence)
+    status = re.search(r"\(HTTP ([1-5][0-9]{2})\)", evidence)
+    if config:
+        return f"This computer’s proxy configuration could not be loaded from {config[1]}. Theodore could not connect to {host}."
+    server = selected[1].rstrip(":") if selected else ""
+    proxy_name = f"The proxy {server}" if server else "The network proxy"
+    if cause == "PROXY_AUTH":
+        return f"{proxy_name} did not accept this account for {host} (HTTP 407). Theodore could not complete the request."
+    if cause == "WEB_FILTER" and status and server:
+        return f"{proxy_name} refused the connection to {host} (HTTP {status[1]}). Theodore could not complete the request."
+    if cause == "WEB_FILTER" and server:
+        return f"The connection to {host} through {server} returned the company’s block page. Theodore stopped the request."
+    if cause == "NETWORK":
+        return f"Theodore could not connect to {host} through {server}."
+    if cause == "TLS_INTERCEPT" and server:
+        return f"This computer could not verify the certificate for {host} through {server}. Theodore stopped the request."
     if cause == "WEB_FILTER":
         text = (f"Your company's network is blocking Theodore's service: {host} answered with the network's own page "
                 "instead of Theodore's.")
@@ -96,3 +121,15 @@ def user_message(cause: str, host: str, issuer: str = "", page: str = "") -> str
     text = (f"Your company's network inspects secure connections to {host} with a certificate this computer "
             f"does not trust{issued}, so Theodore stopped rather than connect insecurely.")
     return f"{text} The steps for your company's administrators are at {page}." if page else text
+
+
+def proxy_detail(host: str, cause: str, server: str = "", status: int = 0, config: str = "") -> str:
+    if config:
+        return f"{host} via proxy configuration {config}"
+    route = f"{host} via proxy {server}" if server else host
+    if status:
+        during = " during CONNECT" if cause == "WEB_FILTER" else ""
+        return f"{route} (HTTP {status}){during}"
+    if cause == "NETWORK":
+        return f"{route}: the proxy route could not be established"
+    return route

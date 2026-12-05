@@ -2660,7 +2660,8 @@ class CallersProxy(ServiceCase):
     calling client's proxy settings, sent in the call's env as THEODORE_CALLER_PROXY (a name C1's allow-list takes as
     it stands) and kept from every engine: never the starter's, never another caller's."""
 
-    NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+    NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+             "WSL_PAC_URL", "WSL_INTEROP", "WSL_DISTRO_NAME")
     BODY = "ENTRY BODY THROUGH THE CALLER'S OWN NETWORK"
 
     def setUp(self):
@@ -2717,6 +2718,28 @@ class CallersProxy(ServiceCase):
         logs = "".join(path.read_text(errors="replace") for path in (self.box.home / "logs").rglob("*") if path.is_file())
         self.assertTrue(logs)
         self.assertNotIn("hunter2-not-for-any-log", logs, "a proxy's credentials are in no log")
+
+    def test_simultaneous_wsl_policy_overlays_are_private_to_each_caller(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+        from theodore_client import proxy
+        from theodore_client.service import context
+        barrier = threading.Barrier(2)
+        env = context._Environ(os.environ)
+
+        def use(number):
+            pac = f"http://pac-{number}.invalid/config"
+            with context.entered(context.CallContext(proxy=context.proxy_layer(json.dumps({"WSL_PAC_URL": pac})))):
+                barrier.wait(timeout=3)
+                return proxy.route_for("https://theodore.invalid/one", env, time.monotonic() + 3).choices
+
+        def resolve(_url, env, *_):
+            return proxy.Route((env["WSL_PAC_URL"],))
+
+        with mock.patch.object(proxy, "_discover", side_effect=resolve), ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(use, (1, 2))), [
+                ("http://pac-1.invalid/config",), ("http://pac-2.invalid/config",),
+            ])
 
     def test_the_settings_a_call_brings_are_a_layer_for_its_thread_alone(self):
         from theodore_client import hot

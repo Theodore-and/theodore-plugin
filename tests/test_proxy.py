@@ -1,0 +1,357 @@
+"""Proxy policy and native transfer fixtures. No machine proxy or trust-store changes."""
+from __future__ import annotations
+
+import concurrent.futures
+import http.server
+import os
+import socket
+import subprocess
+import tempfile
+import sys
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
+from theodore_client import api, core, proxy, proxy_transport
+
+URL = "https://theodore.invalid/first"
+SECOND = "http://backup.invalid:8080"
+FIRST = "http://proxy.invalid:3128"
+
+
+class Routes(unittest.TestCase):
+    def setUp(self):
+        proxy.invalidate()
+        self.addCleanup(proxy.invalidate)
+        self.enterContext(mock.patch.object(proxy, "_mac_settings", None))
+
+    def resolve(self, url=URL, env=None):
+        return proxy.route_for(url, env or {}, time.monotonic() + 3)
+
+    def test_environment_wins_for_scheme_and_matching_bypass_only(self):
+        with mock.patch.object(proxy, "_discover", return_value=proxy.Route((SECOND,))) as native:
+            env = {"HTTP_PROXY": FIRST, "https_proxy": SECOND, "NO_PROXY": "other.invalid"}
+            self.assertEqual(self.resolve(env=env).choices, (SECOND,))
+            self.assertEqual(self.resolve("http://theodore.invalid/", env).choices, (FIRST,))
+            self.assertEqual(self.resolve(env={**env, "no_proxy": ".theodore.invalid"}).choices, (None,))
+            native.assert_not_called()
+            self.assertEqual(self.resolve(env={"HTTP_PROXY": FIRST, "NO_PROXY": "other.invalid"}).choices, (SECOND,))
+            native.assert_called_once()
+
+    def test_no_policy_and_pac_direct_are_distinct_from_failed_resolution(self):
+        with mock.patch.object(proxy, "_discover", side_effect=[
+            proxy.Route(), proxy.Route(source="windows"), TimeoutError("private PAC query"),
+        ]):
+            self.assertEqual(self.resolve().choices, (None,))
+            self.assertEqual(self.resolve(URL + "/direct").source, "windows")
+            failure = self.resolve(URL + "/broken", {"WSL_PAC_URL": "http://user:secret@pac.invalid/pac?secret"})
+            self.assertTrue(failure.failed)
+            self.assertEqual(failure.config_host, "pac.invalid")
+            self.assertNotIn("secret", repr(failure))
+
+    def test_route_is_cached_by_actual_url_and_caller_and_expires(self):
+        with mock.patch.object(proxy, "_discover", side_effect=[
+            proxy.Route((FIRST, SECOND, None)), proxy.Route((None,)), proxy.Route((SECOND,)), proxy.Route((FIRST,)),
+        ]) as native:
+            self.assertEqual(self.resolve().choices, (FIRST, SECOND, None))
+            self.assertEqual(self.resolve(URL + "?route=direct").choices, (None,))
+            self.assertEqual(self.resolve(env={"no_proxy": "unrelated.invalid"}).choices, (SECOND,))
+            self.assertEqual(self.resolve().choices, (FIRST, SECOND, None))
+            native.assert_called_with(URL, {"no_proxy": "unrelated.invalid"}, mock.ANY, None)
+            with mock.patch.object(proxy, "TTL", 0):
+                proxy.invalidate(URL, {})
+                self.assertEqual(self.resolve().choices, (FIRST,))
+            self.assertEqual(native.call_count, 4)
+
+    def test_an_expired_route_is_resolved_again(self):
+        with mock.patch.object(proxy, "_discover", side_effect=[proxy.Route((FIRST,)), proxy.Route((SECOND,))]), \
+                mock.patch.object(proxy.time, "monotonic", return_value=100) as clock:
+            self.assertEqual(self.resolve().choices, (FIRST,))
+            clock.return_value += proxy.TTL + 1
+            self.assertEqual(self.resolve().choices, (SECOND,))
+
+    def test_failed_discovery_cannot_choose_direct(self):
+        with mock.patch.object(proxy, "_windows") as windows, mock.patch.object(proxy.sys, "platform", "linux"):
+            windows.resolve.return_value = {"failed": True, "pac": "http://pac.invalid/config"}
+            route = self.resolve(env={"WSL_PAC_URL": "http://pac.invalid/config"})
+            self.assertTrue(route.failed)
+            self.assertEqual(route.config_host, "pac.invalid")
+            self.assertEqual(route.choices, ())
+
+    def test_wsl_interop_keeps_order_and_transfers_on_windows(self):
+        with mock.patch.object(proxy, "_windows") as windows, mock.patch.object(proxy.sys, "platform", "linux"):
+            windows.resolve.return_value = {"routes": ["http://127.0.0.1:8000", SECOND, None]}
+            env = {"WSL_PAC_URL": "http://pac.invalid/config", "WSL_INTEROP": "/run/wsl/1"}
+            route = self.resolve(env=env)
+            self.assertEqual(route.native, "wsl")
+            self.assertEqual(route.choices, ("http://127.0.0.1:8000", SECOND, None))
+            windows.resolve.assert_called_once_with(URL, env["WSL_PAC_URL"], env, mock.ANY)
+
+    def test_misses_coalesce_under_one_deadline(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def discover(*_):
+            entered.set()
+            if not release.wait(2):
+                raise TimeoutError()
+            return proxy.Route((FIRST,))
+
+        with mock.patch.object(proxy, "_discover", side_effect=discover) as native:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                futures = [pool.submit(self.resolve) for _ in range(6)]
+                self.assertTrue(entered.wait(2))
+                release.set()
+                self.assertEqual([f.result().choices for f in futures], [(FIRST,)] * 6)
+            native.assert_called_once()
+
+    def test_warm_direct_does_not_spawn_or_resolve_again(self):
+        with mock.patch.object(proxy, "_discover", return_value=proxy.Route(static=True)) as discover:
+            with mock.patch.object(proxy.subprocess, "Popen", side_effect=AssertionError("spawn on direct path")):
+                self.resolve()
+                self.resolve(URL + "/next")
+            discover.assert_called_once()
+
+    def test_cache_is_bounded_and_mac_generation_invalidation_is_immediate(self):
+        with mock.patch.object(proxy, "_mac_settings", return_value=b"one") as generation, \
+                mock.patch.object(proxy, "_discover", return_value=proxy.Route()) as discover, \
+                mock.patch.object(proxy, "CAPACITY", 2):
+            self.resolve()
+            generation.return_value = b"two"
+            self.resolve()
+            self.resolve(URL + "/2")
+            self.resolve(URL + "/3")
+            self.resolve()
+            self.assertEqual(discover.call_count, 5)
+
+
+class DirectTransport(unittest.TestCase):
+    def test_0518_direct_opener_and_request_count_with_no_warm_subprocesses(self):
+        requests = []
+
+        class Origin(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                requests.append(self.path)
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/guide")
+                    payload = b""
+                else:
+                    self.send_response(200)
+                    payload = b"{}"
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        origin = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+        worker = threading.Thread(target=origin.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(origin.server_close)
+        self.addCleanup(origin.shutdown)
+        base = f"http://127.0.0.1:{origin.server_port}"
+        pool = api.KeptAlive()
+        self.addCleanup(pool.close)
+        proxy.invalidate()
+        self.addCleanup(proxy.invalidate)
+        env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(proxy, "_mac_settings", None), \
+                mock.patch.object(proxy, "_discover", return_value=proxy.Route(static=True)) as discover, \
+                mock.patch.object(core, "config", return_value={"api_base": base}), \
+                mock.patch.object(core, "is_loopback_api", return_value=True), \
+                mock.patch.object(api, "_OPENERS", {}), \
+                mock.patch.object(subprocess, "Popen", side_effect=AssertionError("spawn on direct path")) as spawned:
+            with mock.patch.object(api, "_opener", wraps=api._opener) as build:
+                self.assertEqual(api.request("GET", base + "/redirect")[2], b"{}")
+                build.assert_called_once_with(True)
+            opener = api._opener(True)
+            # These are the installed urllib handlers used for an empty proxy setting in 0.5.18.
+            kinds = {type(handler) for handler in opener.handlers}
+            self.assertIn(api._HTTPSHandler, kinds)
+            self.assertIn(api._Redirects, kinds)
+            self.assertNotIn(api._ResolvedProxyHandler, kinds)
+            self.assertNotIn(api._SingleExchange, kinds)
+            self.assertFalse(any(isinstance(handler, urllib.request.ProxyHandler) for handler in opener.handlers))
+            pool.warm()
+            for _ in range(100):
+                if pool._idle:
+                    break
+                threading.Event().wait(0.02)
+            self.assertEqual(pool.opened, 1)
+            with mock.patch.object(socket, "getaddrinfo", side_effect=AssertionError("DNS on the warm path")) as lookup:
+                self.assertEqual(pool.request("GET", base + "/warm")[2], b"{}")
+                lookup.assert_not_called()
+            self.assertEqual(pool.opened, 1)
+            spawned.assert_not_called()
+            discover.assert_called_once()
+        self.assertEqual(requests, ["/redirect", "/guide", "/warm"])
+
+    @unittest.skipIf(sys.platform == "win32", "Unix shell launcher and installer")
+    def test_0518_direct_curl_arguments(self):
+        root = Path(__file__).resolve().parents[1]
+        for relative in ("install/install.sh", "plugins/theodore/skills/pptx/scripts/theodore"):
+            with self.subTest(entry=relative):
+                source = (root / relative).read_text()
+                fn = source[source.index("curl_once()"):source.index("curl_host() {")]
+                command = fn + r"""
+fixture() { printf '%s\n' "$@"; }
+CURL=fixture
+CURL_DATA=
+curl_once https://dl.invalid/client -q -sS --proto =https --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 -o "$1" --retry 2
+"""
+                child = subprocess.run(["/bin/sh", "-c", command, "fixture", "with spaces/client"], check=True,
+                                       capture_output=True, text=True, timeout=5)
+                self.assertEqual(child.stdout.splitlines(), ["-q", "-sS", "--proto", "=https", "--connect-timeout",
+                    "20", "--speed-limit", "1024", "--speed-time", "60", "-m", "1800", "-o", "with spaces/client",
+                    "--retry", "2", "-w", "%{http_code} %{time_appconnect}", "https://dl.invalid/client"])
+
+
+@unittest.skipUnless(sys.platform == "win32", "inbox Windows PowerShell")
+class WindowsPolicy(unittest.TestCase):
+    def test_machine_static_scheme_and_bypass(self):
+        helper = proxy.HELPERS / "proxy-windows.ps1.txt"
+        source = str(helper).replace("'", "''")
+        code = ("$env:THEODORE_PROXY_SOURCE_ONLY='1'; "
+                f". ([ScriptBlock]::Create([IO.File]::ReadAllText('{source}'))); "
+                "$p = 'http=plain.invalid:3128;https=secure.invalid:8080'; "
+                "Get-TheodoreStatic $p '<local>;*.inside.invalid' ([Uri]'https://theodore.invalid/x'); "
+                "Get-TheodoreStatic $p '<local>;*.inside.invalid' ([Uri]'https://one.inside.invalid/x')")
+        child = subprocess.run(proxy.windows_command() + ["-Command", code], timeout=25, check=True,
+                               capture_output=True, text=True)
+        self.assertEqual(child.stdout.splitlines(), ["http://secure.invalid:8080"])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "requires the macOS URL Loading System")
+class MacSession(unittest.TestCase):
+    def setUp(self):
+        self.seen = []
+        seen = self.seen
+
+        class Fixture(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def answer(self):
+                data = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                seen.append((self.command, self.path, data))
+                status, body = 200, b"fixture bytes"
+                if self.path.endswith("/pac"):
+                    status = 200
+                    body = ('function FindProxyForURL(url, host) { return "PROXY 127.0.0.1:%s"; }'
+                            % self.server.server_port).encode()
+                if self.path.endswith("/pac-unavailable"):
+                    status, body = 404, b"no PAC here"
+                if self.path.endswith("/redirect"):
+                    self.send_response(302)
+                    self.send_header("Location", "http://theodore.invalid/forbidden")
+                    self.end_headers()
+                    return
+                if self.path.endswith("/denied"):
+                    status, body = 403, b"denied"
+                if self.path.endswith("/large"):
+                    body = b"a" * 200000
+                self.send_response(status)
+                self.send_header("Content-Type", "application/x-ns-proxy-autoconfig" if self.path.endswith("/pac") else "text/plain")
+                self.end_headers()
+                if self.command != "HEAD":
+                    try:
+                        self.wfile.write(body)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+
+            do_GET = do_HEAD = do_POST = answer
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_port
+
+    def transfer(self, path, method="GET", body=None, bound=64, dictionary=None):
+        req = urllib.request.Request("http://theodore.invalid/" + path, data=body, method=method)
+        setting = dictionary or {"HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": self.port}
+        with proxy_transport.mac_exchange(req, None, time.monotonic() + 12, bound, 64, os.environ,
+                                          dictionary=setting) as result:
+            try:
+                return result.status, result.read(), result.proxy_server
+            finally:
+                result.close()
+
+    def test_proxy_methods_redirect_limit_and_endpoint(self):
+        self.assertEqual(self.transfer("artifact", "HEAD")[:2], (200, b""))
+        self.assertEqual(self.transfer("artifact")[:2], (200, b"fixture bytes"))
+        self.assertEqual(self.transfer("activate", "POST", b"exact bytes")[:2], (200, b"fixture bytes"))
+        self.assertEqual(self.transfer("redirect")[0], 302)
+        self.assertEqual(self.transfer("large", bound=380)[:2], (200, b"a" * 381))
+        self.assertEqual(self.transfer("denied"), (403, b"denied", f"127.0.0.1:{self.port}"))
+        self.assertEqual([row for row in self.seen if row[0] == "POST"],
+                         [("POST", "http://theodore.invalid/activate", b"exact bytes")])
+        self.assertFalse(any(path.endswith("/forbidden") for _, path, _ in self.seen))
+
+    def test_unavailable_explicit_pac_never_connects_to_a_reachable_origin(self):
+        target = f"http://127.0.0.1:{self.port}/direct-origin"
+        req = urllib.request.Request(target)
+        with proxy_transport.mac_exchange(req, None, time.monotonic() + 10, 64, 64, os.environ,
+                                          dictionary={"ProxyAutoConfigEnable": 0}) as direct:
+            self.assertEqual(direct.status, 200)
+            direct.close()
+        self.assertEqual(self.seen, [("GET", "/direct-origin", b"")])
+        self.seen.clear()
+        port = socket.socket()
+        self.addCleanup(port.close)
+        port.bind(("127.0.0.1", 0))
+        for pac in (f"http://127.0.0.1:{port.getsockname()[1]}/pac",
+                    f"http://127.0.0.1:{self.port}/pac-unavailable"):
+            with self.subTest(pac=pac), self.assertRaises(proxy_transport.ProxyFailure) as caught:
+                with proxy_transport.mac_exchange(req, None, time.monotonic() + 10, 64, 64, os.environ,
+                        dictionary={"ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": pac},
+                        config_host="127.0.0.1"):
+                    self.fail("the unavailable PAC yielded an origin response")
+            self.assertTrue(caught.exception.resolution)
+            self.assertEqual(caught.exception.config, "127.0.0.1")
+        self.assertTrue(any(path == "/pac-unavailable" for _, path, _ in self.seen))
+        self.assertFalse(any(path.endswith("/direct-origin") for _, path, _ in self.seen))
+
+    def test_local_pac_fetch_and_proxy_transfer(self):
+        pac = f"http://127.0.0.1:{self.port}/pac"
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder) / "proxy-macos.js"
+            script = (proxy.HELPERS / copy.name).read_text()
+            # Keep the real PAC fetch and native HTTP transfer. Replace only the CFNetwork evaluator in this copy.
+            script = script.replace("function evaluatePAC(script, target) {",
+                "function evaluatePAC(script, target) {\n" +
+                f"    return script.includes('PROXY 127.0.0.1:{self.port}') ? ['http://127.0.0.1:{self.port}'] : [];")
+            copy.write_text(script)
+            with mock.patch.object(proxy, "HELPERS", copy.parent):
+                status, body, _ = self.transfer("artifact",
+                    dictionary={"ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": pac})
+        self.assertEqual((status, body), (200, b"fixture bytes"))
+        self.assertEqual(self.seen, [("GET", "/pac", b""), ("GET", "http://theodore.invalid/artifact", b"")])
+
+    def test_local_pac_in_session_dictionary(self):
+        probe = r"""ObjC.import('Cocoa'); ObjC.import('CFNetwork');
+const script = $('function FindProxyForURL(url, host) {return "DIRECT";}');
+const target = $.NSURL.URLWithString('http://theodore.invalid/');
+const error = Ref();
+const result = $.CFNetworkCopyProxiesForAutoConfigurationScript(script, target, error);
+const choices = ObjC.deepUnwrap(ObjC.castRefToObject(result));
+if (choices && choices.length) 'available';
+else $.CFErrorGetCode(error[0]);"""
+        child = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", probe], check=True,
+                               capture_output=True, text=True, timeout=10)
+        if child.stdout.strip() == "308":
+            self.skipTest("CFNetwork returns PAC error 308 on a known-good script in this process environment")
+        self.assertEqual(child.stdout.strip(), "available")
+        pac = f"http://127.0.0.1:{self.port}/pac"
+        status, body, _ = self.transfer("artifact", dictionary={"ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": pac})
+        self.assertEqual((status, body), (200, b"fixture bytes"))
+        self.assertTrue(any(path.endswith("/pac") for _, path, _ in self.seen))

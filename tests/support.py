@@ -342,6 +342,9 @@ class Sandbox:
             "PATH": os.pathsep.join(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) if not IS_WINDOWS else os.environ["PATH"],
             "LANG": "en_US.UTF-8",
         }
+        ps_dir = os.environ.get("THEODORE_TEST_PS_DIR")
+        if ps_dir and not IS_WINDOWS:
+            self.env["PATH"] = os.pathsep.join((ps_dir, self.env["PATH"]))
         if IS_WINDOWS:
             # The processor variables are how a batch file learns the architecture; every real session has them.
             for key in ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA",
