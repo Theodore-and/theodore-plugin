@@ -11,8 +11,8 @@ import sys
 import time
 
 from . import __version__, core, credentials
-from .contract import (ACTIVATION_CODE_PATTERN, DELETE_CREDENTIAL_ON, DELETE_TOKEN_ON, DEVICE_CLIENT_ID, ENTITLEMENT_AUD,
-                       ENTITLEMENT_ENV, ENTITLEMENT_FILE_KEY)
+from .contract import (ACTIVATION_CODE_PATTERN, CLOUD_PASS_PATTERN, DELETE_CREDENTIAL_ON, DELETE_TOKEN_ON, DEVICE_CLIENT_ID,
+                       ENTITLEMENT_AUD, ENTITLEMENT_ENV, ENTITLEMENT_FILE_KEY)
 from .core import Status, quoted_launcher
 
 api = core.LazyModule(__package__ + ".api")     # the network stack only when a call needs it (an engine command does not)
@@ -137,9 +137,13 @@ def remember_automatic_reports_off() -> None:
 
 
 def delete_token() -> None:
-    with core.lock("entitlement", timeout=30):      # never between a refresh's read and its write
-        core.remove_tree(_token_path())
-        core.remove_tree(core.home().state / "chat" / "state" / "entitlement.json")   # a chat command's copy (chatbuild)
+    try:
+        with core.lock("entitlement", timeout=30):      # never between a refresh's read and its write
+            core.remove_tree(_token_path())
+            core.remove_tree(core.home().state / "chat" / "state" / "entitlement.json")   # a chat command's copy (chatbuild)
+    except OSError as exc:
+        if not core.read_only_state_error(exc):
+            raise
 
 
 def release_hint() -> dict:
@@ -152,8 +156,9 @@ def device_metadata() -> dict:
     return {"device_name": name, "platform": system, "arch": arch, "host": core.host_name(), "client_version": __version__}
 
 
-def _adopt(bundle: dict) -> None:
-    """Store what both sign-in routes return: {installation_id, installation_secret, entitlement_token}."""
+def _adopt(bundle: dict, cloud: bool = False) -> None:
+    """Store what every sign-in route returns: {installation_id, installation_secret, entitlement_token}. `cloud`: a
+    cloud pass's installation (core.cloud_installation), which binds no device key (the service refuses it)."""
     core.register_secret(bundle.get("installation_secret"))
     core.register_secret(bundle.get("entitlement_token"))
     if not all(bundle.get(k) for k in ("installation_id", "installation_secret", "entitlement_token")):
@@ -164,11 +169,16 @@ def _adopt(bundle: dict) -> None:
     if (core.home().state / "update.json").exists():   # a sign-in starts from fresh replay times (installed versions stay the floor)
         _fresh_update_state("signed in")
     core.remove_tree(core.home().state / "device.json")
+    marker = core.home().state / "cloud-installation"
+    if cloud:
+        core.write_atomic(marker, "cloud\n", 0o600)
+    else:
+        core.remove_tree(marker)
     try:            # device binding: a new installation registers its key now (an older server: nothing happens)
         from . import device
         device.forget()
         cred = credentials.load()
-        if cred:
+        if cred and not cloud:
             device.bind(device.ensure_key(cred))
     except Exception as exc:        # noqa: BLE001  never in the way of the sign-in
         core.log(f"device: not bound at sign-in ({exc.__class__.__name__})")
@@ -211,10 +221,12 @@ def import_pending_activation() -> None:
     core.remove_tree(pending)
 
 
-def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: bool = False) -> dict:
+def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: bool = False,
+            learn_refusals: bool = True) -> dict:
     """POST /v1/licence/refresh. Saves the new token. Raises ApiError / NetworkError to the caller. `nudge_updates`:
     when the channel moved, the next guide checks the manifest at once (off for the refresh made only to learn the
-    usage switch, which must not change when updates are looked for)."""
+    usage switch, which must not change when updates are looked for). `learn_refusals=False` leaves the local sign-in
+    in place for a subsequent release request, even when the refresh is refused."""
     cred = credentials.load()
     if not cred:
         raise api.sign_in_required()
@@ -223,15 +235,17 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
     if engine:
         body["engine_version"] = engine
     from . import device
-    proof_headers, proof_fields = device.for_refresh(cred, timeout=min(timeout, 8.0))
+    proof_headers, proof_fields = device.for_refresh(cred, timeout=min(timeout, 8.0), learn_refusals=learn_refusals)
     body.update(proof_fields)
     cred = credentials.load() or cred
     asked_at = core.now()
     try:
         answer = api.call_json("licence_refresh", bearer=cred["installation_secret"], body=body, timeout=timeout,
-                               headers=proof_headers or None)
+                               headers=proof_headers or None, learn_refusals=learn_refusals)
     except api.ApiError as error:
-        if error.code == "device_proof_required":
+        if not error.well_formed:
+            raise
+        if not learn_refusals or error.code == "device_proof_required":
             raise                   # the proof could not be made this time (no nonce): the licence stays until it expires
         if error.code in DELETE_TOKEN_ON or error.http_status in (401, 403):
             delete_token()
@@ -245,7 +259,12 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
         raise core.internal("the licence refresh answer has no entitlement token.")
     release = answer.get("release") or {}
     switch = answer.get("auto_report_enabled", release.get("auto_report_enabled"))
-    save_token(token, release, switch if isinstance(switch, bool) else None, asked_at)
+    core.register_secret(token)
+    try:
+        save_token(token, release, switch if isinstance(switch, bool) else None, asked_at)
+    except OSError as exc:
+        if not core.read_only_state_error(exc):
+            raise
     try:            # usage counts: on only when this answer says usage_enabled: true (absent is an older server: off)
         from . import usage
         usage.remember(answer.get("usage_enabled"), asked_at)
@@ -259,7 +278,11 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
     if nudge_updates and (release.get("update_required") or release.get("kill") or (release.get("latest_version") and release["latest_version"] != engine)):
         # the channel moved: let the next guide check the manifest now instead of waiting out the six hours
         from . import install          # imported here: install imports this module
-        install.nudge_update(release.get("latest_version") or None)
+        try:
+            install.nudge_update(release.get("latest_version") or None)
+        except OSError as exc:
+            if not core.read_only_state_error(exc):
+                raise
     return answer
 
 
@@ -322,6 +345,19 @@ def licence_check_job(name: str = BACKGROUND_CHECK_JOB) -> int:
     return 0
 
 
+def _required_refresh(timeout: float, *, nudge_updates: bool = True) -> tuple[str | None, dict]:
+    try:
+        answer = refresh(timeout=timeout, nudge_updates=nudge_updates)
+    except api.ApiError as error:
+        if error.code in DELETE_CREDENTIAL_ON and not core.read_only_call():
+            raise login_start("this device was signed out; it needs to sign in again.") from None
+        raise api.status_from(error, "licence check") from None
+    if core.read_only_call():
+        token = answer["entitlement_token"]
+        return token, decode_claims(token)
+    return stored_token()
+
+
 def require(feature: str, *, allow_refresh: bool = True) -> dict:
     """The claims of a valid entitlement that covers `feature`, refreshing past `rfa` when the network allows.
 
@@ -338,22 +374,22 @@ def require(feature: str, *, allow_refresh: bool = True) -> dict:
         # that read is a keychain process (21 to 62 ms, up to 10 s behind a keychain dialog), on Windows a DPAPI call,
         # and the engine checks the licence itself. A credential removed meanwhile is learned at the next refresh (the
         # hourly background check, or the next guide).
-        if (allow_refresh or expired) and not credentials.load():
+        # A cloud workspace's licence lasts an hour and the service wants it refreshed before it ends: with less than
+        # ten minutes left, every command refreshes it, an engine command too (offline, the licence holds to its end).
+        ending = bool(token) and not expired and float(claims.get("exp") or 0) - now < CLOUD_TOKEN_REFRESH_S \
+            and core.cloud_installation()
+        if (allow_refresh or expired or ending) and not credentials.load():
             raise login_start()
         stale = expired or now >= float(claims.get("rfa") or 0)
-        if expired or (stale and allow_refresh):
+        if expired or ending or (stale and allow_refresh):
             try:
-                refresh(timeout=8.0 if token and now < float(claims.get("exp") or 0) else 20.0)
-                token, claims = stored_token()
-            except api.ApiError as error:
-                if error.code in DELETE_CREDENTIAL_ON:
-                    raise login_start("this device was signed out; it needs to sign in again.") from None
-                raise api.status_from(error, "licence check") from None
+                token, claims = _required_refresh(8.0 if token and not expired else 20.0)
             except api.NetworkError as error:
                 if not token or now >= float(claims.get("exp") or 0):
-                    if error.cause == "LOCAL_FAULT":
-                        raise api.offline(error, "licence check") from None     # this computer's own fault: INTERNAL
-                    days = "the offline period (7 days since the last successful check) has ended"
+                    if error.cause in ("LOCAL_FAULT", "WEB_FILTER", "TLS_INTERCEPT"):
+                        raise api.offline(error, "licence check") from None
+                    days = ("this chat's workspace's licence (an hour, refreshed online) has ended" if core.cloud_installation()
+                            else "the offline period (7 days since the last successful check) has ended")
                     raise Status("OFFLINE", f"{days} and the Theodore service could not be reached ({error.detail}).",
                                  "ask the user to connect to the internet, then run the same command again.",
                                  "Theodore has been offline for more than 7 days and needs a connection to confirm your licence.") from None
@@ -365,10 +401,18 @@ def require(feature: str, *, allow_refresh: bool = True) -> dict:
                 from . import usage
                 if usage.should_ask():
                     usage.note_asking()
-                    refresh(timeout=8.0, nudge_updates=False)
+                    if core.read_only_call():
+                        token, claims = _required_refresh(8.0, nudge_updates=False)
+                    else:
+                        refresh(timeout=8.0, nudge_updates=False)
+            except Status as status:
+                if core.read_only_call() and (core.refused() or status.name in core.SHEET_REFUSALS):
+                    raise
+                core.log("usage: first refresh not made (Status)")
             except Exception as exc:        # noqa: BLE001  never in the way of the licence
                 core.log(f"usage: first refresh not made ({exc.__class__.__name__})")
-            token, claims = stored_token()  # a refresh that signed this device out removed the token: log in again
+            if not core.read_only_call():
+                token, claims = stored_token()  # a refresh that signed this device out removed the token: log in again
     if not token:
         raise login_start()
     if now >= float(claims.get("exp") or 0):
@@ -384,31 +428,39 @@ def require(feature: str, *, allow_refresh: bool = True) -> dict:
 
 # --- sign-in ---------------------------------------------------------------------------------------------------------------
 
-def _open_browser(url: str) -> bool:
+def _open_browser(url: str, *, wait_s: float | None = None) -> bool:
+    """Hand a URL to the system, optionally waiting for the opener to exit successfully."""
     if os.environ.get("THEODORE_NO_BROWSER"):
         return False
     try:
         seam = os.environ.get("THEODORE_TEST_BROWSER")      # a test's own program, honoured only against a loopback API
         if seam and core.is_loopback_api():
-            subprocess.Popen([seam, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
-        if sys.platform == "darwin":
-            subprocess.Popen(["/usr/bin/open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            command = [seam, url]
+        elif sys.platform == "darwin":
+            command = ["/usr/bin/open", url]
         elif core.IS_WINDOWS:
             os.startfile(url)  # type: ignore[attr-defined]
+            return True
         elif os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            command = ["xdg-open", url]
         else:
             return False
+        if wait_s is not None:
+            return subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=wait_s).returncode == 0
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
-def login_start(reason: str = "this computer is not signed in to Theodore.", open_browser: bool = False) -> Status:
+def login_start(reason: str = "this computer is not signed in to Theodore.", open_browser: bool = False, link: bool = False) -> Status:
     """Begin browser approval (or reuse the pending one) and return SIGN_IN_REQUIRED carrying the URL. The browser is
     opened only when the user asked for it (`login --open`); everything else, the installers included, prints the link
-    for the assistant to relay."""
+    for the assistant to relay. In an assistant's cloud workspace the link is given only when asked for (`login`,
+    `login --start`, `link`): every other answer there is the cloud pass's (workspace_sign_in_status)."""
+    if not link and not open_browser and cloud_pass_route():
+        return workspace_sign_in_status(revoked=reason != NOT_SIGNED_IN)
     pending_path = core.home().state / "device.json"
     pending = core.read_json(pending_path)
     fresh = False
@@ -446,6 +498,196 @@ def login_start(reason: str = "this computer is not signed in to Theodore.", ope
                   tell)
 
 
+NOT_SIGNED_IN = "this computer is not signed in to Theodore."
+
+
+# --- a cloud chat's workspace: the cloud pass (lane chat-reach, 3 Dec 2026; v2 after the release session's review) ------
+# A claude.ai chat (and the Claude app's chats, Cowork, Claude Code on the web; ChatGPT's Work mode) runs in a fresh
+# cloud workspace: each one was a new Theodore installation, signed in through the browser and counted against the
+# account's computers, and the eleventh in an hour was refused. The Theodore connector in the same chat is signed in to
+# the account already. The workspace makes an Ed25519 key pair of its own (the private key stays in its Theodore
+# folder, 0600, and is never printed); the connector's theodore_begin, given the public key as workspace_key, answers
+# with workspace_sign_in, "theodore login --pass tcp_...": a pass bound to that key, that works once, for five minutes,
+# and is never shown to the person. `login --pass` signs "theodore-cloud-pass.v1\n<pass>\n<iat>" with the key and
+# redeems the pass (POST /v1/cloud/redeem) for an installation of kind cloud: outside the computer limit (20 chats at a
+# time instead), online only (a licence of one hour, refreshed before it ends), ended after a day unused or from the
+# account's Settings. A pass copied out of the chat is of no use without the key. The person is asked nothing; the
+# browser link stays for a chat with no connector.
+
+WORKSPACE_KEY = "workspace-key"         # state/: {"private": <32 bytes, base64url>, "public": <32 bytes, base64url>}
+PASS_MESSAGE = "theodore-cloud-pass.v1\n{pass_}\n{iat}"
+CLOUD_TOKEN_REFRESH_S = 600             # a cloud installation's one-hour licence is refreshed when less is left
+
+
+def cloud_pass_route() -> bool:
+    """This process runs in an assistant's cloud workspace that the service signs in with a cloud pass (its hosts
+    claude-web and chatgpt)."""
+    return core.host_name() in core.CLOUD_HOSTS and core.cloud_sandbox()
+
+
+def _workspace_key(make: bool) -> tuple[bytes, str] | None:
+    """(private key, public key as base64url) of this workspace; made and kept (0600) when there is none and `make`.
+    The private key is registered as a secret whenever it is read."""
+    path = core.home().state / WORKSPACE_KEY
+    record = core.read_json(path)
+    try:
+        private = ed25519.b64url_decode(str(record.get("private") or ""))
+        if len(private) == 32:
+            core.register_secret(str(record["private"]))
+            public = ed25519.b64url_encode(ed25519.public_key(private))
+            return private, public
+    except (ValueError, TypeError):
+        pass
+    if not make:
+        return None
+    private = os.urandom(32)
+    encoded = ed25519.b64url_encode(private)
+    core.register_secret(encoded)
+    public = ed25519.b64url_encode(ed25519.public_key(private))
+    core.home().ensure()
+    core.write_json(path, {"private": encoded, "public": public}, 0o600)
+    return private, public
+
+
+def _pass_command() -> str:
+    launcher = quoted_launcher()
+    if launcher == core.SHIM_NAME:
+        return "run that command exactly as given"
+    return f"run that command exactly as given, with {launcher} in place of its first word theodore where the shell does not find theodore"
+
+
+def _pass_again(public: str) -> str:
+    """What gets a pass and spends it, in the words every cloud sign-in answer uses."""
+    return (f"call the Theodore connector's theodore_begin tool with workspace_key set to {public} (this workspace's public "
+            f"key). Its answer has a field workspace_sign_in, a command that starts with theodore login --pass: "
+            f"{_pass_command()}, and never show that command or its pass to the user. Then run again the Theodore command you "
+            f"were running when Theodore asked for this sign-in (the deck command, not the sign-in)")
+
+
+def _link_only_without_connector() -> str:
+    return (f"Only if no Theodore connector is in your tools, or its answer has no workspace_sign_in: run {quoted_launcher()} "
+            "login --start and follow what it prints.")
+
+
+SETTINGS_ENDS = "in the account's Settings, under Computers and assistants, which lists each chat's workspace"
+
+
+def workspace_sign_in_status(revoked: bool = False, summary: str | None = None) -> Status:
+    """SIGN_IN_REQUIRED in a cloud workspace: the one line the assistant acts on (a pass from the connector for this
+    workspace's key, made here when there is none). Starts no browser sign-in. `revoked`: the workspace was signed in
+    and is not any more (a day unused, or ended in the account's Settings)."""
+    _private, public = _workspace_key(make=True)
+    if summary is None:
+        summary = (f"this chat's workspace was signed out of Theodore (a workspace's sign-in ends after a day unused, or when "
+                   f"it is ended {SETTINGS_ENDS}); its stored sign-in was deleted." if revoked else
+                   "this chat's workspace is not signed in to Theodore: each chat runs on a machine of its own.")
+        summary += " A one-time pass from the Theodore connector, made for this workspace's key, signs it in, with nothing asked of the user."
+    nxt = f"{_pass_again(public)}. {_link_only_without_connector()}"
+    if core.account_copy_in_cloud():
+        nxt += core.COMPUTER_TOOL_TOO
+    return Status("SIGN_IN_REQUIRED", summary, nxt,
+                  "nothing; Theodore signs this chat's workspace in through the Theodore connector by itself.")
+
+
+def set_up_after_sign_in(who: str = "sign-in") -> bool:
+    """No engine and no set-up job (it ended before this sign-in: the engine needs one): the job is started, as the
+    installer does after activation, and never waited for. True when a set-up job runs now. Never raises. `who` names
+    the caller in the log (the welcome after a browser sign-in, or a cloud pass)."""
+    from .core import Job
+    try:
+        from . import install
+        if not install.current_engine() and not Job("setup").alive():
+            started = install.setup_status()        # starts the set-up job, which goes on to the engine when signed in
+            if not Job("setup").alive():
+                core.log(f"{who}: the set-up job did not start ({started.name}: {started.summary})")
+    except Exception as exc:  # noqa: BLE001  the sign-in goes on without it
+        core.log(f"{who}: the set-up job did not start ({exc.__class__.__name__})")
+    return Job("setup").alive()
+
+
+def login_pass(value: str) -> Status:
+    """Redeem a cloud pass (`login --pass`), proving this workspace's key. The pass and the key are secrets from the
+    first line on: no status, log line or report carries either (core.register_secret, and core's scrubber for any copy
+    of a pass)."""
+    value = (value or "").strip()
+    core.register_secret(value)
+    key = _workspace_key(make=False)
+    if key is None:
+        return workspace_sign_in_status(summary="this workspace holds no key for a cloud pass (a pass is made for one "
+                                                "workspace's key, given to theodore_begin as workspace_key): a key was made now.")
+    private, public = key
+    if not re.match(CLOUD_PASS_PATTERN, value):
+        return core.usage("a cloud pass is tcp_ followed by 43 letters, digits, - or _; what was given is not one.",
+                          f"{_pass_again(public)}. {_link_only_without_connector()}")
+    iat = int(core.now())
+    signature = ed25519.b64url_encode(ed25519.sign(private, PASS_MESSAGE.format(pass_=value, iat=iat).encode("utf-8")))
+    try:
+        bundle = api.call_json("cloud_redeem", body={**device_metadata(), "pass": value, "iat": iat, "signature": signature})
+    except api.NetworkError as error:
+        return api.offline(error, "the cloud pass could not be redeemed")
+    except api.ApiError as error:
+        if error.code == "invalid_grant":
+            # One answer for an unknown, used or expired pass, a pass made for another key, a clock too far off, and a
+            # workspace the service does not take for a cloud one.
+            return Status("SIGN_IN_REQUIRED", "the cloud pass was not accepted: a pass works once, for five minutes, only in "
+                                              "the cloud workspace whose key it was made for.",
+                          f"get a fresh one: {_pass_again(public)}. If a fresh pass is refused too, or no Theodore connector is "
+                          f"in your tools: run {quoted_launcher()} login --start and follow what it prints.",
+                          "nothing; Theodore is fetching a fresh sign-in pass from the Theodore connector.")
+        if error.code == "rate_limited":
+            return _cloud_pass_rate_limited(error.retry_after, public)
+        if error.code == "conflict" and getattr(error, "reason", "") == "cloud_limit":
+            return _cloud_limit(public)
+        if error.code == "account_suspended":
+            return Status("NO_ENTITLEMENT", "the Theodore service refused this chat's sign-in (account_suspended): the account "
+                                            "is suspended. The pass was not used.",
+                          f"do not retry and do not start a sign-in. Tell the user that their Theodore account is suspended and "
+                          f"that they can write to {SUPPORT_EMAIL}.",
+                          f"Your Theodore account is suspended, so Theodore cannot run in this chat. Please contact Theodore at {SUPPORT_EMAIL}.")
+        if error.code in ("entitlement_inactive", "forbidden"):
+            return Status("NO_ENTITLEMENT", f"the Theodore service refused this chat's sign-in ({error.code}): the account's "
+                                            "subscription is not active. The pass was not used.",
+                          f"do not retry and do not start a sign-in. Tell the user; they can check their plan at {core.site_url('/app/plan')}.",
+                          f"Your Theodore subscription is not active, so Theodore cannot run in this chat. You can check it at "
+                          f"{core.site_name('/app/plan')}.")
+        return api.status_from(error, "cloud sign-in")
+    _adopt(bundle, cloud=True)
+    core.remove_tree(core.home().state / WORKSPACE_KEY)        # its one signature is made: the key has no other use
+    set_up_after_sign_in()
+    claims = stored_token()[1]
+    return Status("OK", f"this chat's workspace is signed in to Theodore (plan {claims.get('plan', 'unknown')}).",
+                  "run again the Theodore command you were running before the sign-in.",
+                  "nothing; go on with what the user asked for.")
+
+
+def _cloud_pass_rate_limited(retry_after: str | None, public: str) -> Status:
+    """The service's limit on cloud sign-ins (60 an hour per account, and one per network): when to try again."""
+    try:
+        minutes = max(1, -(-int(str(retry_after).strip()) // 60))
+    except (TypeError, ValueError):
+        minutes = 60
+    plural = "s" if minutes != 1 else ""
+    return Status("RETRY", f"too many cloud sign-ins on this Theodore account (or from this network) in the last hour; the "
+                           f"pass was not used. A new one can be redeemed in {minutes} minute{plural}.",
+                  f"do not retry now. In {minutes} minute{plural}, {_pass_again(public)}: a pass lasts five minutes, so get a "
+                  f"fresh one then. Meanwhile go on with whatever does not need Theodore's engine.",
+                  f"Theodore has signed in many chats on your account in the last hour; it can sign this one in again in "
+                  f"about {minutes} minute{plural}.")
+
+
+def _cloud_limit(public: str) -> Status:
+    """409 conflict, reason cloud_limit: the account has its most chat workspaces signed in at once (20), none idle for
+    15 minutes (one that is gets ended to make room). The pass was not used."""
+    return Status("RETRY", "the Theodore service did not sign this chat's workspace in (cloud_limit): the account already has "
+                           "the most chat workspaces it can have signed in at once, and none has been idle for 15 minutes. "
+                           "The pass was not used.",
+                  f"do not retry now. In 15 minutes (a workspace idle that long makes room), {_pass_again(public)}. Tell the "
+                  f"user what follows.",
+                  f"Theodore is signed in in the most chats your account can have at once. It can start in this chat in about "
+                  f"15 minutes, or at once if you end a chat you no longer use in Settings, under Computers and assistants "
+                  f"({core.site_name(COMPUTERS_PAGE)}).")
+
+
 _REFUSAL_STATUS: Status | None = None
 
 
@@ -477,6 +719,12 @@ SUPPORT_EMAIL = "support@theodoreand.ai"
 
 
 def _static_sign_in(kind: str) -> Status:
+    if kind == "revoked":
+        try:
+            if cloud_pass_route():
+                return workspace_sign_in_status(revoked=True)
+        except Exception:  # noqa: BLE001  the fixed block below, whatever fails here
+            pass
     if kind != "revoked":
         return Status("NO_ENTITLEMENT", "the Theodore account is suspended or its plan is not active; the stored licence was deleted.",
                       f"do not retry and do not start a sign-in. Tell the user to check their Theodore account or write to {SUPPORT_EMAIL}.",
@@ -544,7 +792,7 @@ def login_finish(wait_seconds: float) -> Status:
     if credentials.load() and not pending.get("device_code"):
         return signed_in_status(stored_token()[1])
     if not pending.get("device_code"):
-        return login_start()
+        return login_start(link=True)
     interval = max(1, int(pending.get("interval") or 5))
     if core.is_loopback_api() and os.environ.get("THEODORE_TEST_POLL_INTERVAL"):
         interval = float(os.environ["THEODORE_TEST_POLL_INTERVAL"])
@@ -567,7 +815,7 @@ def login_finish(wait_seconds: float) -> Status:
             elif error.code in ("access_denied", "expired_token", "invalid_grant"):
                 core.remove_tree(pending_path)
                 why = "the sign-in was declined in the browser." if error.code == "access_denied" else "the sign-in page expired."
-                return login_start(why + " A new sign-in was started.")
+                return login_start(why + " A new sign-in was started.", link=True)
             elif error.code != "authorization_pending":
                 return api.status_from(error, "sign-in")
         if time.monotonic() + interval > deadline:
@@ -609,14 +857,24 @@ def computer_limit_status(message: str, via: str, installed: bool = False) -> St
 
 
 def activation_refused(path: str) -> Status:
-    """`login --refused FILE`: the installers' last status when the service refused their one-time code for the
-    account's computer limit (they saved its answer, which holds no secret). Anything else in the file: the sign-in link."""
+    """`login --refused FILE`: report the service's saved refusal of a one-time code."""
     try:
         with open(path, "rb") as handle:
             error = json.loads(handle.read(64 * 1024).decode("utf-8")).get("error")
         details = error.get("details") if isinstance(error, dict) else None
         if isinstance(details, dict) and error.get("code") == "conflict" and details.get("reason") == "computer_limit":
             return computer_limit_status(str(error.get("message") or ""), via="code", installed=True)
+        code = error.get("code") if isinstance(error, dict) else None
+        if code == "account_suspended":
+            return Status("NO_ENTITLEMENT", "the Theodore service refused activation (account_suspended): the account is suspended.",
+                          "do not retry or start a sign-in. Tell the user the message below.",
+                          f"Your Theodore account is suspended. Please contact Theodore at {SUPPORT_EMAIL}.")
+        if code in ("entitlement_inactive", "forbidden"):
+            return Status("NO_ENTITLEMENT", f"the Theodore service refused activation ({code}): the account's plan is not active.",
+                          "do not retry or start a sign-in. Tell the user the message below.",
+                          f"Your Theodore plan is not active at the moment. You can check it at {core.site_name('/app/plan')}.")
+        if isinstance(code, str) and code.strip():
+            return api.status_from(api.ApiError(403, code, str(error.get("message") or "")), "activation")
     except (OSError, ValueError, AttributeError):
         pass
     return login_start()
@@ -706,23 +964,39 @@ def _fresh_update_state(reason: str) -> None:
 RELEASE_TIMEOUT = 5.0
 
 
-def release_installation() -> bool:
-    """Tell the service that this computer leaves the account (logout, uninstall), so it stops counting as one of the
-    account's computers. Until 0.4.24 only the sign-in on the computer went: the service kept listing the computer as
-    logged in, and a person who had installed a few times met the account's limit of computers. Best effort, a few
-    seconds, before the sign-in is deleted: with no connection, or a service without the route, the computer stays
-    listed until its owner removes it in Settings. True when the service took it."""
-    cred = credentials.load()
-    if not cred or not cred.get("installation_secret"):
-        return False
+def release_installation() -> bool | None:
+    """Try to release this computer before its credential is deleted. True means confirmed by the service,
+    False means unconfirmed, and None means there is no local sign-in record."""
     try:
+        cred = credentials.load()
+        if not cred:
+            if credentials.has_local_record() or stored_token()[0]:
+                core.log("release: the installation credential could not be read")
+                return False
+            return None
+        try:
+            token, claims = stored_token()
+            if token and core.now() >= float(claims.get("exp") or 0):
+                refresh(timeout=RELEASE_TIMEOUT, nudge_updates=False, learn_refusals=False)
+        except Exception as error:
+            # Release uses the installation secret and can still succeed if the licence refresh fails.
+            core.log(f"release: licence refresh failed ({error})" if isinstance(error, api.ApiError)
+                     else f"release: licence refresh failed ({error.__class__.__name__})")
         # An empty object as the body (the route reads none): a POST with no length is refused by some proxies.
-        api.call("installation_release", bearer=cred["installation_secret"], body={}, timeout=RELEASE_TIMEOUT, exact_timeout=True,
-                 learn_refusals=False)
-        return True
-    except Exception as exc:       # never the reason a logout or an uninstall fails
-        core.log(f"release: the service was not told that this computer left the account ({exc.__class__.__name__})")
-        return False
+        answer = api.call_json("installation_release", bearer=cred["installation_secret"], body={}, timeout=RELEASE_TIMEOUT,
+                               redirects=False, learn_refusals=False)
+        if isinstance(answer, dict) and answer.get("released") is True:
+            return True
+        core.log("release: the service's response did not confirm release")
+    except api.ApiError as error:
+        if error.http_status == 401 and error.code == "installation_revoked":
+            return True
+        core.log(f"release: the service did not confirm release (HTTP {error.http_status} {error.code})")
+    except api.NetworkError as error:
+        core.log(f"release: could not reach the service ({error.cause})")
+    except Exception as error:       # never the reason a logout or an uninstall fails
+        core.log(f"release: could not confirm release ({error.__class__.__name__})")
+    return False
 
 
 def logout() -> Status:
@@ -733,6 +1007,7 @@ def logout() -> Status:
     device.forget()
     _fresh_update_state("signed out")
     core.remove_tree(core.home().state / "device.json")
+    core.remove_tree(core.home().state / "cloud-installation")      # a later sign-in says what it is
     from . import usage
     with contextlib.suppress(Exception):
         usage.forget()          # a later sign-in may be another account: nothing recorded for this one stays

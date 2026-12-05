@@ -10,6 +10,8 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 from support import CLIENT_DIR, IS_WINDOWS, RUNTIME_ID, ClientCase, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts
@@ -84,12 +86,36 @@ class Server:
 
 
 class McpCase(ClientCase):
+    def test_local_initialize_stays_parseable_when_the_caller_has_a_bad_proxy(self):
+        server = self.server(env={"HTTP_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""})
+        version = server.send("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                             "clientInfo": {"name": "fixture", "version": "1"}})
+        self.assertEqual(version["jsonrpc"], "2.0")
+        self.assertIn("serverInfo", version["result"])
+
     def server(self, **kwargs) -> Server:
         server = Server(self, **kwargs)
         self.addCleanup(lambda: server.proc.poll() is None and server.proc.kill())
         server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
         server.send("notifications/initialized", notify=True)
         return server
+
+
+class CodexHandshake(unittest.TestCase):
+    def test_codex_plugin_initialize_advertises_the_installed_engine(self):
+        box = Sandbox()
+        self.addCleanup(box.close)
+        message = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                   "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                              "clientInfo": {"name": "codex-mcp-client", "version": "1"}}}
+        done = subprocess.run([sys.executable, "-I", str(CLIENT_DIR), "mcp", "--for", "codex"],
+                              env={**box.env, "THEODORE_RESIDENT": "0"}, cwd=box.tmp,
+                              input=json.dumps(message).encode() + b"\n", capture_output=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        instructions = json.loads(done.stdout)["result"]["instructions"]
+        self.assertEqual(instructions, "This is Theodore's installed engine on this computer. "
+                         'Start presentations with action "begin" on this tool.')
+        self.assertLessEqual(len(instructions), 250)
 
 
 class Handshake(McpCase):
@@ -134,13 +160,13 @@ class Listing(McpCase):
         worked = {"type": "string", "pattern": "^(specimens/)?worked-[a-z0-9-]+\\.jpg$"}   # never listed (0.4.32)
         self.assertEqual(one["anyOf"], [{"type": "string", "enum": ["cover-01.jpg", "rules-and-ledgers.jpg"]}, code, worked])
         self.assertEqual((many["type"], many["items"]["anyOf"][0]["enum"], many["items"]["anyOf"][1], many["minItems"], many["maxItems"]),
-                         ("array", ["cover-01.jpg", "rules-and-ledgers.jpg"], code, 1, 6))
+                         ("array", ["cover-01.jpg", "rules-and-ledgers.jpg"], code, 1, 8))
         self.assertEqual(many["items"]["anyOf"][2], worked)
         self.assertEqual(tools["guide"]["inputSchema"]["properties"]["role"],
                          {"type": "string", "enum": ["slide"], "description": '"slide" for an agent given one slide.'})
         self.assertEqual([tools[n]["description"] for n in ("list", "guide", "specimen")],
                          ["Lists the files of a Theodore skill.", "Returns one file of a Theodore skill, whole, or several files in one answer.",
-                          "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with "
+                          "Returns specimen sheets as images: one file, or a list of up to 8 (each image after its file name), or with "
                           "sheet one contact sheet of worked slides per slide (after a line naming its cells)."])
         listing = server.call("list", skill="deck-design")["content"][0]["text"]
         self.assertEqual(listing, "SKILL.md\nreferences/craft.md\nreferences/forms.md\nspecimens/cover-01.jpg\nspecimens/rules-and-ledgers.jpg\n")
@@ -289,6 +315,21 @@ class Guide(McpCase):
         section = tool["inputSchema"]["properties"]["section"]
         self.assertEqual(section["anyOf"][0]["enum"], ["craft"])
         self.assertEqual(section["anyOf"][1], {"type": "string"})
+
+
+class GuideList(McpCase):
+    def test_the_plugin_guide_takes_up_to_sixteen_sections(self):
+        self.sign_in()
+        for n in range(17):
+            self.api.guides["deck-design"][f"t{n:02d}"] = f"TEXT {n:02d}\n"
+        server = self.server()
+        names = [f"t{n:02d}" for n in range(16)]
+        text = server.call("guide", skill="deck-design", section=names)["content"][0]["text"]
+        self.assertEqual([line for line in text.splitlines() if line.startswith("TEXT ")], [f"TEXT {n:02d}" for n in range(16)])
+        refused = server.call("guide", skill="deck-design", section=names + ["t16"])["content"][0]["text"]
+        self.assertTrue(refused.startswith("THEODORE USAGE: "), refused)
+        self.assertIn("1 to 16", refused)
+        server.close()
 
 
 class ClaudeDesktop(McpCase):
@@ -445,6 +486,47 @@ class ClaudeDesktop(McpCase):
         self.assertTrue(begin.endswith(chatbuild.BUILD_POINTER), "the build with the engine is the last thing begin says")
         server.close()
 
+    def test_a_list_of_sections_comes_in_one_answer_from_one_request(self):
+        """The chat's guide action takes a list (the lead's reading in a few calls): one answer, in the order asked, the
+        bodies in one request; past 16 it is refused. The sheet list is the plugin's, 12."""
+        self.sign_in()
+        self.api.guide_index = INDEX
+        self.api.guides["deck-design"][""] = ENTRY
+        self.api.guides["deck-design"]["craft"] = "CRAFT TEXT\n"
+        self.api.guides["deck-design"]["forms"] = "FORMS TEXT\n"
+        server = self.server(args=("--for", "claude-desktop"))
+        props = server.tools_with_names()[0]["inputSchema"]["properties"]
+        self.assertEqual(props["section"]["anyOf"][0]["enum"], ["craft", "forms"])
+        many = props["section"]["anyOf"][-1]
+        self.assertEqual((many["type"], many["minItems"], many["maxItems"]), ("array", 1, 16))
+        self.assertEqual(props["file"]["anyOf"][1]["maxItems"], 8)
+        before = len(self.api.batches)
+        text = server.call("theodore", action="guide", section=["forms", "craft"])["content"][0]["text"]
+        self.assertLess(text.index("FORMS TEXT"), text.index("CRAFT TEXT"))
+        asked = [sorted(i["section"] for i in b if i.get("type") == "section") for b in self.api.batches[before:]
+                 if any(i.get("type") == "section" for i in b)]
+        self.assertEqual(asked, [["craft", "forms"]], "both bodies in one request")
+        refused = server.call("theodore", action="guide", section=[f"s{i}" for i in range(17)])
+        self.assertTrue(refused.get("isError"))
+        self.assertIn("up to 16", refused["content"][0]["text"])
+        server.close()
+
+    def test_begin_is_the_entry_alone(self):
+        """begin answers the deck-design entry and how the build is reached here, nothing else of the client's (the
+        names line was measured and left out: chat-route's four arms, 4 Dec)."""
+        from theodore_client import chatbuild
+        self.sign_in()
+        self.api.guides["deck-design"][""] = ENTRY
+        self.api.guides["deck-design"]["the-deck"] = "# The deck\n\nRead [argument](argument.md).\n"
+        server = self.server(args=("--for", "claude-desktop"))
+        before = len(self.api.batches)
+        begin = server.call("theodore", action="begin")["content"][0]["text"].rstrip()
+        self.assertTrue(begin.startswith(ENTRY))
+        self.assertTrue(begin.endswith(chatbuild.BUILD_POINTER))
+        self.assertNotIn("Section names", begin)
+        self.assertEqual([i["section"] for b in self.api.batches[before:] for i in b if i.get("type") == "section"], [""])
+        server.close()
+
     def test_a_pointer_to_the_remote_connector_keeps_its_tool_names(self):
         from theodore_client import mcp, core
         mcp.FOR = mcp.DESKTOP
@@ -467,10 +549,94 @@ class ClaudeDesktop(McpCase):
         self.assertTrue(server.call("theodore", action="begin")["content"][0]["text"].startswith(ENTRY))
         server.close()
 
+    def test_in_codex_begin_and_in_a_part_end_with_how_an_answer_reaches_the_model_and_nowhere_else(self):
+        """Lane codex-depth: in Codex every call runs inside a script, whose return is cut at its output limit. begin
+        says so after the build pointer, and in-a-part (a designer's first text there) at its end, in Codex alone,
+        through the service and in a relay that answers itself; every other host's answers, and every other answer in
+        Codex, are as they were."""
+        from theodore_client import chatbuild
+        self.assertEqual(chatbuild.CODEX_POINTER,
+                         "In Codex, an answer of this tool reaches you only as far as your script returns it, and what it "
+                         "returns is cut at the script's output limit: return each text whole, with the limit set above its "
+                         "length, and each picture as a picture. A text or a picture the script did not return has not been "
+                         "read or seen.")
+        self.sign_in()
+        self.api.guides["deck-design"][""] = ENTRY
+        self.api.guides["deck-design"]["craft"] = "CRAFT TEXT"
+        self.api.guides["deck-design"]["in-a-part"] = "IN A PART TEXT"
+        for env in ({}, {"THEODORE_RESIDENT": "0"}):
+            answers = {}
+            for host in ("claude-desktop", "codex"):
+                server = self.server(args=("--for", host), env=env)
+                answers[host] = [server.call("theodore", action="begin")["content"][0]["text"],
+                                 server.call("theodore", action="guide", section="craft")["content"][0]["text"],
+                                 server.call("theodore", action="guide", section="references/in-a-part.md",
+                                             role="slide")["content"][-1]["text"]]
+                server.close()
+            (desktop, desktop_craft, desktop_part), (codex, codex_craft, codex_part) = answers["claude-desktop"], answers["codex"]
+            self.assertTrue(desktop.endswith("\n\n" + chatbuild.BUILD_POINTER + "\n"), env)
+            self.assertNotIn(chatbuild.CODEX_POINTER, desktop + desktop_craft + desktop_part)
+            self.assertIn("IN A PART TEXT", desktop_part)
+            self.assertEqual(codex, desktop + "\n" + chatbuild.CODEX_POINTER + "\n", "the Claude app's begin, then the pointer")
+            self.assertEqual(codex_part, desktop_part.rstrip("\n") + "\n\n" + chatbuild.CODEX_POINTER + "\n",
+                             "the Claude app's in-a-part, then the pointer")
+            self.assertEqual(codex_craft, desktop_craft, "no other answer changes")
+            self.assertNotIn(chatbuild.CODEX_POINTER, codex_craft)
+
     def test_without_the_flag_the_plugin_server_is_unchanged(self):
         server = self.server(args=("--for", "something-else"))
         self.assertEqual(sorted(t["name"] for t in server.send("tools/list")["result"]["tools"]),
                          ["guide", "list", "pptx", "search", "specimen", "theodore"])
+
+
+class ChatGuideLists(unittest.TestCase):
+    def test_guide_lists_include_unlisted_worked_notes(self):
+        from theodore_client.service import chat
+        from theodore_client.service.texts import Got, Texts
+
+        # Only the service fetch is stubbed. The request goes through the real chat action and Texts.guide.
+        texts = Texts(require=lambda _skill: None)
+        service = SimpleNamespace(texts=texts)
+        bodies = {
+            ("index", "deck-design", ""): json.dumps(INDEX),
+            ("section", "deck-design", ""): "# Deck design\n\n[Craft](references/craft.md)\n",
+            ("section", "deck-design", "craft"): "CRAFT TEXT\n",
+            ("section", "deck-design", "worked-br-a1-06"): "# Bridge\n\nWorked note.\n",
+            ("section", "deck-design", "worked-xc-b6-02"): "# Comparison\n\nSecond note.\n",
+            ("section", "deck-design", "worked-notes-2"): "# Worked notes, part 2\n\nMore notes.\n",
+            ("section", "pptx", "slide-parts"): "SLIDE PARTS TEXT\n",
+            ("section", "pptx", "craft"): "PPTX CRAFT TEXT\n",
+        }
+
+        def fetch(items, _what):
+            return [Got(200, body.encode()) if (body := bodies.get((item.kind, item.skill, item.name))) is not None
+                    else Got(404) for item in items]
+
+        requests = self.enterContext(mock.patch.object(texts, "fetch", side_effect=fetch))
+        self.enterContext(mock.patch.object(chat.account, "finish_pending"))
+
+        def guide(section):
+            return chat._answer(service, {"action": "guide", "section": section, "role": "slide"})
+
+        worked = ["worked-br-a1-06", "references/worked-xc-b6-02.md", "worked-notes-2"]
+        for sections, skills in ((worked, ["deck-design"]),
+                                 (["slide-parts", worked[0], "craft", *worked[1:], worked[0]], ["deck-design", "pptx"])):
+            with self.subTest(sections=sections):
+                singles = [guide(name) for name in sections]
+                for single in singles:
+                    self.assertNotIn("isError", single)
+                requests.reset_mock()
+                combined = guide(sections)
+                self.assertNotIn("isError", combined)
+                self.assertEqual(combined["content"][0]["text"],
+                                 "\n\n".join(single["content"][0]["text"].rstrip("\n") for single in singles) + "\n")
+                self.assertEqual(sorted({item.skill for call in requests.call_args_list for item in call.args[0]}), skills)
+                self.assertTrue(all(item.role == "slide" for call in requests.call_args_list for item in call.args[0]))
+        for missing in ("worked-br-a1-99",):  # a missing worked note answers as when asked alone
+            with self.subTest(missing=missing):
+                single = guide(missing)
+                self.assertTrue(single.get("isError"))
+                self.assertEqual(guide(["craft", missing]), single)
 
 
 class Specimen(McpCase):
@@ -527,16 +693,16 @@ class Specimen(McpCase):
         self.assertEqual([b["type"] for b in server.call("specimen", file=names[0])["content"]], ["image"])
         # a list of one is the list form
         self.assertEqual([b["type"] for b in server.call("specimen", file=[names[0]])["content"]], ["text", "image"])
-        # more than six, or none: refused, naming the limit, nothing fetched
+        # more than eight, or none: refused, naming the limit, nothing fetched
         # the session's own opening request for the index (service.texts.session_open, a background thread that can land
         # at any moment of the test) is not a fetch of the call: only sheets and sections count
         def fetched() -> int:
             return sum(1 for items in self.api.batches for item in items if item["type"] != "index")
         before = fetched()
-        for bad in (names + ["s6.jpg"], []):
+        for bad in (names + [f"s{i}.jpg" for i in range(6, 9)], []):
             text = server.call("specimen", file=bad)["content"][0]["text"]
             self.assertTrue(text.startswith("THEODORE USAGE: "), text)
-            self.assertIn("1 to 6 files", text)
+            self.assertIn("1 to 8 files", text)
         self.assertEqual(fetched(), before)
         # one bad name in a list: refused before any fetch
         self.assertTrue(server.call("specimen", file=[names[0], "../x"])["content"][0]["text"].startswith("THEODORE USAGE: "))
@@ -603,7 +769,15 @@ class Reuse(McpCase):
         for inst in self.api.installations.values():           # signed in again: nothing was kept, fetched afresh
             inst["revoked"] = False
         self.sign_in()
-        self.assertEqual([b["type"] for b in server.call("specimen", file=SHEETS[0])["content"]], ["image"])
+        again = server.call("specimen", file=SHEETS[0])
+        said = "".join(b.get("text", "") for b in again["content"] if b["type"] == "text")
+        if said.startswith(("THEODORE OFFLINE", "THEODORE RETRY")):
+            # A loaded test machine (linux-x64, 4 Dec 2026, the first failure in this test's life): the local service's
+            # answer did not come in time, once. A transient network status is asked again once; a sign-in status (a new
+            # sign-in not seen) is never, and fails with its text.
+            again = server.call("specimen", file=SHEETS[0])
+            said = "".join(b.get("text", "") for b in again["content"] if b["type"] == "text")
+        self.assertEqual([b["type"] for b in again["content"]], ["image"], said[:800])
         self.assertEqual(self.api.served["specimen", SHEETS[0], 200], 2)
 
     def test_a_changed_sheet_comes_new_at_the_next_call(self):

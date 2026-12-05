@@ -296,7 +296,7 @@ class Round6(unittest.TestCase):
 
     def check(self, fetch):
         from theodore_client import install
-        with mock.patch.object(install, "fetch_channel_manifest", side_effect=lambda timeout=0: fetch()), \
+        with mock.patch.object(install, "fetch_channel_manifest", side_effect=lambda **_: fetch()), \
                 mock.patch.object(install, "engine_artifact", side_effect=lambda m: m["engine"]), \
                 mock.patch.object(install, "runtime_ready", return_value=True), \
                 mock.patch.object(install, "start_packs_job", return_value=False), \
@@ -322,18 +322,14 @@ class Round6(unittest.TestCase):
                 activated.append(version)
                 return real(version)
 
-            def fetch_b():
-                install.accept_fresh("channel", newer, "release manifest")
-                return newer
-
-            def fetch_a():
+            def after_recording(timeout):
                 # check A accepts the 12:00 document; before it activates, check B accepts and applies 12:01
-                install.accept_fresh("channel", older, "release manifest")
-                self.check(fetch_b)
-                return older
+                with mock.patch.object(install, "refresh_plugin_latest"):
+                    self.check(lambda: newer)
 
-            with mock.patch.object(install, "activate_engine", side_effect=recording):
-                self.check(fetch_a)
+            with (mock.patch.object(install, "activate_engine", side_effect=recording),
+                  mock.patch.object(install, "refresh_plugin_latest", side_effect=after_recording)):
+                self.check(lambda: older)
             self.assertEqual(install.current_engine(), "3.0.0", f"activations in order: {activated}")
             self.assertNotEqual(activated[-1:], ["2.0.0"])
 
@@ -738,7 +734,8 @@ class NoLibreOfficeInstalled(unittest.TestCase):
                 self.assertNotIn("SOFFICE_BIN", install.engine_env(core.home().root))
         for gone in ("libreoffice_binary", "system_libreoffice", "known_libreoffice", "RENDERER_FILE"):
             self.assertFalse(hasattr(install, gone), gone)
-        for module in ("install.py", "commands.py", "verbs.py", "welcome.py", "chatbuild.py", "service/tools.py"):
+        for module in ("install.py", "commands.py", "host_commands.py", "uninstall.py", "verbs.py", "welcome.py",
+                       "chatbuild.py", "service/tools.py"):
             text = (CLIENT_DIR / "theodore_client" / module).read_text(encoding="utf-8")
             self.assertNotIn("LibreOffice", text, module)
             self.assertNotIn("SOFFICE_BIN", text, module)

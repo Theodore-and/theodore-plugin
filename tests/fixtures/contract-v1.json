@@ -139,7 +139,7 @@
     "channel": "theodore-channel-manifest@1",
     "runtime": "theodore-runtime-manifest@1"
   },
-  "openapi_sha256": "d989cd224b8cfbb56ceaa379d2de005d57b96570e802e8550d7b8cbef3ebe169",
+  "openapi_sha256": "048820d297edc8e9e7d739e047bc066df75f910287b8c7a9f4e1b1b2e7cb1ad9",
   "origins": {
     "production": {
       "api": "https://api.theodoreand.ai",
@@ -155,6 +155,20 @@
     }
   },
   "routes": {
+    "v1.cloud.redeem": {
+      "auth": "public",
+      "method": "POST",
+      "path": "/v1/cloud/redeem",
+      "responses": [
+        "200",
+        "400",
+        "403",
+        "409",
+        "429",
+        "500",
+        "503"
+      ]
+    },
     "v1.conversations.create": {
       "auth": "installation",
       "method": "POST",

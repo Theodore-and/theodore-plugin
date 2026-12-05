@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import count
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -149,6 +150,8 @@ class FakeApi:
         self.entitlement_seed = hashlib.sha256(b"theodore test entitlement key").digest()
         self.lock = threading.RLock()
         self.clock_offset = 0.0
+        self.cf_ray = True                # filter fixtures disable this header, which Theodore's edge adds
+        self._rays = count(1)
         self.down = False                 # True: every request gets a dropped connection
         self.drop_paths: set[str] = set()  # these paths get a dropped connection (one route offline, the rest up)
         self.fail_with = None             # (http status, error code) for every authenticated /v1 call
@@ -208,7 +211,9 @@ class FakeApi:
         self.guide_whole_tail: dict[str, str] = {}     # section -> what the server appends to a whole answer (bindings, licence line)
         self.batch_route = True                        # POST /v1/guide/batch (C6); False: a service from before it (404)
         self.batches: list[list[dict]] = []            # the items of every batch received
-        self.batch_failures: list[int] = []            # HTTP statuses the next batches answer first (a 5xx blip), one each
+        self.batch_failures: list = []            # HTTP statuses the next batches answer first (a 5xx blip), one each; or
+                                                       # (status, code, retry_after): a refusal with its Retry-After (a 429)
+        self.batch_refuse = None                       # items -> (status, code, retry_after) or None: refuse the batches it picks
         # Worked-slide search (POST /v1/search/worked and /v1/search/sheet, the contract of 2 December 2026).
         self.worked: dict[str, dict] = {}              # worked note name -> its row's fields (shows, shape, use_when, ...)
         self.search_rankings: dict[str, list[str]] = {}   # slide id -> names in rank order; otherwise every note by name
@@ -222,6 +227,7 @@ class FakeApi:
         self.studio_puts: list[dict] = []
         self.reports: list[dict] = []
         self.report_delay = 0.0           # seconds each POST /v1/reports waits before it is answered (a slow link)
+        self.report_release: threading.Event | None = None  # hold a report response until a test releases it
         self.path_errors: dict[str, tuple] = {}    # path -> (HTTP status, error code[, headers]) answered instead (an error the client does not know)
         self.heartbeats: list[dict] = []
         self.usage_enabled = None         # what the licence refresh answers as usage_enabled; None: absent (an older server)
@@ -239,6 +245,7 @@ class FakeApi:
         self.usage_events: dict[str, dict] = {}   # event_id -> event, as the server keeps one per id
         self.share_conversations = None   # what the licence refresh answers as share_conversations; None: absent
         self.refresh_delay = 0.0          # seconds each licence refresh waits before it is answered (a slow link)
+        self.refresh_arrived = None       # called (no arguments) as a licence refresh arrives, before its delay
         self.conversations_answer = None  # (HTTP status, error code) for POST /v1/conversations; None: 200
         self.conversations_bodies: list[bytes] = []   # every POST /v1/conversations body exactly as it arrived
         self.shared_messages: dict[str, dict] = {}    # event_id -> message, one per id
@@ -248,6 +255,17 @@ class FakeApi:
         # 409 conflict with details {reason: computer_limit, limit}, as the service does; the code or approval stays unspent.
         self.computer_limit: int | None = None
         self.activation_failure: tuple[int, str] | None = None   # (HTTP status, error code) /v1/device/activate answers (W-17)
+        # Cloud passes (lane chat-reach, contract v2): POST /v1/cloud/redeem as the service answers it. A pass is made for
+        # one workspace key (theodore_begin's workspace_key), works once, for five minutes, on cloud hosts only, with a
+        # signature by that key over "theodore-cloud-pass.v1\n<pass>\n<iat>" and iat within 300 s: one invalid_grant for
+        # every miss. 403 for an account that is refused and 409 conflict cloud_limit (the pass not spent), 429 with
+        # Retry-After for its limits. The installation is of kind cloud: a licence of one hour, and 403 forbidden on
+        # preferences' changes, Studio's switch, shared requests and device binding.
+        self.cloud_passes: dict[str, dict] = {}       # pass -> {used, expires, key}
+        self.cloud_redeems: list[dict] = []           # /v1/cloud/redeem bodies, without the pass and the signature
+        self.cloud_rate_limited: int | None = None    # seconds: /v1/cloud/redeem answers 429 rate_limited
+        self.cloud_full = False                       # True: /v1/cloud/redeem answers 409 conflict, reason cloud_limit
+        self.cloud_refused: list[str] = []            # "METHOD /path" a cloud installation asked for and was refused
         self.refreshes = 0
         api = self
 
@@ -307,6 +325,14 @@ class FakeApi:
         self.activation_codes[normalize_code(code)] = {"used": False}
         return code
 
+    def issue_cloud_pass(self, workspace_key: str, ttl: float = 300) -> str:
+        """theodore_begin with workspace_key: a pass bound to that key (32 bytes, base64url)."""
+        import secrets
+        assert re.fullmatch(r"[A-Za-z0-9_-]{43}", workspace_key), workspace_key
+        value = "tcp_" + secrets.token_urlsafe(32)      # 43 base64url characters
+        self.cloud_passes[value] = {"used": False, "expires": self.now() + ttl, "key": workspace_key}
+        return value
+
     def approve_device(self, deny: bool = False) -> None:
         for device in self.devices.values():
             if device["status"] == "pending":
@@ -353,6 +379,8 @@ class FakeApi:
                   "gen": self.installations.get(installation_id, {}).get("gen", 1), "plan": self.plan, "feat": list(self.features),
                   "chan": self.channel_name, "min_ver": self.min_version, "iat": now, "nbf": now - 60,
                   "rfa": now + 12 * 3600, "exp": now + self.grace_seconds, "jti": uuid.uuid4().hex}
+        if self.installations.get(installation_id, {}).get("meta", {}).get("kind") == "cloud":
+            claims.update(rfa=now + 2700, exp=now + 3600)          # a cloud workspace: one hour, online (licence.ts)
         claims.update(overrides)
         header = {"alg": "EdDSA", "typ": "theodore-ent+jwt", "kid": self.ENTITLEMENT_KID}
         signing_input = b64u(json.dumps(header, separators=(",", ":")).encode()) + "." + b64u(json.dumps(claims, separators=(",", ":")).encode())
@@ -369,6 +397,8 @@ class FakeApi:
     def _send(self, h, status: int, body: bytes | dict | None = None, headers: dict | None = None, content_type: str = "application/json"):
         raw = b"" if body is None else (json.dumps(body).encode("utf-8") if isinstance(body, (dict, list)) else body)
         h.send_response(status)
+        if self.cf_ray:
+            h.send_header("CF-RAY", f"fake-{next(self._rays)}")
         h.send_header("Content-Type", content_type)
         h.send_header("Content-Length", str(len(raw)))
         h.send_header("Cache-Control", "private, no-store")
@@ -492,8 +522,13 @@ class FakeApi:
             return
         if self.latency and path.startswith("/v1/"):
             time.sleep(self.latency)
-        if path == "/v1/reports" and self.report_delay:
-            time.sleep(self.report_delay)
+        if path == "/v1/reports":
+            release = self.report_release
+            if release is not None:
+                if not release.wait(90):
+                    return
+            elif self.report_delay:
+                time.sleep(self.report_delay)
         with self.lock:
             if path in self.path_errors:     # (status, code) or (status, code, headers)
                 answer = self.path_errors[path]
@@ -529,9 +564,14 @@ class FakeApi:
             return self._error(h, 422, "validation_failed", "items")
         if self.guide_kill:
             return self._error(h, 426, "update_required", "Theodore is paused on this channel.")
-        if self.batch_failures:
+        refusal = self.batch_refuse(items) if self.batch_refuse else None
+        if self.batch_failures or refusal:
             self.batches.append([])                  # asked, not answered
-            return self._error(h, self.batch_failures.pop(0), "internal_error", "Something went wrong.")
+            failure = refusal or self.batch_failures.pop(0)
+            if isinstance(failure, tuple):           # a refusal for now, as the service words it (errors.rateLimited)
+                status, code, wait = failure
+                return self._error(h, status, code, f"Too many requests. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
+            return self._error(h, failure, "internal_error", "Something went wrong.")
         self.batches.append(items)
         entries, members = [], []
         for item in items:
@@ -749,10 +789,43 @@ class FakeApi:
             entry["used"] = True
             self.activations.append({k: v for k, v in body.items() if k != "code"})
             return self._send(h, 200, self._bundle(body))
+        if route == ["cloud", "redeem"] and method == "POST":
+            if self.cloud_rate_limited is not None:          # the pass is not spent
+                wait = self.cloud_rate_limited
+                return self._error(h, 429, "rate_limited", f"Too many requests. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
+            problem = _check(body, {**DEVICE_METADATA, "pass": lambda v: isinstance(v, str) and re.fullmatch(r"tcp_[A-Za-z0-9_-]{43}", v),
+                                    "iat": lambda v: isinstance(v, int) and not isinstance(v, bool),
+                                    "signature": lambda v: isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{86}", v)},
+                             {"engine_version": _semver})
+            if problem:
+                return self._send(h, 400, {"error": "invalid_request", "error_description": problem})
+            entry = self.cloud_passes.get(body["pass"])
+            message = f"theodore-cloud-pass.v1\n{body['pass']}\n{body['iat']}".encode("utf-8")
+            if not entry or entry["used"] or self.now() >= entry["expires"] or body.get("host") not in ("claude-web", "chatgpt") \
+                    or abs(body["iat"] - self.now()) > 300 \
+                    or not ed25519.verify(ed25519.b64url_decode(entry["key"]), message, ed25519.b64url_decode(body["signature"])):
+                return self._device_error(h, "invalid_grant")
+            if self.account_state in ("suspended", "inactive"):
+                code = "account_suspended" if self.account_state == "suspended" else "entitlement_inactive"
+                return self._error(h, 403, code)
+            if self.cloud_full:
+                return self._error(h, 409, "conflict", "This account has 20 chat workspaces signed in, the most it can have at once.",
+                                   details={"reason": "cloud_limit", "limit": 20})
+            entry["used"] = True
+            meta = {k: v for k, v in body.items() if k not in ("pass", "signature")}
+            self.cloud_redeems.append(meta)
+            bundle = self._bundle({**meta, "kind": "cloud"})
+            return self._send(h, 200, bundle)
         # everything below needs the installation bearer
         installation_id = self._installation(h)
         if installation_id is None:
             return None
+        if self.installations[installation_id].get("meta", {}).get("kind") == "cloud" and \
+                ((route == ["preferences"] and method == "POST") or (route[:1] == ["preferences"] and method == "DELETE")
+                 or (route == ["studio"] and method == "PUT") or (route == ["conversations"] and method == "POST")
+                 or (route == ["installation", "bind"] and method == "POST")):
+            self.cloud_refused.append(f"{method} {path}")
+            return self._error(h, 403, "forbidden", "not for a cloud workspace")
         if route == ["installation", "release"] and method == "POST":
             if not self.release_route:      # a service from before the route
                 return self._error(h, 404, "not_found", "no such route")
@@ -783,6 +856,8 @@ class FakeApi:
             self.nonces[nonce] = {"iid": installation_id, "exp": self.now() + 300, "used": False}
             return self._send(h, 200, {"nonce": nonce, "expires_at": iso(self.now() + 300)})
         if route == ["licence", "refresh"] and method == "POST":
+            if self.refresh_arrived:
+                self.refresh_arrived()
             if self.refresh_delay:
                 time.sleep(self.refresh_delay)
             optional = {"engine_version": _semver, "client_version": _semver, "plugin_version": _semver, "host": _slug}

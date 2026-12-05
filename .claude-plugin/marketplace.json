@@ -1,7 +1,7 @@
 {
   "name": "theodore",
   "owner": { "name": "Theodore&" },
-  "description": "Theodore: PowerPoint skills for AI assistants.",
+  "description": "Theodore: PowerPoint decks for AI assistants.",
   "plugins": [
     {
       "name": "theodore",

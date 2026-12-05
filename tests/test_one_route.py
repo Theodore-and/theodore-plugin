@@ -206,11 +206,11 @@ class OneCopyInClaudeCode(ClientCase):
         (self.claude() / "settings.json").write_text(json.dumps(settings if settings is not None else
                                                                 {"enabledPlugins": {"theodore@theodore": True}}), encoding="utf-8")
 
-    def synced_copy(self) -> None:
+    def synced_copy(self, marketplace: str = "theodore-plugin") -> None:
         bucket = self.claude() / "plugins" / "synced" / f"{ORG}_{ACCOUNT}"
         (bucket / "theodore" / ".claude-plugin").mkdir(parents=True, exist_ok=True)
         (bucket / "manifest.json").write_text(json.dumps({"plugins": [{"pluginId": "plugin_1", "name": "theodore", "version": "0001",
-                                                                       "marketplaceName": "theodore-plugin"}]}), encoding="utf-8")
+                                                                       "marketplaceName": marketplace}]}), encoding="utf-8")
 
     def enabled(self) -> dict:
         return json.loads((self.claude() / "settings.json").read_text(encoding="utf-8")).get("enabledPlugins") or {}
@@ -238,6 +238,15 @@ class OneCopyInClaudeCode(ClientCase):
                 self.set_up_copy(settings={"enabledPlugins": dict(enabled)})
                 self.client("doctor")
                 self.assertEqual(self.enabled(), enabled)
+
+    def test_a_copy_from_claudes_directory_is_never_turned_off(self):
+        """Lane catalog: the person added it from Claude's plugin directory, and Claude keeps it up to date. Claude Code's
+        own precedence loads one copy where both are there; Theodore writes nothing into its settings for it."""
+        self.set_up_copy()
+        self.synced_copy(core.DIRECTORY_MARKETPLACE)
+        self.client("doctor")
+        self.assertEqual(self.enabled(), {"theodore@theodore": True})
+        self.assertFalse(self.state("state/host-settings.json").get("claude_synced_off"))
 
     def test_unregister_turns_the_synced_copy_back_on(self):
         self.set_up_copy()

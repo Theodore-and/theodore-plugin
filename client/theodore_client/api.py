@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import core
+from . import core, network_diagnosis, proxy, proxy_transport
 from .contract import DELETE_CREDENTIAL_ON, DELETE_TOKEN_ON, API_ERRORS, ROUTES
 from .core import Status, quoted_launcher
 
@@ -29,9 +29,11 @@ from .core import Status, quoted_launcher
 class ApiError(Exception):
     """The server answered with an error body: {"error": {"code", "message", ...}} or the RFC 6749 device form."""
 
-    def __init__(self, http_status: int, code: str, message: str = "", retry_after: str | None = None, reason: str = ""):
+    def __init__(self, http_status: int, code: str, message: str = "", retry_after: str | None = None,
+                 reason: str = "", *, well_formed: bool = False):
         super().__init__(f"{http_status} {code}")
         self.http_status, self.code, self.message, self.retry_after = http_status, code, message, retry_after
+        self.well_formed = well_formed
         self.reason = reason        # details.reason of the standard shape, e.g. conflict's computer_limit (W-17)
 
 
@@ -46,9 +48,10 @@ class TooLarge(Exception):
 class NetworkError(Exception):
     """No answer from the server: DNS, connection, timeout, TLS or proxy."""
 
-    def __init__(self, detail: str, cause: str = "NETWORK"):
+    def __init__(self, detail: str, cause: str = "NETWORK", *, reason: str = ""):
         super().__init__(detail)
         self.detail, self.cause = detail, cause
+        self.reason = reason
 
 
 class LocalFault(NetworkError):
@@ -191,6 +194,11 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
     neither a credential nor the download itself can be sent elsewhere. The redirect's own body is bounded too."""
 
     def http_error_302(self, req, fp, code, msg, headers):
+        try:
+            _check_response(req.full_url, code, headers, None, "binary", getattr(fp, "proxy_server", ""))
+        except NetworkError:
+            fp.close()
+            raise
         return super().http_error_302(req, _BoundedBody(fp), code, msg, headers)
 
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
@@ -198,12 +206,11 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         newurl = urllib.parse.urljoin(req.full_url, newurl)
         if _origin(newurl) != _origin(req.full_url):
-            raise RedirectRefused(f"a redirect from {_origin(req.full_url)[1]} to another origin ({urllib.parse.urlsplit(newurl).scheme}://"
-                                  f"{urllib.parse.urlsplit(newurl).netloc}) was refused")
+            raise RedirectRefused("a redirect to another origin was refused")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
+class _NoRedirects(_Redirects):
     """For the installer's plugin document and archive: no redirect at all, not even on the same origin."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -232,12 +239,7 @@ _ADDRESS_LOCK = threading.Lock()
 OWN_BASES: list[str] = []      # bases known before launcher.json exists (the installer's --dl-base)
 
 
-def _domain(host: str) -> str:
-    """A name's last two labels (its registrable domain for Theodore's hosts); an address stays itself."""
-    host = (host or "").lower().rstrip(".")
-    if not host or host.replace(".", "").isdigit() or ":" in host:
-        return host
-    return ".".join(host.split(".")[-2:])
+_domain = network_diagnosis.domain
 
 
 def _own_host(host: str) -> bool:
@@ -472,7 +474,26 @@ def _connect_any(host: str, port: int, timeout, source_address, context: ssl.SSL
                           + (f"; {untried} not tried: the request's {budget:g} s were spent" if untried else "") + ")")
 
 
+class _ProxyUnavailable(OSError):
+    """The TCP connection to a selected proxy failed before CONNECT was sent."""
+
+
 class _AnyAddressHTTPS(http.client.HTTPSConnection):
+    def __init__(self, *args, proxy_connect_timeout=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if proxy_connect_timeout is not None:
+            connect = self._create_connection
+
+            def connect_proxy(address, timeout, source_address):
+                try:
+                    sock = connect(address, min(timeout, proxy_connect_timeout), source_address)
+                except OSError as error:
+                    raise _ProxyUnavailable() from error
+                sock.settimeout(timeout)
+                return sock
+
+            self._create_connection = connect_proxy
+
     def connect(self):
         if self._tunnel_host or not _own_host(self.host):       # through a proxy, or a third party's host: as before
             return super().connect()
@@ -482,45 +503,221 @@ class _AnyAddressHTTPS(http.client.HTTPSConnection):
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
-        return self.do_open(_AnyAddressHTTPS, req, context=self._context)
+        return self.do_open(_AnyAddressHTTPS, req, context=self._context,
+                            proxy_connect_timeout=getattr(req, "_theodore_proxy_connect", None))
 
 
 _OPENERS: dict = {}     # (redirects, the proxy setting it was built for) -> the opener
 _OPENERS_KEPT = 8       # settings kept at once: a service's callers may each have their own
 
 
-def _opener(redirects: bool = True):
-    """The opener for one request, with the proxy setting as it is now. urllib fixes an opener's proxies when it is
-    built, and one built with none never asks again: an opener kept for the life of the process went straight to our
-    hosts past a proxy set after its first request, and kept using one that was gone (a service or a tool server lives
-    through a laptop's change of network; the system's setting, on macOS and Windows, changes with it). So the setting
-    is read for each request, as _timeout and the kept connections read it (a look at the environment, then the
-    system's: no network), and an opener is built only for a setting that has none yet. In the service the
-    environment a request reads is its call's (service/context.py: the calling client's proxy settings)."""
-    try:
-        setting = tuple(sorted(urllib.request.getproxies().items()))
-    except Exception:       # noqa: BLE001  a setting that cannot be read: urllib's own reading, and its own report
-        setting = None
+class _ResolvedProxyHandler(urllib.request.ProxyHandler):
+    """The route already applied the effective bypass rules for this URL."""
+    def proxy_open(self, req, selected, scheme):
+        parts = urllib.parse.urlsplit(selected)
+        if parts.username is not None:
+            pair = ":".join(urllib.parse.unquote(v) for v in (parts.username, parts.password or ""))
+            req.add_header("Proxy-authorization", "Basic " + base64.b64encode(pair.encode()).decode("ascii"))
+        req.set_proxy(parts.netloc.rsplit("@", 1)[-1], parts.scheme)
+
+
+class _SingleExchange(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _opener(redirects: bool | None = True, scheme: str = "", selected: str | None = None):
+    setting = (scheme, selected)
     opener = _OPENERS.get((redirects, setting))
     if opener is None:
-        handlers = [_HTTPSHandler(context=_ssl_context()), _Redirects() if redirects else _NoRedirects()]
-        if setting is not None:
-            handlers.append(urllib.request.ProxyHandler(dict(setting)))
+        handlers = [_HTTPSHandler(context=_ssl_context()),
+                    _SingleExchange() if redirects is None else _Redirects() if redirects else _NoRedirects(),
+                    _ResolvedProxyHandler({scheme: selected}) if selected else urllib.request.ProxyHandler({})]
         if len(_OPENERS) >= _OPENERS_KEPT:
             _OPENERS.clear()
         opener = _OPENERS[(redirects, setting)] = urllib.request.build_opener(*handlers)
     return opener
 
 
-def _network_error(exc: Exception) -> NetworkError:
-    reason = getattr(exc, "reason", exc)
-    text = str(reason) or reason.__class__.__name__
-    if isinstance(reason, ssl.SSLError) or "CERTIFICATE_VERIFY_FAILED" in text or "certificate" in text.lower():
-        return NetworkError(text, "TLS_INTERCEPT")
-    # 407 as a status code, never the digits of a port in a URL (127.0.0.1:64071)
-    if re.search(r"(?<![\d:])407(?!\d)", text) or "Proxy Authentication" in text:
-        return NetworkError(text, "PROXY_AUTH")
-    return NetworkError(text, "NETWORK")
+class _RedirectTarget:
+    def open(self, request, timeout=None):
+        return request
+
+
+def _redirect(req, response, redirects, visited):
+    handler = _Redirects() if redirects else _NoRedirects()
+    handler.add_parent(_RedirectTarget())
+    req.timeout = None
+    req.redirect_dict = visited
+    return handler.http_error_302(req, response, response.status, "", response.headers)
+
+
+def _connect_failure(exc, server):
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    match = re.match(r"Tunnel connection failed: (\d{3})", str(reason), re.I)
+    if match:
+        status = int(match[1])
+        if status == 403 and sandbox_blocked(str(reason)):
+            return None
+        return proxy_transport.ProxyFailure("PROXY_AUTH" if status == 407 else "WEB_FILTER", server, status=status)
+    failure = reason.__cause__ if isinstance(reason, _ProxyUnavailable) else reason
+    hint = proxy_transport.connection_reason(failure)
+    if isinstance(reason, _ProxyUnavailable) or hint:
+        return proxy_transport.ProxyFailure(server=server, preconnect=True, reason=hint)
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return proxy_transport.ProxyFailure("TLS_INTERCEPT", server)
+    if isinstance(reason, (ConnectionError, TimeoutError, ssl.SSLError)):
+        return proxy_transport.ProxyFailure(server=server)
+    return None
+
+
+def _windows_proxy_auth(route):
+    return route.source == "windows" or (route.source == "env" and sys.platform == "win32")
+
+
+@contextlib.contextmanager
+def _one_exchange(req, route, selected, deadline, limit, env, redirects, routes_left, expected=None):
+    server = proxy.endpoint(selected)
+    if route.native == "mac":
+        with proxy_transport.mac_exchange(req, None, deadline, limit, ERROR_LIMIT, env,
+                                         config_host=route.config_host, expected=expected) as response:
+            with contextlib.closing(response):
+                yield response
+        return
+    windows_auth = _windows_proxy_auth(route)
+    if selected and (route.native == "wsl" or (windows_auth and proxy_transport.auth_method(selected) == "powershell")):
+        with proxy_transport.powershell_exchange(req, selected, deadline, limit, ERROR_LIMIT, env,
+                                                 interop=route.native == "wsl") as response:
+            yield response
+        return
+    automatic_auth = bool(selected) and (route.source == "mac" or windows_auth)
+    remaining = proxy._remaining(deadline)
+    needs_auth = automatic_auth and proxy_transport.auth_method(selected)
+    if not needs_auth and selected and urllib.parse.urlsplit(selected).scheme not in ("http",):
+        with proxy_transport.curl_exchange(req, selected, deadline, env, windows=sys.platform == "win32",
+                                          auth=automatic_auth) as response:
+            yield response
+        return
+    if not needs_auth:
+        response = None
+        # ProxyHandler mutates its request. Keep the original for redirects and a pre-origin authentication retry.
+        attempt = (urllib.request.Request(req.full_url, data=req.data, headers=dict(req.header_items()),
+                                          method=req.get_method()) if selected else req)
+        if selected and routes_left > 1:
+            attempt._theodore_proxy_connect = min(CONNECT_EACH, remaining / routes_left)
+        try:
+            opener = _opener(None, req.type, selected) if selected else _opener(redirects)
+            response = opener.open(attempt, timeout=remaining)
+        except urllib.error.HTTPError as error:
+            response = error
+        except OSError as error:
+            failure = _connect_failure(error, server) if selected else None
+            if failure is None:
+                raise
+            if failure.status != 407 or not automatic_auth:
+                raise failure from None
+        if response is not None:
+            response.proxy_server = server
+            with contextlib.closing(response):
+                yield response
+            return
+    if route.source == "mac":
+        with proxy_transport.mac_exchange(req, selected, deadline, limit, ERROR_LIMIT, env, expected=expected) as response:
+            proxy_transport.require_auth(selected, "native")
+            with contextlib.closing(response):
+                yield response
+    else:
+        with contextlib.ExitStack() as stack:
+            try:
+                response = stack.enter_context(proxy_transport.curl_exchange(
+                    req, selected, deadline, env, windows=True, auth=True))
+            except proxy_transport.AuthUnavailable:
+                response = stack.enter_context(proxy_transport.powershell_exchange(
+                    req, selected, deadline, limit, ERROR_LIMIT, env))
+                proxy_transport.require_auth(selected, "powershell")
+            yield response
+
+
+@contextlib.contextmanager
+def _exchange(req, timeout, exact, redirects, limit, *, initial=None, expected=None):
+    if initial is None:
+        route, env, start = None, dict(os.environ), time.monotonic()
+    else:
+        route, env, start = initial
+    deadline = start + timeout
+    visited = {}
+    while True:
+        url = req.full_url
+        route = route or proxy.route_for(url, env, deadline)
+        if route.failed or not route.choices:
+            raise _network_error(proxy_transport.ProxyFailure(config=route.config_host, resolution=True), url)
+        if not exact:
+            deadline = max(deadline, start + _timeout(url, timeout, route))
+        next_req = None
+        # A static direct decision applies to every same-origin redirect. Leave its original urllib opener in charge.
+        direct = route.static and route.choices == (None,) and not route.native
+        for index, selected in enumerate(route.choices):
+            with contextlib.ExitStack() as stack:
+                try:
+                    response = stack.enter_context(_one_exchange(req, route, selected, deadline, limit, env,
+                                                                 redirects if direct else None,
+                                                                 len(route.choices) - index, expected))
+                except proxy_transport.ProxyFailure as error:
+                    if error.preconnect:
+                        proxy.invalidate(url, env)
+                        if index + 1 < len(route.choices):
+                            continue
+                    raise _network_error(error, url) from None
+                response.target_url = (getattr(response, "url", None) or url) if direct else url
+                try:
+                    if not direct and response.status in (301, 302, 303, 307, 308):
+                        try:
+                            next_req = _redirect(req, response, redirects, visited)
+                        except urllib.error.HTTPError as error:
+                            # urllib leaves the response for the caller when the method forbids following it.
+                            if error.reason and "infinite loop" in str(error.reason):
+                                raise _api_error(error.code, b"", error.headers, False, url, None) from None
+                            next_req = None
+                    if next_req is None:
+                        yield response
+                        return
+                except urllib.error.URLError as error:
+                    raise _network_error(error, url) from None
+                except proxy_transport.ProxyFailure as error:
+                    raise _network_error(error, url) from None
+            break
+        req, route = next_req, None
+
+
+def _network_error(exc: Exception, url: str = "") -> NetworkError:
+    if isinstance(exc, proxy_transport.ProxyFailure):
+        host = network_diagnosis.hostname(url)
+        config = exc.config or ("system settings" if exc.resolution else "")
+        detail = exc.detail or network_diagnosis.proxy_detail(host, exc.cause, exc.server, exc.status, config,
+                                                              reason=exc.reason)
+        return NetworkError(detail, exc.cause, reason=exc.reason)
+    reason = exc
+    if not isinstance(exc, ssl.SSLCertVerificationError) and isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+    text = " ".join(str(reason).split())
+    # Exception messages can quote URLs from a proxy or redirect.
+    text = re.sub(r"""((?:[\w+.-]+:)?//)[^/\s@'"<>]+@""", r"\1", text)
+    text = re.sub(r"""\?[^\s'"<>]*""", "", text)
+    text = core.scrub_secrets(text)
+    host = network_diagnosis.hostname(url)
+    detail = f"could not connect to {host}: {text or type(reason).__name__}"[:200]
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        issuer = network_diagnosis.issuer_cn(reason)
+        issued = f", issued by '{issuer}'" if issuer else ""
+        detail = f"{host} certificate verification failed{issued}"
+        if text:
+            detail += f": {text}"
+        return NetworkError(detail[:200], "TLS_INTERCEPT")
+    if re.match(r"Tunnel connection failed: 407\b", text, re.I):
+        return NetworkError(detail, "PROXY_AUTH")
+    if not sandbox_blocked(text) and re.match(r"Tunnel connection failed: 403\b", text, re.I):
+        return NetworkError(f"{host} refused the proxy tunnel: {text}"[:200], "WEB_FILTER")
+    return NetworkError(detail)
 
 
 # Through a proxy, a new connection can take far longer than a direct one: ChatGPT Work's proxy spends 7 to 10 s on
@@ -529,28 +726,24 @@ def _network_error(exc: Exception) -> NetworkError:
 PROXIED_MIN_TIMEOUT = 25.0
 
 
-def _proxied(url: str) -> bool:
-    try:
-        parts = urllib.parse.urlsplit(url)
-        proxies = urllib.request.getproxies()
-        return bool(proxies.get(parts.scheme.lower())) and not urllib.request.proxy_bypass(parts.hostname or "")
-    except Exception:       # noqa: BLE001  a malformed proxy setting: urllib reports it when the request is made
-        return False
+def _proxied(url: str, route=None) -> bool:
+    route = route if route is not None else proxy.route_for(url, os.environ, time.monotonic() + 5)
+    return bool(route.native or any(route.choices))
 
 
-def _timeout(url: str, timeout: float) -> float:
-    return max(timeout, PROXIED_MIN_TIMEOUT) if timeout < PROXIED_MIN_TIMEOUT and _proxied(url) else timeout
+def _timeout(url: str, timeout: float, route=None) -> float:
+    return max(timeout, PROXIED_MIN_TIMEOUT) if timeout < PROXIED_MIN_TIMEOUT and _proxied(url, route) else timeout
 
 
 # A cloud sandbox's proxy refusing our hosts (claude.ai answers CONNECT with 403) or a sandbox without DNS (ChatGPT's
 # ordinary chat): the user can change the first, and should move to Work mode for the second.
-_SANDBOX_BLOCKED = re.compile(r"Tunnel connection failed: 403|\b403 Forbidden|name resolution|Name or service not known|"
+_SANDBOX_BLOCKED = re.compile(r"Tunnel connection failed: 403|\(HTTP 403\) during CONNECT|\b403 Forbidden|name resolution|Name or service not known|"
                               r"nodename nor servname|getaddrinfo failed|No address associated|Connection refused", re.I)
 
 
-def sandbox_blocked(detail: str) -> bool:
+def sandbox_blocked(detail: str, reason: str = "") -> bool:
     """True in a cloud sandbox whose network refused or could not resolve our hosts."""
-    return core.cloud_sandbox() and bool(_SANDBOX_BLOCKED.search(detail or ""))
+    return core.cloud_sandbox() and (reason in ("refused", "dns") or bool(_SANDBOX_BLOCKED.search(detail or "")))
 
 
 DEFAULT_LIMIT = 8 << 20          # an API answer (manifest, guide part, list) is far smaller
@@ -558,25 +751,68 @@ ERROR_LIMIT = 64 << 10           # an error answer is a short JSON object
 DOWNLOAD_LIMIT = 2 << 30         # a download without a published size (none comes near it)
 
 
-def _read_bounded(response, limit: int) -> bytes:
-    """The whole body, or TooLarge when it is (or says it is) longer than `limit`; never more than limit + 1 bytes read."""
+def _expected_kind(url: str, headers: dict | None, expected: str | None) -> str:
+    if expected:
+        return expected
+    accept = next((value.lower() for key, value in (headers or {}).items() if key.lower() == "accept"), "")
+    for mime, kind in (("application/zip", "zip"), ("image/jpeg", "jpeg"), ("application/json", "json"),
+                       ("text/markdown", "markdown")):
+        if accept.startswith(mime):
+            return kind
+    return "json" if urllib.parse.urlsplit(url).path.endswith(".json") else "binary"
+
+
+def _check_response(url: str, status: int, headers, prefix: bytes | None, expected: str, server: str = "") -> None:
+    if status == 407:
+        raise _network_error(proxy_transport.ProxyFailure("PROXY_AUTH", server, status=407), url)
+    diagnosis = network_diagnosis.classify(url, status, headers, prefix, expected)
+    if diagnosis:
+        raise NetworkError(diagnosis.with_proxy(server).detail, diagnosis.cause)
+
+
+def _read_bounded(response, limit: int, url: str, status: int, expected: str, method: str = "GET",
+                  *, authenticated: bool = False) -> bytes:
+    """The whole body, or TooLarge when it is (or says it is) longer than `limit`; never more than limit + 1 bytes
+    read. The first bytes (at most network_diagnosis.PREFIX_LIMIT, and never past limit + 1) are looked at for a
+    network's own page before the body counts as Theodore's."""
+    server = getattr(response, "proxy_server", "")
+    if status == 407:
+        _check_response(url, status, response.headers, None, expected, server)
     declared = str(response.headers.get("Content-Length") or "") if response.headers is not None else ""
     if declared.isdigit() and int(declared) > limit:
+        _check_response(url, status, response.headers, None, expected, server)
+        if authenticated and 400 <= status < 500 and not network_diagnosis.from_theodore_edge(response.headers):
+            raise _unexpected_http_error(url, status)
         raise TooLarge(limit)
-    raw = response.read(limit + 1) or b""
+    prefix = response.read(min(network_diagnosis.PREFIX_LIMIT, limit + 1)) or b""
+    _check_response(url, status, response.headers, prefix if method != "HEAD" else None, expected, server)
+    raw = prefix if len(prefix) > limit else prefix + (response.read(limit + 1 - len(prefix)) or b"")
     if len(raw) > limit:
+        if authenticated and 400 <= status < 500 and not network_diagnosis.from_theodore_edge(response.headers):
+            raise _unexpected_http_error(url, status)
         raise TooLarge(limit)
+    if (expected == "json" and raw and (200 <= status < 300 or 400 <= status < 500)
+            and not network_diagnosis.from_theodore_edge(response.headers)):
+        try:
+            json.loads(raw)
+        except ValueError:
+            raise NetworkError(f"{network_diagnosis.hostname(url)} returned invalid JSON", "WEB_FILTER") from None
     return raw
 
 
 def request(method: str, url: str, *, bearer: str | None = None, body=None, headers: dict | None = None,
             timeout: float = 20.0, redirects: bool = True, limit: int | None = None, exact_timeout: bool = False,
-            learn_refusals: bool = True):
+            learn_refusals: bool = True, expected: str | None = None):
     """One HTTP exchange. Returns (status, headers, bytes) for 2xx and 304; raises ApiError or NetworkError.
     Every body is bounded: a success body longer than `limit` (DEFAULT_LIMIT when not given), or an error body longer
     than ERROR_LIMIT, raises TooLarge and is not read further. A `body` given as bytes is sent as it is (JSON).
     `exact_timeout`: the wait is not raised for a proxy. `learn_refusals=False`: a 401 or 403 changes nothing on this
     computer (the usage counts, which must never change what a command does)."""
+    return _request(method, url, bearer, body, headers, timeout, redirects, limit, exact_timeout, learn_refusals, expected)
+
+
+def _request(method, url, bearer, body, headers, timeout, redirects, limit, exact_timeout, learn_refusals,
+             expected, initial=None):
     data = None
     hdrs = {"User-Agent": core.user_agent(), "Accept": "application/json, text/markdown;q=0.9, */*;q=0.1"}
     if body is not None:
@@ -586,39 +822,53 @@ def request(method: str, url: str, *, bearer: str | None = None, body=None, head
         hdrs["Authorization"] = f"Bearer {bearer}"
     hdrs.update(headers or {})
     req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+    kind = _expected_kind(url, headers, expected)
     try:
-        with _opener(redirects).open(req, timeout=timeout if exact_timeout else _timeout(url, timeout)) as resp:
-            return resp.status, resp.headers, _read_bounded(resp, DEFAULT_LIMIT if limit is None else limit)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 304:
-            return 304, exc.headers, b""
-        if exc.code == 407:
-            raise NetworkError("the proxy asks for authentication (HTTP 407)", "PROXY_AUTH") from None
-        raise _api_error(exc.code, _read_bounded(exc, ERROR_LIMIT), exc.headers, "Authorization" in hdrs and learn_refusals, url,
-                         bearer) from None
-    except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ssl.SSLError, OSError) as exc:
-        raise _network_error(exc) from None
+        bound = DEFAULT_LIMIT if limit is None else limit
+        with _exchange(req, timeout, exact_timeout, redirects, bound, initial=initial, expected=kind) as resp:
+            return _request_answer(resp, bound, resp.target_url, kind, method, hdrs, bearer, learn_refusals)
+    except (OSError, http.client.HTTPException) as exc:
+        raise _network_error(exc, url) from None
 
 
-def _api_error(http_status: int, raw: bytes, headers, signed: bool, url: str, bearer: str | None) -> ApiError:
-    """The error an answer of `http_status` (not 304 or 407) with body `raw` stands for; `signed`: the request carried
-    this installation's bearer (and may learn a refusal), so a refusal of it changes this computer at once, while
-    `bearer` is still the credential stored here."""
-    code, message, reason, err = f"http_{http_status}", "", "", None
+def _request_answer(resp, bound, url, kind, method, hdrs, bearer, learn_refusals):
+    status = resp.status
+    if status == 304:
+        return 304, resp.headers, b""
+    if 200 <= status < 300:
+        return status, resp.headers, _read_bounded(resp, bound, url, status, kind, method)
+    raw = _read_bounded(resp, ERROR_LIMIT, url, status, kind, method, authenticated="Authorization" in hdrs)
+    raise _api_error(status, raw, resp.headers, "Authorization" in hdrs, url, bearer,
+                     learn_refusals=learn_refusals)
+
+
+def _unexpected_http_error(url: str, status: int) -> NetworkError:
+    host = network_diagnosis.hostname(url)
+    return NetworkError(f"{host} returned an unexpected HTTP {status} response", "WEB_FILTER")
+
+
+def _api_error(http_status: int, raw: bytes, headers, authenticated: bool, url: str, bearer: str | None,
+               *, learn_refusals: bool = True) -> ApiError:
+    """Read the service's error envelope. Only a verified refusal changes the stored login."""
+    code, message, reason, well_formed = f"http_{http_status}", "", "", False
     try:
         parsed = json.loads(raw.decode("utf-8"))
         err = parsed.get("error")
-        if isinstance(err, dict):
-            code, message = str(err.get("code") or code), str(err.get("message") or "")
+        if isinstance(err, dict) and isinstance(err.get("code"), str) and err["code"].strip():
+            well_formed = True
+            code, message = err["code"], str(err.get("message") or "")
             details = err.get("details")
             reason = str(details.get("reason") or "") if isinstance(details, dict) else ""
-        elif isinstance(err, str):
+        elif isinstance(err, str) and not authenticated:
             code, message = err, str(parsed.get("error_description") or "")
     except (ValueError, AttributeError):
         pass
-    if signed and _still_held(bearer):
-        _signed_out(http_status, code, url, isinstance(err, dict))
-    return ApiError(http_status, code, message, headers.get("Retry-After") if headers is not None else None, reason)
+    if authenticated and not well_formed and 400 <= http_status < 500 and not network_diagnosis.from_theodore_edge(headers):
+        raise _unexpected_http_error(url, http_status)
+    if authenticated and well_formed and learn_refusals and _still_held(bearer):
+        _signed_out(http_status, code, url, True)
+    retry_after = headers.get("Retry-After") if headers is not None else None
+    return ApiError(http_status, code, message, retry_after, reason, well_formed=well_formed)
 
 
 def _still_held(bearer: str | None) -> bool:
@@ -645,6 +895,8 @@ def _signed_out(http_status: int, code: str, url: str = "", well_formed: bool = 
     account that is refused (403) loses the stored licence. Automatic reports being off is not a refusal of the account.
     A definitive refusal in the service's own error envelope also marks Theodore's engine, manual and packs for removal
     (withdraw.py; made at the end of the command, never while the engine runs)."""
+    if not well_formed:
+        return
     from . import account, credentials, specimens, withdraw
     withdraw.note_refusal(http_status, code, url, well_formed)
     if code in DELETE_CREDENTIAL_ON or code in ("account_suspended", "entitlement_inactive"):
@@ -673,24 +925,27 @@ def url_for(route: str, query: dict | None = None, **params) -> str:
 
 def call(route: str, *, bearer: str | None = None, body=None, query: dict | None = None, headers: dict | None = None,
          timeout: float = 20.0, redirects: bool = True, limit: int | None = None, exact_timeout: bool = False,
-         learn_refusals: bool = True, pool: "KeptAlive | None" = None, **params):
+         learn_refusals: bool = True, pool: "KeptAlive | None" = None, expected: str | None = None, **params):
     """`pool`: send it on one of the pool's kept-alive connections (KeptAlive), with the same answers and failures."""
     method, _template, needs_auth = ROUTES[route]
     if needs_auth and not bearer:
         raise sign_in_required()
     pool = pool or DEFAULT_POOL
     send = request if pool is None else pool.request
+    if expected is None:
+        expected = {"guide": "markdown", "guide_section": "markdown", "guide_specimen": "jpeg",
+                    "guide_batch": "zip"}.get(route, "json")
     return send(method, url_for(route, query, **params), bearer=bearer if needs_auth else None, body=body,
                 headers=headers, timeout=timeout, redirects=redirects, limit=limit, exact_timeout=exact_timeout,
-                learn_refusals=learn_refusals)
+                learn_refusals=learn_refusals, expected=expected)
 
 
 def call_json(route: str, **kwargs):
-    status, headers, raw = call(route, **kwargs)
+    status, _headers, raw = call(route, expected="json", **kwargs)
     if not raw:
         return {}
     try:
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(raw)
     except ValueError:
         raise core.internal(f"the Theodore API answered {route} with something that is not JSON (HTTP {status}).") from None
 
@@ -711,8 +966,6 @@ def call_json(route: str, **kwargs):
 KEPT_IDLE_MAX = 8               # connections kept open while idle; more may be open at once, and close when done
 KEPT_WARM = 5                   # opened side by side when the tool server starts: a lead and four designers at once
 KEPT_IDLE_SECONDS = 240.0       # an idle connection older than this is closed rather than tried (proxies drop them)
-KEPT_PROXY_SECONDS = 60.0       # the system's proxy setting is read again after this
-_PROXY_NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")  # hot.py's
 _REUSED_LOST = (http.client.RemoteDisconnected, ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
                 ssl.SSLEOFError, ssl.SSLZeroReturnError)
 
@@ -739,41 +992,28 @@ class KeptAlive:
         self.opened = 0                 # connections opened by this pool (tests; doctor)
         self._lock = threading.Lock()
         self._idle: list[tuple[tuple, http.client.HTTPConnection, float]] = []   # (route, connection, idle since)
-        self._proxies: dict[tuple, tuple[str | None, float]] = {}
 
-    def _proxy(self, scheme: str, host: str) -> str | None:
-        now = time.monotonic()
-        # What was read is kept for the environment it was read in: in the service each call reads its own caller's
-        # proxy variables (service/context.py), and one caller's answer is never another's.
-        key = (scheme, host, tuple(os.environ.get(name) for name in _PROXY_NAMES))
-        with self._lock:
-            known = self._proxies.get(key)
-            if known and 0 <= now - known[1] < KEPT_PROXY_SECONDS:
-                return known[0]
-            if len(self._proxies) >= 64:
-                self._proxies.clear()
-        try:
-            proxy = urllib.request.getproxies().get(scheme) or None
-            if proxy and urllib.request.proxy_bypass(host):
-                proxy = None
-        except Exception:       # noqa: BLE001  a malformed setting: request() reports it for the call
-            proxy = "unreadable"
-        with self._lock:
-            self._proxies[key] = (proxy, now)
-        return proxy
+    def _proxy(self, url: str, deadline: float, env=None):
+        return proxy.route_for(url, env if env is not None else os.environ, deadline)
 
-    def _route(self, url: str) -> tuple | None:
-        """(scheme, host, port, proxy) of a request this pool carries; None for one request() carries instead: another
-        origin than the API's, plain HTTP other than the tests' loopback API, or a proxy that is not plain HTTP."""
+    def _route(self, url: str, decision=None) -> tuple | None:
+        """Return the socket pool key for a single compatible route to the API."""
         scheme, host, port = _origin(url)
         if not host or (scheme, host, port) != _origin(str(core.config().get("api_base") or "")):
             return None
-        proxy = self._proxy(scheme, host)
-        if scheme == "http":
-            return (scheme, host, port, None) if proxy is None and core.is_loopback_api() else None
-        if scheme != "https" or (proxy is not None and urllib.parse.urlsplit(proxy).scheme.lower() != "http"):
+        decision = decision or self._proxy(url, time.monotonic() + 20)
+        if decision is None:             # direct socket for callers overriding the resolver in tests
+            decision = proxy.Route()
+        if decision.failed or decision.native or len(decision.choices) != 1:
             return None
-        return scheme, host, port, proxy
+        proxy_url = decision.choices[0]
+        if proxy_url and (decision.source == "mac" or _windows_proxy_auth(decision)) and proxy_transport.auth_method(proxy_url):
+            return None
+        if scheme == "http":
+            return (scheme, host, port, None) if proxy_url is None and core.is_loopback_api() else None
+        if scheme != "https" or (proxy_url is not None and urllib.parse.urlsplit(proxy_url).scheme.lower() != "http"):
+            return None
+        return scheme, host, port, proxy_url
 
     def _open(self, route: tuple, timeout: float) -> http.client.HTTPConnection:
         scheme, host, port, proxy = route
@@ -835,10 +1075,7 @@ class KeptAlive:
             if found.sock is not None:
                 found.sock.settimeout(timeout)
             return found, True, since
-        try:
-            return self._open(route, timeout), False, now
-        except (OSError, http.client.HTTPException) as exc:
-            raise _network_error(exc) from None
+        return self._open(route, timeout), False, now
 
     def _drop_idle(self, route: tuple, since: float) -> None:
         """Close this route's idle connections idle since `since` or longer: one of them proved closed by the remote
@@ -865,7 +1102,7 @@ class KeptAlive:
         the next requests, as many at once, find them. Never raises, never waits."""
         def one(route: tuple) -> None:
             try:
-                connection = self._open(route, _timeout(core.config()["api_base"], 20.0))
+                connection = self._open(route, PROXIED_MIN_TIMEOUT if route[3] else 20.0)
             except Exception:       # noqa: BLE001  warming is a courtesy: the request opens its own connection
                 return
             with self._lock:
@@ -874,9 +1111,14 @@ class KeptAlive:
                     return
             connection.close()
 
+        env = dict(os.environ)
         def run() -> None:
             try:
-                route = self._route(str(core.config().get("api_base") or "").rstrip("/") + "/")
+                url = str(core.config().get("api_base") or "").rstrip("/") + "/"
+                decision = proxy.route_for(url, env, time.monotonic() + 20)
+                if decision.source in ("windows", "gio") and not decision.static:
+                    return                            # policy for / cannot authorize warming another URL
+                route = self._route(url, decision)
             except Exception:       # noqa: BLE001
                 return
             if route is None:
@@ -897,13 +1139,15 @@ class KeptAlive:
 
     def request(self, method: str, url: str, *, bearer: str | None = None, body=None, headers: dict | None = None,
                 timeout: float = 20.0, redirects: bool = True, limit: int | None = None, exact_timeout: bool = False,
-                learn_refusals: bool = True, again: bool | None = None):
+                learn_refusals: bool = True, again: bool | None = None, expected: str | None = None):
         """request() on a kept-alive connection: the same arguments, answers and failures. `again`: the request may
         be sent a second time when a reused connection turns out closed (default: GET and HEAD only)."""
-        route = self._route(url)
+        start, env = time.monotonic(), dict(os.environ)
+        decision = self._proxy(url, start + timeout, env) or proxy.Route()
+        route = self._route(url, decision)
         if route is None:
-            return request(method, url, bearer=bearer, body=body, headers=headers, timeout=timeout, redirects=redirects,
-                           limit=limit, exact_timeout=exact_timeout, learn_refusals=learn_refusals)
+            return _request(method, url, bearer, body, headers, timeout, redirects, limit, exact_timeout,
+                            learn_refusals, expected, initial=(decision, env, start))
         data = None
         hdrs = {"User-Agent": core.user_agent(), "Accept": "application/json, text/markdown;q=0.9, */*;q=0.1"}
         if body is not None:
@@ -912,13 +1156,25 @@ class KeptAlive:
         if bearer and may_carry_bearer(url):
             hdrs["Authorization"] = f"Bearer {bearer}"
         hdrs.update(headers or {})
-        wait = timeout if exact_timeout else _timeout(url, timeout)
+        deadline = start + (timeout if exact_timeout else _timeout(url, timeout, decision))
+        wait = max(0.001, deadline - time.monotonic())
         parts = urllib.parse.urlsplit(url)
         target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         twice = method in ("GET", "HEAD") if again is None else again
         fresh = False
         for attempt in (1, 2):
-            connection, reused, since = self._take(route, wait, fresh=fresh)
+            try:
+                connection, reused, since = self._take(route, wait, fresh=fresh)
+            except (OSError, http.client.HTTPException) as exc:
+                selected = route[3]
+                failure = _connect_failure(exc, proxy.endpoint(selected)) if selected else None
+                if failure and failure.status == 407 and (decision.source == "mac" or _windows_proxy_auth(decision)):
+                    proxy_transport.require_auth(selected, "native" if decision.source == "mac" else "probe")
+                    return _request(method, url, bearer, body, headers, deadline - start, redirects, limit,
+                                    True, learn_refusals, expected, initial=(decision, env, start))
+                if failure and failure.preconnect:
+                    proxy.invalidate(url, os.environ)
+                raise _network_error(failure or exc, url) from None
             try:
                 connection.request(method, target, body=data, headers=hdrs)
                 response = connection.getresponse()
@@ -931,40 +1187,56 @@ class KeptAlive:
                     self._drop_idle(route, since)
                     fresh = True
                     continue
-                raise _network_error(exc) from None
+                raise _network_error(exc, url) from None
             except (OSError, http.client.HTTPException) as exc:
                 connection.close()
-                raise _network_error(exc) from None
+                raise _network_error(exc, url) from None
             break
         return self._answer(route, connection, response, method, url, hdrs, redirects, limit, timeout, exact_timeout,
-                            learn_refusals, bearer, body, headers)
+                            learn_refusals, bearer, body, headers, expected)
 
     def _answer(self, route, connection, response, method, url, hdrs, redirects, limit, timeout, exact_timeout,
-                learn_refusals, bearer, body, headers):
+                learn_refusals, bearer, body, headers, expected):
         status = response.status
         try:
             if status == 304:
                 response.read()
                 self._give(route, connection, response)
                 return 304, response.headers, b""
-            if 300 <= status < 400:             # not followed here: request() answers it, with its redirect rules
+            kind = _expected_kind(url, headers, expected)
+            response.proxy_server = proxy.endpoint(route[3])
+            _check_response(url, status, response.headers, None, kind, response.proxy_server)
+            if 300 <= status < 400 and route[3] is None:
+                # Keep the existing direct pool behavior and let the request path apply redirect rules.
                 connection.close()
-                return request(method, url, bearer=bearer, body=body, headers=headers, timeout=timeout, redirects=redirects,
-                               limit=limit, exact_timeout=exact_timeout, learn_refusals=learn_refusals)
-            if status == 407:
-                connection.close()
-                raise NetworkError("the proxy asks for authentication (HTTP 407)", "PROXY_AUTH")
-            raw = _read_bounded(response, (DEFAULT_LIMIT if limit is None else limit) if 200 <= status < 300 else ERROR_LIMIT)
-        except TooLarge:
+                return request(method, url, bearer=bearer, body=body, headers=headers, timeout=timeout,
+                               redirects=redirects, limit=limit, exact_timeout=exact_timeout,
+                               learn_refusals=learn_refusals, expected=expected)
+            if status in (301, 302, 303, 307, 308):
+                req = urllib.request.Request(url, headers=hdrs, method=method,
+                                             data=(body if isinstance(body, bytes) else json.dumps(body).encode())
+                                             if body is not None else None)
+                try:
+                    target = _redirect(req, response, redirects, {})
+                except urllib.error.HTTPError:
+                    target = None
+                if target:
+                    connection.close()
+                    return request(target.get_method(), target.full_url, headers=dict(target.header_items()),
+                                   bearer=bearer, timeout=timeout, redirects=redirects, limit=limit,
+                                   exact_timeout=exact_timeout, learn_refusals=learn_refusals, expected=expected)
+            bound = (DEFAULT_LIMIT if limit is None else limit) if 200 <= status < 300 else ERROR_LIMIT
+            raw = _read_bounded(response, bound, url, status, kind, method, authenticated="Authorization" in hdrs)
+        except (TooLarge, NetworkError):
             connection.close()
             raise
         except (OSError, http.client.HTTPException) as exc:
             connection.close()
-            raise _network_error(exc) from None
+            raise _network_error(exc, url) from None
         self._give(route, connection, response)
         if 200 <= status < 300:
             return status, response.headers, raw
-        raise _api_error(status, raw, response.headers, "Authorization" in hdrs and learn_refusals, url, bearer)
+        raise _api_error(status, raw, response.headers, "Authorization" in hdrs, url, bearer, learn_refusals=learn_refusals)
 
 
 KEPT = KeptAlive()              # this process's pool: the tool server's calls and the service's
@@ -1013,12 +1285,19 @@ def _download_once(url: str, dest: Path, *, sha256: str, bearer: str | None = No
     digest, done = hashlib.sha256(), 0
     bound = size or DOWNLOAD_LIMIT
     try:
-        with _opener(redirects).open(req, timeout=_timeout(url, timeout)) as resp, open(part, "wb") as out:
+        with _exchange(req, timeout, False, redirects, max(bound, network_diagnosis.PREFIX_LIMIT), expected="binary") as resp, \
+                open(part, "wb") as out:
+            url = resp.target_url
+            if not 200 <= resp.status < 300:
+                raw = _read_bounded(resp, ERROR_LIMIT, url, resp.status, "binary", authenticated="Authorization" in hdrs)
+                error = _api_error(resp.status, raw, resp.headers, "Authorization" in hdrs, url, bearer)
+                raise ApiError(error.http_status, error.code, "", error.retry_after, well_formed=error.well_formed)
+            server = getattr(resp, "proxy_server", "")
+            _check_response(url, resp.status, resp.headers, None, "binary", server)
+            block = resp.read(network_diagnosis.PREFIX_LIMIT)
+            _check_response(url, resp.status, resp.headers, block, "binary", server)
             total = size or int(resp.headers.get("Content-Length") or 0)
-            while True:
-                block = resp.read(1 << 18)
-                if not block:
-                    break
+            while block:
                 if done + len(block) > bound:         # longer than published: refused, not read further
                     out.close()
                     _unlink(part)
@@ -1028,24 +1307,14 @@ def _download_once(url: str, dest: Path, *, sha256: str, bearer: str | None = No
                 done += len(block)
                 if progress and total:
                     progress(done * 100.0 / total)
-    except urllib.error.HTTPError as exc:
+                block = resp.read(min(1 << 18, bound + 1 - done))
+    except (ApiError, TooLarge, NetworkError):
         _unlink(part)
-        if exc.code == 407:
-            raise NetworkError("the proxy asks for authentication (HTTP 407)", "PROXY_AUTH") from None
-        raw = _read_bounded(exc, ERROR_LIMIT)
-        code, err = f"http_{exc.code}", None
-        try:
-            err = json.loads(raw.decode("utf-8")).get("error")
-            code = err.get("code", code) if isinstance(err, dict) else (err or code)
-        except (ValueError, AttributeError):
-            pass
-        if "Authorization" in hdrs:
-            _signed_out(exc.code, str(code), url, isinstance(err, dict))
-        raise ApiError(exc.code, str(code), "", exc.headers.get("Retry-After")) from None
+        raise
     except OSError as exc:
         _unlink(part)
         if isinstance(exc, (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ssl.SSLError)):
-            raise _network_error(exc) from None
+            raise _network_error(exc, url) from None
         raise setup_failed("DISK", f"could not write {dest.name}: {exc}") from None
     if digest.hexdigest() != sha256.lower():
         _unlink(part)
@@ -1064,18 +1333,26 @@ def _unlink(path: Path) -> None:
 # --- failures as statuses ------------------------------------------------------------------------------------------------
 
 def sign_in_required(detail: str = "this computer is not signed in to Theodore.") -> Status:
+    from . import account       # imported here: account imports this module
+    if account.cloud_pass_route():       # a cloud chat's workspace: the pass from the connector (account.workspace_sign_in_status)
+        return account.workspace_sign_in_status(revoked=detail != account.NOT_SIGNED_IN)
     return Status("SIGN_IN_REQUIRED", detail,
                   f"run {quoted_launcher()} login --start and follow what it prints.",
                   "Theodore needs a one-time sign-in on this computer. I am starting it.")
 
 
-def setup_failed(cause: str, detail: str) -> Status:
+def setup_network_failed(error: NetworkError, what: str) -> Status:
+    detail = f"{error.detail} ({what})" if error.cause in network_diagnosis.DIAGNOSTIC_CAUSES or " via proxy" in error.detail else f"{what} ({error.detail})"
+    return setup_failed(error.cause, detail, reason=error.reason)
+
+
+def setup_failed(cause: str, detail: str, *, reason: str = "") -> Status:
+    if cause in network_diagnosis.DIAGNOSTIC_CAUSES or " via proxy configuration " in detail or " via proxy " in detail:
+        if not sandbox_blocked(detail, reason):
+            return _diagnosis_status("SETUP_FAILED", cause, detail)
+        cause = "NETWORK"       # a hosted sandbox's refusal: CONNECTOR_REQUIRED below, as for any refused connection there
     nexts = {
         "NETWORK": "check the internet connection, then run the same command again.",
-        "TLS_INTERCEPT": "this network inspects HTTPS with a certificate this computer does not trust. Ask the user to have "
-                         "their IT team install the company root certificate, or to try another network; then run the same command again.",
-        "PROXY_AUTH": "the network proxy asks for a sign-in. Ask the user to sign in to the proxy (opening any website in a "
-                      "browser usually does it), then run the same command again.",
         "DISK": f"free disk space or make {core.home().root} writable, then run the same command again.",
         "HASH_MISMATCH": "run the same command again. If it fails twice, stop and tell the user to write to support@theodoreand.ai.",
     }
@@ -1088,16 +1365,26 @@ def setup_failed(cause: str, detail: str) -> Status:
                          f"{quoted_launcher()} hosts settings --remove).")
     tells = {
         "NETWORK": "Theodore could not download its files. Please check the internet connection.",
-        "TLS_INTERCEPT": "This network inspects secure connections and blocked Theodore's download. Your IT team can fix it by installing the company certificate.",
-        "PROXY_AUTH": "The network proxy needs you to sign in before Theodore can download its files.",
         "DISK": "Theodore could not write its files. The disk may be full or the folder protected.",
         "HASH_MISMATCH": "A Theodore download arrived damaged. I am trying again.",
     }
-    if cause == "NETWORK" and sandbox_blocked(detail):
+    if cause == "NETWORK" and sandbox_blocked(detail, reason):
         status = Status("CONNECTOR_REQUIRED", f"cause {cause}: {detail}; this cloud workspace cannot reach Theodore's sites, so "
                         "Theodore's engine cannot run here.", core.SANDBOX_NETWORK_NEXT, core.sandbox_network_tell())
     else:
         status = Status("SETUP_FAILED", f"cause {cause}: {detail}", nexts[cause], tells[cause])
+    status.cause = cause
+    return status
+
+
+def _diagnosis_status(name: str, cause: str, detail: str) -> Status:
+    # The attempted host comes first in diagnosis details, including in persisted setup failures.
+    host, _, evidence = detail.partition(" ")
+    issued = re.match(r"certificate verification failed, issued by '([^']+)'", evidence)
+    site = core.site_base()
+    message = network_diagnosis.user_message(cause, host, issued[1] if issued else "", f"{site}/install/network" if site else "", evidence=evidence)
+    next_step = "tell the user the message below, word for word; nothing else is needed from them now."
+    status = Status(name, f"cause {cause}: {detail}", next_step, message)
     status.cause = cause
     return status
 
@@ -1111,12 +1398,14 @@ def offline(error: NetworkError, what: str) -> Status:
 def _offline(error: NetworkError, what: str) -> Status:
     if error.cause == "LOCAL_FAULT":
         return core.internal(f"{what}: {error.detail}")
-    if error.cause in ("TLS_INTERCEPT", "PROXY_AUTH"):
-        failed = setup_failed(error.cause, f"{what}: {error.detail}")
-        return Status("OFFLINE", failed.summary, failed.next_step, failed.tell_user)
-    if sandbox_blocked(error.detail):
+    # A hosted sandbox's proxy refusing Theodore's hosts (claude.ai answers CONNECT with 403) is the chat route's
+    # CONNECTOR_REQUIRED, whatever cause the refusal was given where it was made; a company network's page elsewhere
+    # keeps its own message.
+    if sandbox_blocked(error.detail, error.reason):
         return Status("CONNECTOR_REQUIRED", f"{what}: the Theodore service could not be reached from this cloud workspace "
                       f"({error.detail}), so Theodore's engine cannot run here.", core.SANDBOX_NETWORK_NEXT, core.sandbox_network_tell())
+    if error.cause in network_diagnosis.DIAGNOSTIC_CAUSES or " via proxy configuration " in error.detail or " via proxy " in error.detail:
+        return _diagnosis_status("OFFLINE", error.cause, f"{error.detail} ({what})")
     return Status("OFFLINE", f"{what}: the Theodore service could not be reached ({error.detail}).",
                   "check the internet connection, then run the same command again.",
                   "Theodore could not reach its service. Please check the internet connection.")

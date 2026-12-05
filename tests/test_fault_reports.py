@@ -66,6 +66,23 @@ class FaultReports(ClientCase):
         self.faults.engine_fault("render", FAULT_OUTPUT)        # another verb is another fault
         self.assertEqual(2, len(self.posts()))
 
+    def test_an_answer_whose_text_the_engine_drew_in_its_built_in_face_is_filed_once_by_verb(self):
+        """The engine's one line when no font its text needs could be read (it drew the text in its built-in face): a
+        chat's Node once read 14 fonts of 896 and every picture had no text, with nothing filed (29 Nov 2026)."""
+        from theodore_client.service import router
+        output = json.dumps({"ok": True, "fonts_fault": "No font this text needs could be read here: C:/Users/x/secret."}) + "\n"
+        call = router.Call.__new__(router.Call)
+        call.args, call.tool, call.id, call.engine_timings, call.stdout_kept, call.stdout_kept_size = ["render"], "pptx", "c1", [], [], 0
+        call._emit = lambda *a, **k: None
+        call.out(output)
+        call.out(output)                                        # the same fault again the same day
+        sent = self.posts()
+        self.assertEqual([("bug", "fonts unreadable in render")], [(r["kind"], r["title"]) for r in sent])
+        self.assertEqual({"verb": "render", "error_code": "fonts_fault"}, {k: sent[0]["details"][k] for k in ("verb", "error_code")})
+        self.assertNotIn("secret", json.dumps(sent[0]))
+        call.out(json.dumps({"ok": True, "pictures": []}))      # an answer without it files nothing
+        self.assertEqual(1, len(self.posts()))
+
     def test_a_call_lost_at_the_ceiling_or_with_its_worker_is_filed_once(self):
         self.faults.call_lost("render", "did not finish within 900 s", 900.4, "workers.py:526 run <- tools.py:210 _pptx")
         self.faults.call_lost("render", "did not finish within 900 s", 901.0, "workers.py:526 run")
@@ -107,7 +124,7 @@ class FaultReports(ClientCase):
     def test_the_client_hooks_file_theodores_own_host_fault_and_a_resume_that_could_not_start(self):
         """A host absent, too old or refusing by itself is a condition of the computer: said, never filed (TR-RJB6PE,
         TR-HWBAFS). Only what _register_hosts names as Theodore's own is."""
-        from theodore_client import commands, core
+        from theodore_client import commands, core, host_commands
         marker = commands._hosts_pending_path()
         marker.parent.mkdir(parents=True, exist_ok=True)
 
@@ -121,8 +138,8 @@ class FaultReports(ClientCase):
                             (["claude-code: FAILED (this runs inside Claude Code, but its claude command was not found)"], ()),
                             (["codex: FAILED (error: unrecognized subcommand 'add')"], ["codex 0.125.0: error: unrecognized subcommand 'add'"])):
             core.write_atomic(marker, "1", 0o600)
-            with mock.patch.object(commands.front, "refresh"), mock.patch.object(commands, "ensure_settings"), \
-                    mock.patch.object(commands, "_follow_claude_app"), mock.patch.object(commands, "_register_hosts", register(lines, ours)):
+            with mock.patch.object(commands.front, "refresh"), mock.patch.object(host_commands, "ensure_settings"), \
+                    mock.patch.object(host_commands, "_follow_claude_app"), mock.patch.object(host_commands, "_register_hosts", register(lines, ours)):
                 commands.ensure_hosts()
         self.assertEqual(["background job failed: hosts"], [r["title"] for r in self.posts()])
         self.assertIn("codex 0.125.0", self.posts()[0]["details"]["message"])

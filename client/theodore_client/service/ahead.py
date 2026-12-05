@@ -36,10 +36,21 @@ from . import workers
 FEATURE = "apply-ahead"
 FLAG = "--ahead"
 POLL_S = 0.1                     # lane S2: a save seen 100 to 200 ms after it, for an apply 1.5 s later
+SOON_S = 2.0                     # the watch looks every POLL_S this long after a part's last save (or while an ahead
+QUIET_S = 30.0                   # waits or runs), then 5 times less often, and 20 times less once quiet this long: a
+                                 # designer's next save comes after a model turn, and the watch woke 10 times a second
+                                 # for 20 minutes after each (3 Dec CPU matrix)
 SETTLE_S = 0.3                   # a burst's saves still coming: its ready parts wait at most this to go together
 WATCH_FOR_S = 20 * 60.0          # a burst is watched this long after its prepare or its last change
 WAIT_OWN_S = 15.0                # the designer's apply waits at most this for its part's own ahead
 MOST_IN_AHEAD = 32
+
+
+def ahead_mode() -> str:
+    """What is built ahead of a Studio deck's parts (THEODORE_STUDIO_AHEAD, a measure's switch; 3 Dec CPU matrix):
+    `all` (each save; the default), `once` (a part's first save after its designer's apply), `off` (nothing)."""
+    mode = os.environ.get("THEODORE_STUDIO_AHEAD", "").strip().lower()
+    return mode if mode in ("once", "off") else "all"
 
 
 def _stat(path: Path) -> tuple | None:
@@ -124,6 +135,7 @@ class _Part:
         self.ready_since: float | None = None # ready for an ahead since then (still, and not built from this stat)
         self.ahead: _Call | None = None       # the ahead running with it
         self.key: str | None = None           # its workspace key, once read ("" when it has none)
+        self.spent = False                    # THEODORE_STUDIO_AHEAD=once: built ahead since the designer's last apply
 
 
 class _Burst:
@@ -151,7 +163,7 @@ class Ahead:
 
     def announced(self, version: str, lead: str, rows, env: dict, cwd: str | None) -> None:
         """`prepare` said its parts come at once: watch each part's deck.js (only for an engine that builds ahead)."""
-        if not self.pool.has_feature(version, FEATURE) or not isinstance(rows, list):
+        if not self.pool.has_feature(version, FEATURE) or not isinstance(rows, list) or ahead_mode() == "off":
             return
         real_lead = os.path.realpath(lead)
         paths = []
@@ -207,6 +219,7 @@ class Ahead:
             return False
         now = _stat(part.deck)
         with self.lock:
+            part.spent = False                      # its next save may be built ahead again (`once`)
             if part.ready_since is not None:
                 part.ready_since = None
                 self._count("ahead_dropped")
@@ -280,7 +293,19 @@ class Ahead:
                 for part in parts:
                     self._poll(part)
                 self._dispatch()
-            time.sleep(POLL_S)
+            time.sleep(self._pace(parts))
+
+    def _pace(self, parts: list["_Part"]) -> float:
+        """Seconds to the next look: POLL_S while an ahead waits or runs or soon after a save, then less often."""
+        with self.lock:
+            once = ahead_mode() == "once"
+            if any(part.ahead is not None or (part.ready_since is not None and not (once and part.spent)) for part in parts):
+                return POLL_S
+            changed = max((part.burst.changed for part in parts), default=0.0)
+        quiet = time.monotonic() - changed
+        if quiet < SOON_S:
+            return POLL_S
+        return POLL_S * (5 if quiet < QUIET_S else 20)
 
     def _poll(self, part: _Part) -> None:
         stat = _stat(part.deck)
@@ -320,8 +345,10 @@ class Ahead:
                         if part.ready_since is None:
                             part.ready_since = now
             groups: dict[tuple[str, str], list[_Part]] = {}
+            once = ahead_mode() == "once"
             for part in self.parts.values():
-                if part.ready_since is not None and part.ahead is None and part.seen == _stat(part.deck):
+                if part.ready_since is not None and part.ahead is None and part.seen == _stat(part.deck) \
+                        and not (once and part.spent):
                     groups.setdefault((part.version, part.burst.lead), []).append(part)
             for (version, lead), ready in groups.items():
                 burst = ready[0].burst
@@ -356,6 +383,7 @@ class Ahead:
                     call = _Call(chunk)
                     for part in chunk:
                         part.ahead, part.built, part.ready_since = call, part.seen, None
+                        part.spent = True
                     self.running.append(call)
                     launches.append((call, worker, []))
         for call, worker, held in launches:

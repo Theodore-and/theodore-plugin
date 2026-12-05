@@ -798,6 +798,42 @@ class RemovedHome(unittest.TestCase):
         self.assertFalse(service.home_present(), "a new folder by the same name is not the one it served")
 
 
+class SystemFolder(unittest.TestCase):
+    """The Claude app starts the local servers of its chats and Cowork in C:\\Windows\\System32: a session opened there
+    has no folder of the person's, so the service neither primes nor watches it."""
+
+    def test_windows_own_folder_and_nothing_else(self):
+        from unittest import mock
+
+        from theodore_client.service import server
+        with mock.patch.object(server.os, "name", "nt"), mock.patch.dict(os.environ, {"SystemRoot": "C:\\WINDOWS"}):
+            for folder in ("C:\\Windows\\System32", "c:/windows/system32/", "C:\\WINDOWS"):
+                self.assertTrue(server.system_folder(folder), folder)
+            for folder in ("C:\\Users\\someone\\Documents\\Decks", "C:\\WindowsApps", "D:\\Windows\\System32"):
+                self.assertFalse(server.system_folder(folder), folder)
+        with mock.patch.object(server.os, "name", "posix"):
+            self.assertFalse(server.system_folder("/Users/someone/Documents"))
+
+    def test_a_session_opened_in_system32_is_neither_primed_nor_watched(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from theodore_client.service import server
+        primed, watched, logged = [], [], []
+        fake = SimpleNamespace(log=logged.append, pool=SimpleNamespace(prime_folder=primed.append, warm_current=lambda: None),
+                               folders=SimpleNamespace(open=lambda sid, folder: watched.append(folder)),
+                               api_warm=threading.Event(), api_warm_at=time.monotonic(),
+                               texts=SimpleNamespace(session_open=lambda *a: None),
+                               timers=SimpleNamespace(session_opened=lambda s: None))
+        fake.api_warm.set()
+        with mock.patch.object(server.os, "name", "nt"), mock.patch.dict(os.environ, {"SystemRoot": "C:\\Windows"}):
+            server.Service._session_opened(fake, SimpleNamespace(host="claude-desktop", id="s1", cwd="C:\\Windows\\System32"))
+            server.Service._session_opened(fake, SimpleNamespace(host="claude-code", id="s2", cwd="C:\\Users\\someone\\Decks"))
+        time.sleep(0.2)                     # the prime runs on its own thread
+        self.assertEqual(watched, ["C:\\Users\\someone\\Decks"])
+        self.assertEqual(primed, ["C:\\Users\\someone\\Decks"])
+
+
 class ServiceLog(unittest.TestCase):
     def test_one_open_a_line_the_old_log_kept_once_full_and_a_removed_home_stays_removed(self):
         import tempfile
@@ -1281,9 +1317,9 @@ class HostsStep(unittest.TestCase):
     def test_the_service_checks_the_hosts_every_five_minutes_not_every_guide(self):
         from unittest import mock
 
-        from theodore_client import commands
-        with mock.patch.object(commands.front, "refresh") as refresh, mock.patch.object(commands, "ensure_settings"), \
-                mock.patch.object(commands, "_follow_claude_app"), mock.patch.object(commands, "_hosts_pending_path",
+        from theodore_client import commands, host_commands
+        with mock.patch.object(commands.front, "refresh") as refresh, mock.patch.object(host_commands, "ensure_settings"), \
+                mock.patch.object(host_commands, "_follow_claude_app"), mock.patch.object(host_commands, "_hosts_pending_path",
                                                                                    return_value=Path("/nonexistent/x")):
             with mock.patch.object(commands, "HOSTS_EVERY_S", 0.0), mock.patch.object(commands, "_hosts_checked", []):
                 commands.ensure_hosts()
@@ -1808,7 +1844,12 @@ class BuildAhead(ServiceCase):
                          "the apply went after its own ahead, which it reuses")
 
     def test_an_apply_on_a_newer_save_cancels_the_ahead_and_goes_at_once(self):
-        self.env["FAKE_AHEAD_S"] = "12"
+        # Either may see the newer save first: the apply (it cancels the ahead on the older deck.js and runs at once) or
+        # the watcher's poll (it cancels that ahead and builds the newer save ahead, and the apply waits for that one,
+        # its own: the next test). Only the first ahead, on the older deck.js, takes 12 s, so what fails is an
+        # apply that waited for it, never the order (CI's linux-x64 at 4cca7b4: the test held ~0.3 s after the save, the
+        # watcher went first, and the apply waited out a newer ahead as long as the older).
+        self.env.update({"FAKE_AHEAD_S": "12", "FAKE_AHEAD_FIRST": str(self.box.tmp / "first-ahead")})
         self.service()
         lead = self.prepared(2)
         self.save(lead, "s01", "slide one, saved\n")
@@ -1817,8 +1858,32 @@ class BuildAhead(ServiceCase):
         began = time.monotonic()
         applied = self.call(self.client_, self.got, "a1", ["apply", str(lead / "parts" / "s01")])
         self.assertEqual(Collector.done(applied)["exit"], 0)
-        self.assertLess(time.monotonic() - began, 9.0, "not after the 12 s ahead (room for a loaded machine)")
+        self.assertLess(time.monotonic() - began, 9.0, "not after the 12 s ahead on the older deck.js (room for a "
+                                                       "loaded machine)")
         self.assertTrue(self.wait_for(("ahead-cancelled", "s01")), self.events())
+
+    def test_an_apply_after_its_newer_save_is_built_ahead_waits_for_that_ahead_only(self):
+        # The order CI met at 4cca7b4, made certain: the watcher sees the newer save before the apply comes, cancels the
+        # ahead on the older deck.js and builds the newer one ahead. The apply waits for that one (its own work, which it
+        # reuses), never for the older.
+        self.env.update({"FAKE_AHEAD_S": "12", "FAKE_AHEAD_FIRST": str(self.box.tmp / "first-ahead"),
+                         "FAKE_AHEAD_LATE": "1.0"})
+        self.service()
+        lead = self.prepared(2)
+        self.save(lead, "s01", "slide one, saved\n")
+        self.assertTrue(self.wait_for(("ahead-start", "s01")), self.events())
+        self.save(lead, "s01", "slide one, saved again with more words\n")
+        deadline = time.monotonic() + 10
+        while self.events().count(("ahead-start", "s01")) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.events()[:3], [("ahead-start", "s01"), ("ahead-cancelled", "s01"), ("ahead-start", "s01")],
+                         "the watcher cancelled the older ahead and built the newer save ahead")
+        began = time.monotonic()
+        applied = self.call(self.client_, self.got, "a1", ["apply", str(lead / "parts" / "s01")])
+        self.assertEqual(Collector.done(applied)["exit"], 0)
+        self.assertLess(time.monotonic() - began, 9.0, "not after the 12 s ahead on the older deck.js")
+        self.assertEqual(self.events()[-2:], [("ahead-built", "s01"), ("apply", "s01")],
+                         "after the ahead on its own deck.js, which it reuses")
 
     def test_a_call_that_finds_no_idle_worker_takes_the_aheads(self):
         self.env["FAKE_AHEAD_S"] = "20"
@@ -2595,7 +2660,8 @@ class CallersProxy(ServiceCase):
     calling client's proxy settings, sent in the call's env as THEODORE_CALLER_PROXY (a name C1's allow-list takes as
     it stands) and kept from every engine: never the starter's, never another caller's."""
 
-    NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+    NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+             "WSL_PAC_URL", "WSL_INTEROP", "WSL_DISTRO_NAME")
     BODY = "ENTRY BODY THROUGH THE CALLER'S OWN NETWORK"
 
     def setUp(self):
@@ -2652,6 +2718,28 @@ class CallersProxy(ServiceCase):
         logs = "".join(path.read_text(errors="replace") for path in (self.box.home / "logs").rglob("*") if path.is_file())
         self.assertTrue(logs)
         self.assertNotIn("hunter2-not-for-any-log", logs, "a proxy's credentials are in no log")
+
+    def test_simultaneous_wsl_policy_overlays_are_private_to_each_caller(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+        from theodore_client import proxy
+        from theodore_client.service import context
+        barrier = threading.Barrier(2)
+        env = context._Environ(os.environ)
+
+        def use(number):
+            pac = f"http://pac-{number}.invalid/config"
+            with context.entered(context.CallContext(proxy=context.proxy_layer(json.dumps({"WSL_PAC_URL": pac})))):
+                barrier.wait(timeout=3)
+                return proxy.route_for("https://theodore.invalid/one", env, time.monotonic() + 3).choices
+
+        def resolve(_url, env, *_):
+            return proxy.Route((env["WSL_PAC_URL"],))
+
+        with mock.patch.object(proxy, "_discover", side_effect=resolve), ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(list(pool.map(use, (1, 2))), [
+                ("http://pac-1.invalid/config",), ("http://pac-2.invalid/config",),
+            ])
 
     def test_the_settings_a_call_brings_are_a_layer_for_its_thread_alone(self):
         from theodore_client import hot

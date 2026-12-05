@@ -26,7 +26,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402,F401  (puts the client on sys.path)
 
-from theodore_client import commands, core  # noqa: E402
+from theodore_client import commands, core, host_commands  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -153,7 +153,7 @@ class StopsOnlyItsOwn(unittest.TestCase):
             self.assertEqual(commands._theodore_pids(), {})
             # As Windows would list them (its own walk of the parents cannot run here: the walk above is kept).
             with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "ancestors", lambda: mine), \
-                    mock.patch.object(commands, "_run", lambda cmd, timeout=0: (0, "\n".join(str(p) for p in above + [999999]))):
+                    mock.patch.object(host_commands, "_run", lambda cmd, timeout=0: (0, "\n".join(str(p) for p in above + [999999]))):
                 self.assertEqual(commands._processes_in_folder(self.root), [999999], "the folder scan leaves them out too")
 
 

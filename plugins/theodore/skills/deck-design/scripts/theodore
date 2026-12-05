@@ -142,18 +142,28 @@ fi
 # nothing: no status, no download, no set-up. It always exits 0.
 if [ "${1:-}" = session-start ]; then
   exec 2>/dev/null
+  # The hook's JSON, read once and judged by the shell: anything but a compaction or a resume, and a session this folder
+  # never noted (most: a conversation that did not load Theodore's instructions), end here with no Python started. The
+  # client cost a cold start each time (12.3 s on a new user's Windows computer, 2 Dec 2026, past the hook's limit) to
+  # print nothing. Session ids are plain (a UUID); anything else is left to the client, as before.
+  S_IN=$(head -c 65536)
+  case "$S_IN" in *'"source"'*'"compact"'*|*'"source"'*'"resume"'*) ;; *) exit 0 ;; esac
+  case "$S_IN" in *'"session_id"'*) ;; *) exit 0 ;; esac
+  S_SID=${S_IN#*'"session_id"'}; S_SID=${S_SID#*'"'}; S_SID=${S_SID%%'"'*}
+  case "$S_SID" in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
   case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*)
       S_HOME=$(cygpath -u "$(win_home)") || exit 0
       S_PY=python/python.exe ;;
     *) S_HOME=${THEODORE_HOME:-${HOME:-/nonexistent}/.theodore} S_PY=python/bin/python3 ;;
   esac
+  grep -qF "\"$S_SID\"" "$S_HOME/state/sessions.json" || exit 0
   S_RT=$(tr -d '\r\n' < "$S_HOME/runtime/current.txt") && S_CV=$(tr -d '\r\n' < "$S_HOME/client/current.txt") &&
     [ -n "$S_RT" ] && [ -n "$S_CV" ] && [ -f "$S_HOME/runtime/$S_RT/$S_PY" ] && [ -f "$S_HOME/client/$S_CV/__main__.py" ] || exit 0
   S_EXE=$S_HOME/runtime/$S_RT/$S_PY S_CLIENT=$S_HOME/client/$S_CV
   case "$S_PY" in *.exe) S_HOME=$(cygpath -w "$S_HOME") S_CLIENT=$(cygpath -w "$S_CLIENT") ;; esac
   # The client names its command by the stable launcher in <home>/bin (or `theodore`): THEODORE_LAUNCHER is not set.
-  S_OUT=$(THEODORE_HOME=$S_HOME "$S_EXE" -I "$S_CLIENT" session-start) && [ -n "$S_OUT" ] && printf '%s\n' "$S_OUT"
+  S_OUT=$(printf '%s' "$S_IN" | THEODORE_HOME=$S_HOME "$S_EXE" -I "$S_CLIENT" session-start) && [ -n "$S_OUT" ] && printf '%s\n' "$S_OUT"
   exit 0
 fi
 
@@ -178,18 +188,33 @@ CONNECTOR_NEXT="call the Theodore connector's theodore_begin tool now and follow
 # --- 0b. the account's copy of this plugin in a Claude cloud session --------------------------------------------
 # Claude syncs a plugin the person added to their Claude account into each cloud session (claude.ai, the Claude app's
 # chats and Cowork) under ~/.claude/plugins/synced/, and the Claude app on their computer runs the same plugin's server
-# there and gives the session its one tool (named ...plugin_theodore_theodore__theodore). Theodore's engine runs on that
-# computer, in the person's own folder: this copy downloads, probes and writes nothing in the cloud container and names
-# that tool; the connector stays the way only where the session has no such tool (the Claude app closed). Measured on
-# 28 Nov (lane chatproof, app 7.37095.0): without this, the copy ran here, was sent to the connector, and the deck was
-# built with python-pptx in the cloud while the tool on the computer stood unused.
+# there and gives the session its one tool (named ...plugin_theodore_theodore__theodore). Two places can run the engine:
+# - this cloud workspace, when Theodore's sites are allowed here (Settings > Capabilities > Allowed websites): the only
+#   place that reaches a file attached to the chat, and the only one in a browser chat with no Claude app open (lane
+#   chat-reach, 3 Dec 2026: the sites allowed, a Project chat with an attached deck got CONNECTOR_REQUIRED, found no tool
+#   and made the deck with Claude's own pptx skill);
+# - the person's computer, through the Claude app's tool, for the files in their folders (lane chatproof, 28 Nov: the
+#   copy ran here, was sent to the connector, and the deck was built with python-pptx while that tool stood unused).
+# So this copy probes Theodore's download host once (1c); where the workspace cannot reach it, it downloads and writes
+# nothing here and names the computer's tool, the connector only where the session has no such tool.
+# The session holds the account's copy when this launcher is it, or when Claude synced it into the Claude folder: the
+# stable copy in <home>/bin, which the native front and Theodore's own statuses name, then counts too (the client's
+# core.account_copy_in_cloud makes the same test).
+ACCOUNT_COPY_IN_CLOUD= PROBED=
 if claude_cloud; then
-  case "$0" in */.claude/plugins/synced/*)
-    status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \
-      "call the Theodore tool from the user's computer (its name ends in plugin_theodore_theodore__theodore) with action \"begin\" and follow its answers: it builds the deck with Theodore's engine on their computer, in their folder. Only if no such tool is in your tools: $CONNECTOR_NEXT" \
-      "Theodore builds this deck on your computer, through the Claude app." ;;
-  esac
+  case "$0" in */.claude/plugins/synced/*) ACCOUNT_COPY_IN_CLOUD=1 ;; esac
+  for synced_copy in "${CLAUDE_CONFIG_DIR:-${HOME:-/nonexistent}/.claude}"/plugins/synced/*/theodore; do
+    [ -d "$synced_copy" ] && ACCOUNT_COPY_IN_CLOUD=1
+  done
 fi
+computer_tool_status() {
+  status CONNECTOR_REQUIRED 74 "this Claude session runs in the cloud; Theodore's engine runs on the user's computer, through the Claude app, not here." \
+    "call the Theodore tool from the user's computer (its name ends in plugin_theodore_theodore__theodore) with action \"begin\" and follow its answers: it builds the deck with Theodore's engine on their computer, in their folder. Only if no such tool is in your tools: $CONNECTOR_NEXT" \
+    "Theodore builds this deck on your computer, through the Claude app."
+}
+# What the account's copy adds to a status while it sets the engine up in a cloud workspace: the computer's tool stays
+# the way for files in the person's folders.
+COMPUTER_TOOL_TOO=" If the deck's files are in a folder on the user's computer (not attached to this chat) and a Theodore tool from that computer (its name ends in plugin_theodore_theodore__theodore) is in your tools, use that tool with action \"begin\" instead."
 
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || SELF_DIR=
 [ -n "$SELF_DIR" ] || status INTERNAL 78 "the launcher could not find its own folder." \
@@ -280,6 +305,607 @@ jget() { # file key
   sed -n 's/^[[:space:]]*"'"$2"'"[[:space:]]*:[[:space:]]*"\{0,1\}\([^",]*\)"\{0,1\}[[:space:]]*,\{0,1\}[[:space:]]*$/\1/p' "$1" 2>/dev/null | head -n 1
 }
 num() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+
+CURL=curl
+proxy_platform=$(uname -s 2>/dev/null)
+if [ "$proxy_platform" = Darwin ] && [ -x /usr/bin/curl ]; then CURL=/usr/bin/curl; fi
+# --- proxy bootstrap: generated by tools/sync_launchers.py ---
+# Generated into each Unix bootstrap, before any HEAD or transfer.
+proxy_helper() {
+  if [ ! -s "$proxy_dir/native.js" ]; then
+    cat >"$proxy_dir/native.js" <<'THEODORE_NATIVE_PROXY'
+/* A single URL Loading System exchange. The input file and both outputs live in a private directory. */
+ObjC.import('Cocoa');
+ObjC.import('CoreFoundation');
+ObjC.import('CFNetwork');
+
+function readText(path) {
+    return ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null));
+}
+
+function writeText(path, content, atomic = false) {
+    $(content).writeToFileAtomicallyEncodingError(path, atomic, $.NSUTF8StringEncoding, null);
+}
+
+function systemSettings() {
+    return $.CFNetworkCopySystemProxySettings();
+}
+
+function scopes(settings) {
+    const options = ObjC.deepUnwrap(ObjC.castRefToObject(settings)) || {};
+    return [options, ...Object.values(options.__SCOPED__ || {}), ...Object.values(options.__SUPPLEMENTAL__ || {})];
+}
+
+function proxyChoices(entries) {
+    const routes = [];
+    for (const entry of entries) {
+        const type = entry.kCFProxyTypeKey;
+        if (type === 'kCFProxyTypeNone') routes.push('DIRECT');
+        else if (type.startsWith('kCFProxyTypeAutoConfiguration')) return ['MAC'];
+        else if (/^kCFProxyType(HTTP|HTTPS|SOCKS)$/.test(type)) {
+            let host = entry.kCFProxyHostNameKey;
+            const port = Number(entry.kCFProxyPortNumberKey);
+            if (!/^[a-zA-Z0-9._:-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) return [];
+            if (host.includes(':')) host = '[' + host + ']';
+            routes.push((type.endsWith('SOCKS') ? 'socks5h://' : 'http://') + host + ':' + port);
+        }
+    }
+    return routes;
+}
+
+function route(url) {
+    const settings = systemSettings();
+    for (const scope of scopes(settings)) {
+        if (scope.ProxyAutoConfigEnable || scope.ProxyAutoDiscoveryEnable) return 'MAC';
+    }
+    const entries = ObjC.deepUnwrap(ObjC.castRefToObject($.CFNetworkCopyProxiesForURL($.NSURL.URLWithString(url), settings)));
+    return proxyChoices(entries).join('\n') || 'FAILED';
+}
+
+const directDictionary = {HTTPEnable: 0, HTTPSEnable: 0, SOCKSEnable: 0,
+    ProxyAutoConfigEnable: 0, ProxyAutoDiscoveryEnable: 0};
+let delegates = 0;
+
+function dictionaryFor(endpoint) {
+    if (endpoint === 'DIRECT') return directDictionary;
+    // NSURL doesn't know the SOCKS URL's scheme. Parse the same host and port as an HTTP URI.
+    const proxy = $.NSURL.URLWithString(endpoint.replace(/^socks5h:/, 'http:'));
+    const host = ObjC.unwrap(proxy.host), port = Number(ObjC.unwrap(proxy.port));
+    if (endpoint.startsWith('socks5h:')) return {...directDictionary, SOCKSEnable: 1, SOCKSProxy: host, SOCKSPort: port};
+    return {...directDictionary, HTTPEnable: 1, HTTPProxy: host, HTTPPort: port,
+        HTTPSEnable: 1, HTTPSProxy: host, HTTPSPort: port};
+}
+
+function explicitPAC(spec) {
+    const settings = spec.proxyDictionary ? $(spec.proxyDictionary) : systemSettings();
+    const configured = spec.proxyDictionary ? [spec.proxyDictionary] : scopes(settings);
+    if (!configured.some(scope => scope.ProxyAutoConfigEnable)) return undefined;
+    const target = $.NSURL.URLWithString(spec.url);
+    const entries = ObjC.castRefToObject($.CFNetworkCopyProxiesForURL(target, settings));
+    let selected;
+    for (let i = 0; i < Number(entries.count); i++) {
+        const entry = entries.objectAtIndex(i);
+        if (ObjC.unwrap(entry.objectForKey('kCFProxyTypeKey')).startsWith('kCFProxyTypeAutoConfiguration')) {
+            selected = entry;
+            break;
+        }
+    }
+    const global = configured[0];
+    if (!selected && !global.ProxyAutoConfigEnable) return undefined;
+    let script = selected && ObjC.unwrap(selected.objectForKey('kCFProxyAutoConfigurationJavaScriptKey'));
+    script = script || global.ProxyAutoConfigJavaScript;
+    if (!script) {
+        const pac = selected && selected.objectForKey('kCFProxyAutoConfigurationURLKey');
+        const address = pac && !pac.isNil() ? ObjC.unwrap(pac.absoluteString) : global.ProxyAutoConfigURLString;
+        if (!address) return [];
+        const location = $.NSURL.URLWithString(address);
+        if (location.isNil() || !/^https?$/.test(ObjC.unwrap(location.scheme)) ||
+            !location.user.isNil() || !location.password.isNil()) return [];
+        const buffer = $.NSMutableData.alloc.init;
+        const answer = transfer({url: ObjC.unwrap(location.absoluteString), method: 'GET', headers: {},
+            body: null, timeout: Math.min(8, spec.timeout), limit: 1048576, errorLimit: 0,
+            proxyDictionary: directDictionary}, data => buffer.appendData(data));
+        if (answer.status !== 200 || answer.error || answer.overflow) return [];
+        script = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(buffer, $.NSUTF8StringEncoding));
+        if (!script) return [];
+    }
+    return evaluatePAC(script, target);
+}
+
+function evaluatePAC(script, target) {
+    const result = $.CFNetworkCopyProxiesForAutoConfigurationScript($(script), target, undefined);
+    return result ? proxyChoices(ObjC.deepUnwrap(ObjC.castRefToObject(result)) || []) : [];
+}
+
+function addEndpoint(response, dictionary, url) {
+    if (!response.proxy && dictionary) {
+        const secure = url.startsWith('https:');
+        response.proxy = secure ? dictionary.HTTPSProxy : dictionary.HTTPProxy;
+        response.port = secure ? dictionary.HTTPSPort : dictionary.HTTPPort;
+    }
+}
+
+function run(argv) {
+    if (argv[0] === 'route') {
+        writeText(argv[2], route(readText(argv[1])) + '\n');
+        return;
+    }
+    const bootstrap = argv[0] === 'bootstrap';
+    const [input, output, result] = bootstrap ? [argv[1], argv[3], argv[4]] : argv;
+    let spec;
+    if (bootstrap) {
+        const upload = $.NSData.dataWithContentsOfFile(argv[2]);
+        spec = {url: readText(input), method: argv[6], headers: {}, timeout: Number(argv[7]),
+                limit: 2 ** 31, errorLimit: 65536, body: null};
+        if (spec.method === 'POST') {
+            spec.body = ObjC.unwrap(upload.base64EncodedStringWithOptions(0));
+            spec.headers['Content-Type'] = 'application/json';
+            spec.limit = 8 * 1024 * 1024;
+        }
+        if (argv[8]) {
+            spec.proxyDictionary = dictionaryFor(argv[8].slice(1));
+        }
+    } else {
+        spec = JSON.parse(readText(input));
+    }
+    const end = Date.now() + spec.timeout * 1000;
+    let choices;
+    try { choices = explicitPAC(spec); }
+    catch (_) { choices = []; }
+    const file = $.NSFileHandle.fileHandleForWritingAtPath(output);
+    let response = {error: 308, resolution: true};
+    for (const choice of choices === undefined ? [null] : choices) {
+        if (choice === 'MAC' || Date.now() >= end) break;
+        const dictionary = choice ? dictionaryFor(choice) : spec.proxyDictionary;
+        file.truncateFileAtOffset(0);
+        response = transfer({...spec, proxyDictionary: dictionary, timeout: (end - Date.now()) / 1000},
+            data => file.writeData(data), !bootstrap && argv[3] ? head => {
+                const snapshot = {...head};
+                addEndpoint(snapshot, dictionary, spec.url);
+                writeText(argv[3], JSON.stringify(snapshot), true);
+            } : undefined);
+        addEndpoint(response, dictionary, spec.url);
+        if (response.status || ![-1003, -1004].includes(response.error)) break;
+    }
+    file.closeFile;
+    if (bootstrap) {
+        const {status, headers, error, overflow, proxy, port, cause, resolution} = response;
+        if (headers && argv[5] !== '/dev/null') {
+            writeText(argv[5], 'HTTP/1.1 ' + status + '\r\n' +
+                Object.keys(headers).map(name => name + ': ' + headers[name]).join('\r\n') + '\r\n');
+        }
+        const address = proxy && proxy.includes(':') ? '[' + proxy + ']' : proxy;
+        const server = proxy && /^[a-zA-Z0-9._:-]+$/.test(proxy) && Number.isInteger(port) ?
+            'proxy ' + address + ':' + port : '';
+        const rc = overflow ? 63 : !error ? 0 : error <= -1200 && error >= -1206 ? 60 : error === -1001 ? 28 : 56;
+        const code = status || (cause === 'PROXY_AUTH' ? 407 : '000');
+        const evidence = resolution ? 'resolution' : cause === 'WEB_FILTER' ? 'refused ' + server : server;
+        writeText(result, code + ' ' + rc + ' ' + evidence + '\n');
+    } else {
+        writeText(result, JSON.stringify(response));
+    }
+}
+
+function transfer(spec, receive, announce) {
+    const config = $.NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.timeoutIntervalForResource = spec.timeout;
+    config.timeoutIntervalForRequest = spec.timeout;
+    config.HTTPShouldSetCookies = false;
+    config.URLCredentialStorage = undefined;
+    config.URLCache = undefined;
+    if (spec.proxyDictionary) config.connectionProxyDictionary = $(spec.proxyDictionary);
+    const req = $.NSMutableURLRequest.requestWithURL($.NSURL.URLWithString(spec.url));
+    req.HTTPMethod = spec.method;
+    for (const name of Object.keys(spec.headers)) req.setValueForHTTPHeaderField(spec.headers[name], name);
+    if (spec.body !== null) req.HTTPBody = $.NSData.alloc.initWithBase64EncodedStringOptions(spec.body, 0);
+
+    const response = {};
+    let finished = false;
+    let limit = spec.limit;
+    let length = 0;
+
+    function record(http) {
+        if (response.status || http.isNil() || !http.isKindOfClass($.NSHTTPURLResponse)) return;
+        response.status = Number(http.statusCode);
+        response.headers = ObjC.deepUnwrap(http.allHeaderFields);
+        if (response.status >= 300) limit = Math.min(limit, spec.errorLimit);
+        if (announce) announce(response);
+    }
+
+    ObjC.registerSubclass({
+        name: 'TheodoreURLDelegate' + (++delegates),
+        protocols: ['NSURLSessionDataDelegate'],
+        methods: {
+            'URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:': {
+                implementation: function (_session, task, http) {
+                    // Cancel while the redirect is awaiting a delegate decision.
+                    record(http);
+                    task.cancel;
+                    finished = true;
+                }
+            },
+            'URLSession:dataTask:didReceiveData:': {
+                implementation: function (_session, task, data) {
+                    if (!response.status) record(task.response);
+                    const count = Math.min(Number(data.length), limit + 1 - length);
+                    if (count > 0) receive(data.subdataWithRange($.NSMakeRange(0, count)));
+                    length += count;
+                    if (length > limit) {
+                        response.overflow = true;
+                        task.cancel;
+                    }
+                }
+            },
+            'URLSession:task:didFinishCollectingMetrics:': {
+                implementation: function (_session, _task, metrics) {
+                    const transaction = metrics.transactionMetrics.lastObject;
+                    if (!transaction.isNil() && transaction.isProxyConnection) {
+                        response.proxy = ObjC.unwrap(transaction.remoteAddress);
+                        response.port = Number(ObjC.unwrap(transaction.remotePort));
+                    }
+                }
+            },
+            'URLSession:task:didCompleteWithError:': {
+                implementation: function (_session, task, error) {
+                    if (finished) return;
+                    if (!task.response.isNil() && !response.status) record(task.response);
+                    if (!error.isNil()) {
+                        response.error = Number(error.code);
+                        let underlying = error;
+                        for (let depth = 0; depth < 4 && !underlying.isNil(); depth++) {
+                            if (ObjC.unwrap(underlying.domain) === 'kCFErrorDomainCFNetwork') {
+                                const code = Number(underlying.code);
+                                if (code === 307) response.cause = 'PROXY_AUTH';
+                                if (code === 311) response.cause = 'WEB_FILTER';
+                                if (code === 308 || code === 309) response.resolution = true;
+                            }
+                            underlying = underlying.userInfo.objectForKey($.NSUnderlyingErrorKey);
+                        }
+                    }
+                    finished = true;
+                }
+            }
+        }
+    });
+    const session = $.NSURLSession.sessionWithConfigurationDelegateDelegateQueue(
+        config, $['TheodoreURLDelegate' + delegates].alloc.init, $.NSOperationQueue.mainQueue);
+    const task = session.dataTaskWithRequest(req);
+    task.resume;
+    const end = Date.now() + spec.timeout * 1000;
+    while (!finished && Date.now() < end) {
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.025));
+        if (announce && !response.status) record(task.response);
+    }
+    session.invalidateAndCancel;
+    if (!finished) response.error = -1001;
+    return response;
+}
+THEODORE_NATIVE_PROXY
+  fi
+}
+
+proxy_native() (
+  # Under Rosetta (an x86_64 shell on Apple silicon) JXA's ObjC.registerSubclass never returns, so the helper ran
+  # to its deadline (5 Dec 2026). arch execs in place: the watchdog below still kills the helper itself.
+  if [ "$1" = /usr/bin/osascript ] && [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+    set -- /usr/bin/arch -arm64 "$@"
+  fi
+  "$@" <&3 3<&- &
+  pn_child=$!
+  # The helper also enforces a URLSession timeout. Reap it even if the bridge gets stuck.
+  ( sleep "$pn_wait" & pn_sleep=$!; trap 'kill "$pn_sleep" 2>/dev/null; exit' TERM INT; wait "$pn_sleep"; kill -KILL "$pn_child" 2>/dev/null ) &
+  pn_watch=$!
+  wait "$pn_child"; pn_rc=$?
+  kill "$pn_watch" 2>/dev/null; wait "$pn_watch" 2>/dev/null
+  exit "$pn_rc"
+) 3<&0
+
+# Linux desktop policy before the bundled runtime is available. Output data only.
+proxy_linux() (
+  set -f
+  pl_url=$1 pl_scheme=${1%%:*}
+  pl_kde=${XDG_CONFIG_HOME:-$HOME/.config}/kioslaverc
+  pl_mode= pl_server= pl_ignore= pl_reverse= pl_pac= pl_route=
+  if command -v gsettings >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
+    pl_mode=$(timeout -k 1 3 gsettings get org.gnome.system.proxy mode 2>/dev/null) || pl_mode=
+  fi
+  case ${XDG_CURRENT_DESKTOP:-}:$pl_mode in
+    *GNOME*:*|*gnome*:*) pl_use_kde= ;;
+    *KDE*:*|*kde*:*|*:|*:"'none'") pl_use_kde=1 ;;
+    *) pl_use_kde= ;;
+  esac
+  if [ -n "$pl_use_kde" ] && [ -r "$pl_kde" ]; then
+    pl_setting() {
+      awk -v wanted="$1" '
+        /^\[/ { group = $0 == "[Proxy Settings]" }
+        group && index($0, wanted "=") == 1 { value = substr($0, length(wanted)+2) }
+        END { print value }
+      ' "$pl_kde"
+    }
+    case $(pl_setting ProxyType) in
+      0|4) pl_mode="'none'" ;;
+      1) pl_mode=kde-manual
+         pl_server=$(pl_setting "${pl_scheme}Proxy")
+         pl_ignore=$(pl_setting NoProxyFor)
+         pl_reverse=$(pl_setting ReversedException) ;;
+      2) pl_mode=auto; pl_pac=$(pl_setting 'Proxy Config Script') ;;
+      3) pl_mode=wpad ;;
+    esac
+  fi
+  case "$pl_mode" in
+    "'manual'")
+      pl_host=$(timeout -k 1 3 gsettings get "org.gnome.system.proxy.$pl_scheme" host 2>/dev/null) || pl_host=
+      pl_host=${pl_host#\'}; pl_host=${pl_host%\'}
+      pl_port=$(timeout -k 1 3 gsettings get "org.gnome.system.proxy.$pl_scheme" port 2>/dev/null) || pl_port=
+      pl_ignore=$(timeout -k 1 3 gsettings get org.gnome.system.proxy ignore-hosts 2>/dev/null) || pl_ignore=
+      pl_ignore=$(printf '%s' "$pl_ignore" | tr -d "[]'")
+      case "$pl_host" in \[*\]) ;; *:*) pl_host="[$pl_host]" ;; esac
+      if [ -n "$pl_host" ]; then pl_server="http://$pl_host:$pl_port"; fi ;;
+    kde-manual)
+      # KDE stores its optional port after a space.
+      pl_server=$(printf '%s' "$pl_server" | sed 's/  *\([0-9][0-9]*\)$/:\1/') ;;
+    "'auto'")
+      pl_pac=$(timeout -k 1 3 gsettings get org.gnome.system.proxy autoconfig-url 2>/dev/null) || pl_pac=
+      pl_pac=${pl_pac#\'}; pl_pac=${pl_pac%\'}
+      pl_mode=auto ;;
+    auto|wpad) ;;
+    *) printf 'DIRECT\n'; exit ;;
+  esac
+  if [ "$pl_mode" = auto ] || [ "$pl_mode" = wpad ]; then
+    if command -v gjs >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
+      pl_route=$(printf '%s\n' "$pl_url" | timeout -k 1 6 gjs -c '
+        const Gio = imports.gi.Gio;
+        const input = new Gio.DataInputStream({base_stream: new Gio.UnixInputStream({fd: 0})});
+        const resolver = Gio.ProxyResolver.get_default();
+        if (resolver.constructor.name.includes("Dummy")) imports.system.exit(1);
+        const [url] = input.read_line_utf8(null);
+        print(resolver.lookup(url, null)[0] || "");
+      ' 2>/dev/null) || pl_route=
+    fi
+    if [ "${pl_route:-}" = direct:// ]; then
+      # A missing explicit script can look like DIRECT to a desktop provider.
+      case "$pl_pac" in
+        *[!a-zA-Z0-9:/?@.%_~\&=+#,\[\]-]*) printf 'FAILED\n'; exit ;;
+        http://*|https://*)
+          printf 'url = "%s"\n' "$pl_pac" | "${CURL:-curl}" -q --proto '=http,https' --noproxy '*' -fsS \
+            --connect-timeout 3 --max-time 5 --max-filesize 1048576 -o /dev/null --config - 2>/dev/null ||
+            { printf 'FAILED\n'; exit; } ;;
+        "") [ "$pl_mode" = wpad ] || { printf 'FAILED\n'; exit; } ;;
+        *) printf 'FAILED\n'; exit ;;
+      esac
+      printf 'DIRECT\n'; exit
+    fi
+    [ -n "${pl_route:-}" ] || { printf 'FAILED\n'; exit; }
+    pl_server=$pl_route
+  fi
+  pl_target=${pl_url#*://}; pl_target=${pl_target%%/*}
+  case "$pl_target" in \[*\]*) pl_target=${pl_target#\[}; pl_target=${pl_target%%\]*} ;;
+    *) pl_target=${pl_target%%:*} ;; esac
+  pl_match=
+  IFS=', 	'
+  for pl_name in $pl_ignore; do
+    pl_suffix=${pl_name#\*.}; pl_suffix=${pl_suffix#.}
+    case "$pl_target" in "$pl_suffix"|*."$pl_suffix") pl_match=1; break ;; esac
+    if [ "$pl_name" = '*' ]; then pl_match=1; break; fi
+    case "$pl_name" in */*) # IPv4 CIDR in GNOME's default bypass list.
+      if awk -v host="$pl_target" -v block="$pl_name" '
+        function ip(s, a, i, n) {
+          if (split(s,a,".") != 4) return -1
+          for (i=1;i<=4;i++) {
+            if (a[i] !~ /^[0-9]+$/ || a[i]>255) return -1
+            n=n*256+a[i]
+          }
+          return n
+        }
+        BEGIN {
+          split(block,c,"/"); h=ip(host); b=ip(c[1])
+          if (h<0 || b<0 || c[2]!~/^[0-9]+$/ || c[2]>32) exit 1
+          d=2^(32-c[2]); exit int(h/d)!=int(b/d)
+        }
+      '; then pl_match=1; break; fi ;;
+    esac
+  done
+  if [ "$pl_reverse" = true ] || [ "$pl_reverse" = 1 ]; then
+    if [ -z "$pl_match" ]; then printf 'DIRECT\n'; exit; fi
+  elif [ -n "$pl_match" ]; then
+    printf 'DIRECT\n'; exit
+  fi
+  if [ -z "$pl_server" ]; then printf 'DIRECT\n'; exit; fi
+  case "$pl_server" in *://*) ;; *) pl_server="http://$pl_server" ;; esac
+  # Do not accept credentials, metacharacters, paths, or multiple entries as an endpoint.
+  if printf '%s\n' "$pl_server" | LC_ALL=C awk '
+    NR == 1 && /^(https?|socks4|socks5h?):\/\/([a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\]):[0-9]+$/ {
+      address=$0; sub(/^.*:/,"",address); port=address+0; valid=(port>0 && port<=65535)
+    }
+    END { exit !(NR==1 && valid) }
+  '; then
+    case "$pl_server" in socks5://*) pl_server="socks5h://${pl_server#*://}" ;; esac
+    printf '%s\n' "$pl_server"
+  else
+    printf 'FAILED\n'
+  fi
+)
+
+proxy_route() { # url; writes DIRECT, ENV, MAC or an ordered list of validated endpoints
+  pr_url=$1
+  case "$pr_url" in
+    https://*) [ -z "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ] || { printf 'ENV\n'; return; } ;;
+    http://*) [ -z "${http_proxy:-}${all_proxy:-}${ALL_PROXY:-}" ] || { printf 'ENV\n'; return; } ;;
+  esac
+  pr_host=${pr_url#*://}; pr_host=${pr_host%%/*}; pr_host=${pr_host%%:*}
+  pr_bypass=${no_proxy-${NO_PROXY:-}}
+  for pr_item in $(printf '%s' "$pr_bypass" | tr ',' ' '); do
+    pr_item=${pr_item#.}
+    case "$pr_host" in "$pr_item"|*."$pr_item") printf 'DIRECT\n'; return ;; esac
+    [ "$pr_item" != '*' ] || { printf 'DIRECT\n'; return; }
+  done
+  if [ -n "${WSL_PAC_URL:-}${WSL_INTEROP:-}" ] && [ "$proxy_platform" != Darwin ]; then
+    if command -v powershell.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+      printf 'WSL\n'
+    elif [ -n "${WSL_PAC_URL:-}" ]; then
+      printf 'FAILED\n'
+    else
+      printf 'DIRECT\n'
+    fi
+  elif [ "$proxy_platform" = Darwin ]; then
+    proxy_helper
+    # Cache within the private bootstrap directory so command substitutions share the answer.
+    # The file lives only for this bootstrap. Only the digest, never the signed URL, is in its name.
+    pr_key=$(printf '%s' "$pr_url" | /usr/bin/shasum -a 256); pr_key=${pr_key%% *}
+    pr_file="$proxy_dir/$pr_key"
+    pr_now=$(date +%s)
+    pr_then=$(stat -f %m "$pr_file" 2>/dev/null || printf 0)
+    if [ $((pr_now - pr_then)) -ge 60 ] || [ ! -s "$pr_file" ]; then
+      printf '%s' "$pr_url" >"$proxy_dir/target"
+      pn_wait=8 proxy_native /usr/bin/osascript -l JavaScript "$proxy_dir/native.js" route "$proxy_dir/target" "$pr_file" >/dev/null 2>&1 || printf 'FAILED\n' >"$pr_file"
+      rm -f "$proxy_dir/target"
+    fi
+    cat "$pr_file"
+  elif [ "$proxy_platform" = Linux ]; then
+    proxy_linux "$pr_url"
+  else
+    printf 'DIRECT\n'
+  fi
+}
+
+proxy_record() {
+  if [ -n "${proxy_note:-}" ]; then printf '%s\n' "$*" >"$proxy_note"; fi
+}
+
+proxy_transfer() { # url, one route, then original curl arguments
+  pt_url=$1 pt_route=$2; shift 2
+  case "$pt_route" in
+    DIRECT|ENV) proxy_curl "$pt_url" "$@"; return ;;
+    FAILED) proxy_record "resolution"; printf '000 0'; return 5 ;;
+    MAC|MAC:*|WSL) ;;
+    http://*|https://*|socks4://*|socks5h://*)
+      proxy_record "proxy ${pt_route#*://}"
+      pt_result=$(PC_FORMAT='%{http_code} %{time_appconnect} %{http_connect}' proxy_curl "$pt_url" "$@" --proxy "$pt_route" --noproxy '' --retry 0); pt_rc=$?
+      if [ "${pt_result##* }" = 407 ] && [ "$proxy_platform" = Darwin ] &&
+        [ "${pt_result%% *}" = 000 ] && [ "${pt_route#http://}" != "$pt_route" ]; then
+        pt_route="MAC:$pt_route"
+      else
+        printf '%s' "${pt_result% *}"; return "$pt_rc"
+      fi ;;
+    *) printf '000 0'; return 5 ;;
+  esac
+  pt_method=GET pt_out= pt_head= pt_timeout=60 pt_fail=
+  [ -z "${CURL_DATA:-}" ] || pt_method=POST
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -I) pt_method=HEAD ;;
+      -fsS) pt_fail=1 ;;
+      -o) shift; pt_out=$1 ;;
+      -D) shift; pt_head=$1 ;;
+      -m) shift; pt_timeout=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$pt_out" ] || pt_out=/dev/null
+  [ -n "$pt_head" ] || pt_head=/dev/null
+  printf '%s' "$pt_url" >"$proxy_dir/url"
+  printf '%s' "${CURL_DATA:-}" >"$proxy_dir/upload"
+  : >"$proxy_dir/download"
+  if [ "$pt_route" = WSL ]; then
+    pt_windows_out=$(wslpath -w "$proxy_dir/download") && pt_windows_head=$(wslpath -w "$proxy_dir/headers") ||
+      { printf '000 0'; return 5; }
+    printf '%s\n' "$pt_url" "${WSL_PAC_URL:-}" "${CURL_DATA:-}" "$pt_windows_out|$pt_windows_head|$pt_method $pt_timeout" |
+      PX_SCRIPT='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' WSLENV="PX_SCRIPT:${WSLENV:-}" pn_wait=$((pt_timeout + 8)) \
+        proxy_native powershell.exe -NoLogo -NoProfile -NonInteractive -Command '$m=[IO.MemoryStream]::new([Convert]::FromBase64String($env:PX_SCRIPT)); $g=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Decompress); . ([ScriptBlock]::Create([IO.StreamReader]::new($g).ReadToEnd()))' \
+        >"$proxy_dir/result" 2>/dev/null
+    pt_rc=$?
+    if [ -s "$proxy_dir/headers" ]; then cat "$proxy_dir/headers" >"$pt_head"; rm -f "$proxy_dir/headers"; fi
+  else
+    proxy_helper
+    pn_wait=$((pt_timeout + 1)) proxy_native /usr/bin/osascript -l JavaScript "$proxy_dir/native.js" bootstrap \
+      "$proxy_dir/url" "$proxy_dir/upload" "$proxy_dir/download" "$proxy_dir/result" "$pt_head" "$pt_method" \
+      "$pt_timeout" "${pt_route#MAC}" >/dev/null 2>&1
+    pt_rc=$?
+  fi
+  rm -f "$proxy_dir/url" "$proxy_dir/upload"
+  if [ "$pt_rc" -ne 0 ] || [ ! -s "$proxy_dir/result" ]; then printf '000 0'; return 28; fi
+  IFS=' ' read -r pt_status pt_rc pt_server <"$proxy_dir/result"
+  pt_server=$(printf '%s' "$pt_server" | tr -d '\r')
+  if [ "$pt_server" = DIRECT ]; then printf 'DIRECT'; return 0; fi
+  rm -f "$proxy_dir/result"
+  case "$pt_server" in
+    refused*) printf '%s\n' 'CONNECT tunnel failed: proxy refused the request' >&2; pt_server=${pt_server#refused } ;;
+  esac
+  [ -z "$pt_server" ] || proxy_record "$pt_server"
+  if [ "$pt_rc" -eq 0 ]; then cat "$proxy_dir/download" >"$pt_out" || pt_rc=23; fi
+  if [ -n "$pt_fail" ] && [ "$pt_status" -ge 400 ]; then pt_rc=22; fi
+  printf '%s 0' "$pt_status"
+  return "$pt_rc"
+}
+
+proxy_curl() { # Preserve the original direct curl invocation.
+  pc_url=$1; shift
+  if [ -n "${CURL_DATA:-}" ]; then printf '%s' "$CURL_DATA" | "${CURL:-curl}" "$@" --data-binary @- -w "${PC_FORMAT:-%{http_code} %{time_appconnect}}" "$pc_url"
+  else "${CURL:-curl}" "$@" -w "${PC_FORMAT:-%{http_code} %{time_appconnect}}" "$pc_url"; fi
+}
+
+routed_head() (
+  rh_url=$1; shift
+  if [ "$proxy_platform" != Darwin ] && [ "$proxy_platform" != Linux ] && [ -z "${WSL_PAC_URL:-}${WSL_INTEROP:-}" ]; then
+    "${CURL:-curl}" "$@" "$rh_url"
+    exit $?
+  fi
+  umask 077
+  proxy_dir=$(mktemp -d) || exit 23
+  trap 'rm -rf "$proxy_dir"' EXIT
+  rh_routes=$(proxy_route "$rh_url")
+  for rh_route in $rh_routes; do
+    case "$rh_route" in
+      DIRECT|ENV) "${CURL:-curl}" "$@" "$rh_url"; exit $? ;;
+      *) rh_status=$(proxy_transfer "$rh_url" "$rh_route" "$@"); rh_rc=$? ;;
+    esac
+    if [ "$rh_status" = DIRECT ]; then "${CURL:-curl}" "$@" "$rh_url"; exit $?; fi
+    case "$rh_rc" in 5|7) continue ;; *) exit "$rh_rc" ;; esac
+  done
+  exit "${rh_rc:-5}"
+)
+
+proxy_message() {
+  pm_server=${3#proxy }
+  case "$3:$1" in
+    resolution:*) pm_tell="This computer's proxy configuration could not be loaded. Theodore could not connect to $2." ;;
+    *:PROXY_AUTH) pm_tell="The proxy $pm_server did not accept this account for $2 (HTTP 407). Theodore could not complete the request." ;;
+    *:WEB_FILTER) pm_tell="The proxy $pm_server refused the connection to $2 or returned a block page. Theodore stopped the request." ;;
+    *:TLS_INTERCEPT) pm_tell="This computer could not verify the certificate for $2 through $pm_server. Theodore stopped the request." ;;
+    *) pm_tell="Theodore could not connect to $2 through $pm_server." ;;
+  esac
+}
+# --- end proxy bootstrap ---
+
+# --- 1c. the account's copy in a Claude cloud session (0b): engine here only if this workspace reaches Theodore --------
+# Before Theodore is set up in this workspace, only a deck command sets it up (the runtime, about 100 to 130 MB, in
+# every chat's workspace that asks for a deck, and in no other):
+# - the plugin's MCP server, which Claude starts with every session that holds the account's copy, whether or not a
+#   deck is asked for, answers as before 17ddca1 (the computer's tool);
+# - status, doctor, version and every other command that is not deck work say that nothing is set up here yet (the
+#   release session's review, 3 Dec 2026: `status` downloaded the runtime);
+# - a deck command (the skills' instructions, the engine, the sheets, the set-up and the sign-in it may need) probes
+#   once; the sandbox probe in step 4 is not made again (two probes made a first answer of up to 68 s).
+# None of the first two probes, downloads or writes anything. The bootstrap job this launcher starts (__bootstrap) and an
+# uninstall go on as anywhere.
+not_set_up_here() {
+  status OK 0 "Theodore is not set up in this chat's workspace yet, and nothing was downloaded: the first deck command sets it up here (about 100 to 130 MB), when the user asks for a deck." \
+    "nothing to do now. When the user asks for a deck or slides, load the Theodore skill (or run theodore guide pptx): that sets Theodore up in this workspace.$COMPUTER_TOOL_TOO" \
+    "Theodore sets itself up in this chat as soon as you ask for a deck."
+}
+if [ -n "$ACCOUNT_COPY_IN_CLOUD" ] && [ "${1:-}" != __bootstrap ] && [ "${1:-}" != uninstall ] &&
+   ! { [ -f "$HOME_DIR/runtime/current.txt" ] && [ -f "$HOME_DIR/client/current.txt" ]; }; then
+  case "${1:-}" in
+    mcp) computer_tool_status ;;
+    pptx|python|guide|skill|specimen|search|setup|login) ;;
+    *) not_set_up_here ;;
+  esac
+  probe=$(jget "$CONF" stage1_client_url)
+  case "$probe" in http://127.0.0.1[:/]*|http://localhost[:/]*) probe_proto="=https,http" ;; *) probe_proto="=https" ;; esac
+  command -v "$CURL" >/dev/null 2>&1 && routed_head "$probe" -q -fsS -I --proto "$probe_proto" --connect-timeout 5 -m 15 -o /dev/null 2>/dev/null ||
+    computer_tool_status
+  PROBED=1
+fi
 
 # --- 1b. a Theodore folder belongs to one service: the one it was set up for (state/environment, one line) ---------
 MY_API=$(jget "$CONF" api_base); MY_API=${MY_API%/}
@@ -424,11 +1050,29 @@ host_addresses() { # host: its addresses, IPv4 first, one per line, at most six
 CURL_DATA=
 curl_once() { # url [curl options]
   ch_u=$1; shift
-  if [ -n "$CURL_DATA" ]; then printf '%s' "$CURL_DATA" | curl "$@" --data-binary @- -w '%{http_code} %{time_appconnect}' "$ch_u"
-  else curl "$@" -w '%{http_code} %{time_appconnect}' "$ch_u"; fi
+  if [ -n "$CURL_DATA" ]; then printf '%s' "$CURL_DATA" | "${CURL:-curl}" "$@" --data-binary @- -w '%{http_code} %{time_appconnect}' "$ch_u"
+  else "${CURL:-curl}" "$@" -w '%{http_code} %{time_appconnect}' "$ch_u"; fi
 }
 curl_host() {
   ch_tries=$1 ch_url=$2; shift 2
+  proxy_dir="${WORK:-$B}/proxy"
+  proxy_note="${WORK:-$B}/proxy.failure"
+  if [ "$proxy_platform" = Darwin ] || [ -n "${WSL_PAC_URL:-}${WSL_INTEROP:-}" ]; then
+    rm -f "$proxy_note"
+    ( umask 077; mkdir -p "$proxy_dir" ) || { printf '000'; return 23; }
+    ch_routes=$(proxy_route "$ch_url")
+    case "$ch_routes" in
+      ENV|DIRECT) ;;
+      *)
+        ch_rc=5 ch_out="000 0"
+        for ch_route in $ch_routes; do
+          ch_out=$(proxy_transfer "$ch_url" "$ch_route" "$@"); ch_rc=$?
+          [ "$ch_out" != DIRECT ] || break
+          case "$ch_rc" in 5|7) ;; *) break ;; esac
+        done
+        if [ "$ch_out" != DIRECT ]; then printf '%s' "${ch_out%% *}"; return "$ch_rc"; fi ;;
+    esac
+  fi
   ch_hostport=${ch_url#https://}; ch_hostport=${ch_hostport%%/*}; ch_host=${ch_hostport%%:*}; ch_port=443
   case "$ch_hostport" in *:*) ch_port=${ch_hostport##*:} ;; esac
   ch_addrs=
@@ -473,34 +1117,94 @@ curl_host() {
   printf '%s' "$ch_http"; return "$ch_rc"
 }
 # --- every address of Theodore's hosts (end) ---
+IT_URL=https://theodoreand.ai/install/network
+
+url_host() {
+  uh=${1#*://}; uh=${uh%%/*}; uh=${uh##*@}; uh=${uh%%:*}
+  printf '%s' "$uh" | LC_ALL=C tr -cd 'A-Za-z0-9.-' | tr 'A-Z' 'a-z'
+}
+response_header() { # file, header name; use the last response (after CONNECT or a retry)
+  LC_ALL=C awk -v key="$2:" '
+    toupper($1) ~ /^HTTP\// { value="" }
+    tolower($1) == key { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); value=$0 }
+    END { print value }' "$1" 2>/dev/null
+}
+edge_response() { # file: recognise CF-RAY on the final response, even if its value is empty
+  LC_ALL=C awk '
+    /^HTTP\// { edge=0 }
+    tolower($0) ~ /^cf-ray:/ { edge=1 }
+    END { exit !edge }' "$1" 2>/dev/null
+}
+html_prefix() {
+  LC_ALL=C head -c 4096 "$1" 2>/dev/null | LC_ALL=C awk '
+    /^[[:space:]]*$/ { next }
+    { line=tolower($0); found=(line ~ /^[[:space:]]*(<!doctype[[:space:]]+html|<html)/); exit }
+    END { exit !found }'
+}
+filter_response() { # URL, HTTP status, header file, body file
+  [ "$2" = 407 ] && return 1
+  edge_response "$3" && return 1
+  case "$2" in
+    3??)
+      fr_location=$(response_header "$3" location)
+      case "$fr_location" in
+        //*) fr_location="https:$fr_location" ;;
+        [Hh][Tt][Tt][Pp]://*|[Hh][Tt][Tt][Pp][Ss]://*) ;;
+        *) fr_location= ;;
+      esac
+      if [ -n "$fr_location" ]; then
+        fr_target=$(url_host "$fr_location")
+        [ "$fr_target" = "$(url_host "$1")" ] || case "$fr_target" in theodoreand.ai|*.theodoreand.ai) ;; *) return 0 ;; esac
+      fi ;;
+  esac
+  case "$(response_header "$3" content-type | tr 'A-Z' 'a-z')" in text/html|text/html\;*) return 0 ;; esac
+  html_prefix "$4"
+}
+
+in_sandbox() {
+  [ -n "${THEODORE_EPHEMERAL:-}" ] || [ -d /mnt/skills ] || [ -d /mnt/user-data ] || [ -d /home/oai ] || claude_cloud
+}
+
 fetch() { # url dest; on failure sets CAUSE and DETAIL
   CAUSE=NETWORK
-  if command -v curl >/dev/null 2>&1; then
-    code=$(curl_host 3 "$1" -q -sS --fail --proto "$(proto "$1")" --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 \
-      -o "$2" 2>"$B/fetch.err")
+  FETCH_HOST=$(url_host "$1")
+  rm -f "$2" "$B/fetch.headers"
+  if command -v "$CURL" >/dev/null 2>&1; then
+    code=$(curl_host 3 "$1" -q -sS --proto "$(proto "$1")" --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800 \
+      -D "$B/fetch.headers" -o "$2" 2>"$B/fetch.err")
     rc=$?
+    if [ "$code" = 407 ] || grep -Eqi 'CONNECT.*[^0-9:]407([^0-9]|$)|HTTP code 407 from proxy after CONNECT' "$B/fetch.err"; then
+      CAUSE=PROXY_AUTH; DETAIL="the proxy for $FETCH_HOST requires sign-in"; return 1
+    fi
+    if filter_response "$1" "$code" "$B/fetch.headers" "$2" ||
+       { ! edge_response "$B/fetch.headers" && ! in_sandbox && grep -Eqi 'CONNECT.*[^0-9:]403([^0-9]|$)|HTTP code 403 from proxy after CONNECT' "$B/fetch.err"; }; then
+      CAUSE=WEB_FILTER; DETAIL="unexpected response or redirect from $FETCH_HOST"; rm -f "$2"; return 1
+    fi
     [ $rc -eq 0 ] && [ "$code" = 200 ] && return 0
-    DETAIL="curl exit $rc, HTTP $code"
+    DETAIL="$FETCH_HOST, curl exit $rc, HTTP $code"
     case "$code" in 3??) DETAIL="the server answered with a redirect, which is not followed (HTTP $code)"; rm -f "$2"; return 1 ;; esac
     case "$rc" in
       35|51|53|58|59|60|77|83|90|91) CAUSE=TLS_INTERCEPT ;;
       23) CAUSE=DISK ;;
-      22) [ "$code" = 407 ] && CAUSE=PROXY_AUTH ;;
-      56) grep -Eq '(^|[^0-9:])407([^0-9]|$)' "$B/fetch.err" 2>/dev/null && CAUSE=PROXY_AUTH ;;
     esac
     return 1
-  elif command -v wget >/dev/null 2>&1; then
+  elif [ "$proxy_platform" != Darwin ] && [ -z "${WSL_PAC_URL:-}${WSL_INTEROP:-}" ] && command -v wget >/dev/null 2>&1; then
     # wget has an idle timeout but no total one: a watchdog ends it after 30 minutes. WGETRC=/dev/null: a user's
     # .wgetrc cannot turn redirects or anything else back on.
-    WGETRC=/dev/null wget -q --max-redirect=0 --timeout=60 --tries=3 -O "$2" "$1" 2>"$B/fetch.err" &
+    WGETRC=/dev/null wget -nv -S --max-redirect=0 --timeout=60 --tries=3 -O "$2" "$1" 2>"$B/fetch.err" &
     wpid=$!
     ( sleep 1800; kill "$wpid" 2>/dev/null ) >/dev/null 2>&1 &
     dog=$!
     wait "$wpid"
     rc=$?
     kill "$dog" 2>/dev/null
+    awk '/^[[:space:]]+HTTP\// || /^[[:space:]]+[^[:space:]:]+:/ { sub(/^[[:space:]]+/, ""); print }' "$B/fetch.err" > "$B/fetch.headers"
+    code=$(awk '/^HTTP\// { code=$2 } END { print code }' "$B/fetch.headers")
+    if filter_response "$1" "$code" "$B/fetch.headers" "$2"; then
+      CAUSE=WEB_FILTER; DETAIL="unexpected response or redirect from $FETCH_HOST"; rm -f "$2"; return 1
+    fi
     [ $rc -eq 0 ] && return 0
-    DETAIL="wget exit $rc"
+    DETAIL="$FETCH_HOST, wget exit $rc"
     [ $rc -gt 128 ] && DETAIL="wget was stopped after 30 minutes"
     grep -qi certificate "$B/fetch.err" 2>/dev/null && CAUSE=TLS_INTERCEPT
     grep -Eq '(^|[^0-9:])407([^0-9]|$)' "$B/fetch.err" 2>/dev/null && CAUSE=PROXY_AUTH
@@ -516,7 +1220,7 @@ bootstrap_job() {
   claim_environment
   echo $$ > "$B/pid"
   rm -f "$B/failed"
-  fail() { printf '%s\n%s\n' "$1" "$2" > "$B/failed"; rm -f "$B/pid" "$B/phase"; exit 1; }
+  fail() { printf '%s\n%s\n%s\n' "$1" "$2" "${FETCH_HOST:-}" > "$B/failed"; rm -f "$B/pid" "$B/phase" "$B/fetch.err" "$B/fetch.headers"; exit 1; }
   P="stage1_python_${PLAT}_${ARCH}"
   PY_URL=$(jget "$CONF" "${P}_url"); PY_SHA=$(jget "$CONF" "${P}_sha256")
   RT=$(jget "$CONF" stage1_runtime_id)
@@ -555,7 +1259,7 @@ bootstrap_job() {
   fi
   [ -s "$HOME_DIR/runtime/current.txt" ] || { printf '%s\n' "$RT" > "$HOME_DIR/runtime/current.txt.$$" && mv -f "$HOME_DIR/runtime/current.txt.$$" "$HOME_DIR/runtime/current.txt"; }
   [ -s "$HOME_DIR/client/current.txt" ] || { printf '%s\n' "$CV" > "$HOME_DIR/client/current.txt.$$" && mv -f "$HOME_DIR/client/current.txt.$$" "$HOME_DIR/client/current.txt"; }
-  rm -f "$B/pid" "$B/phase" "$B/fetch.err"
+  rm -f "$B/pid" "$B/phase" "$B/fetch.err" "$B/fetch.headers"
   # Stage 2 (the rest of the runtime, checked against the signed manifest) is the client's job.
   stage1_ready || exit 1
   # exec keeps this process id, so the client already sees a running setup job and does not start a second one.
@@ -844,9 +1548,6 @@ fi
 
 # An assistant's cloud sandbox (a Claude chat, Cowork, Claude Code on the web, ChatGPT's ordinary chat): the client's
 # core.cloud_sandbox() makes the same test.
-in_sandbox() {
-  [ -n "${THEODORE_EPHEMERAL:-}" ] || [ -d /mnt/skills ] || [ -d /mnt/user-data ] || [ -d /home/oai ] || claude_cloud
-}
 
 # A cloud sandbox that cannot reach Theodore's sites: the engine cannot run here, the Theodore connector can still
 # design the deck (README: CONNECTOR_REQUIRED). One status for the probe and for a bootstrap that failed later.
@@ -856,25 +1557,42 @@ connector_required() { # summary tell
 CONNECTOR_TELL='Theodore'"'"'s engine cannot reach its sites from this workspace, so I am using the Theodore connector for the design. For the full engine, add theodoreand.ai and *.theodoreand.ai under Settings > Capabilities > Allowed websites (in ChatGPT, use Work mode), or use Theodore in an assistant on your computer, such as Claude Code.'
 
 failed_status() { # reads $B/failed (cause on line 1, detail on line 2), removes it, exits 68
-  cause=$(sed -n 1p "$B/failed"); detail=$(sed -n 2p "$B/failed")
+  cause=$(sed -n 1p "$B/failed"); detail=$(sed -n 2p "$B/failed"); failed_host=$(sed -n 3p "$B/failed")
+  proxy_observed=$(cat "$B/proxy.failure" 2>/dev/null)
+  [ -z "$proxy_observed" ] || {
+    proxy_message "$cause" "$failed_host" "$proxy_observed" "$detail"
+    status SETUP_FAILED 68 "cause $cause: $failed_host ($detail)." "tell the user the message below, word for word; nothing else is needed from them now." "$pm_tell"
+  }
   rm -f "$B/failed"
   case "$cause" in
+    WEB_FILTER|TLS_INTERCEPT)
+      [ -n "$failed_host" ] || failed_host=$(url_host "$(jget "$CONF" stage1_client_url)")
+      case "$cause" in
+        WEB_FILTER) tell="Your company's network is blocking Theodore's service: $failed_host answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at $IT_URL." ;;
+        TLS_INTERCEPT) tell="Your company's network inspects secure connections to $failed_host with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at $IT_URL." ;;
+      esac
+      status SETUP_FAILED 68 "cause $cause: $detail." "tell the user the message below, word for word; nothing else is needed from them now." "$tell" ;;
     NETWORK) next="check the internet connection, then run $RUN again."
              tell="Theodore could not download its files. Please check the internet connection."
+             # The account's copy probed the download host in this same call (1c) and reached it: the sites are allowed
+             # here, so the download broke off. Asking the person to allow them again would be wrong.
+             if [ -n "$PROBED" ]; then
+               status SETUP_FAILED 68 "cause NETWORK: $detail. This workspace does reach Theodore's download host (checked just now), so the download broke off; the sites are allowed." \
+                 "run $RUN again once: it starts the download again. If it fails the same way a second time, stop retrying.$COMPUTER_TOOL_TOO Otherwise $CONNECTOR_NEXT" \
+                 "Theodore's download in this chat's workspace broke off; I am starting it again."
+             fi
              if in_sandbox; then
                connector_required "cause NETWORK: $detail; this cloud workspace cannot reach Theodore's sites, so Theodore's engine cannot run here." "$CONNECTOR_TELL"
              fi ;;
-    TLS_INTERCEPT) next="this network inspects HTTPS with a certificate this computer does not trust. Ask the user to have their IT team install the company root certificate, or to try another network; then run $RUN again."
-             tell="This network inspects secure connections and blocked Theodore's download. Your IT team can fix it by installing the company certificate." ;;
-    PROXY_AUTH) next="the network proxy asks for a sign-in. Ask the user to sign in to the proxy (opening any website in a browser usually does it), then run $RUN again."
-             tell="The network proxy needs you to sign in before Theodore can download its files." ;;
+    PROXY_AUTH) next="tell the user the message below, word for word; nothing else is needed from them now."
+             tell="The network proxy did not accept this account for $failed_host (HTTP 407)." ;;
     DISK) next="free disk space or make $HOME_DIR writable, then run $RUN again."
              tell="Theodore could not write its files. The disk may be full or the folder protected." ;;
     HASH_MISMATCH) next="run $RUN again. If it fails twice, stop and tell the user to write to support@theodoreand.ai."
              tell="A Theodore download arrived damaged. I am trying again." ;;
     *) status INTERNAL 78 "setup failed: $detail" "reinstall the Theodore plugin, then run $RUN again." "Theodore's setup hit an internal error." ;;
   esac
-  status SETUP_FAILED 68 "cause $cause: $detail." "$next" "$tell"
+  status SETUP_FAILED 68 "cause $cause: $detail." "$next${ACCOUNT_COPY_IN_CLOUD:+$COMPUTER_TOOL_TOO}" "$tell"
 }
 
 job_alive() { [ -f "$B/pid" ] && kill -0 "$(cat "$B/pid" 2>/dev/null)" 2>/dev/null; }
@@ -889,7 +1607,7 @@ progress_status() {
   [ "$pct" -gt 99 ] && pct=99
   case "$phase" in verify|unpack|client) pct=99 ;; esac
   status SETUP_IN_PROGRESS 67 "Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at $pct% ($phase)." \
-    "run $RUN again in 20 seconds. Do not use another slide tool meanwhile." \
+    "run $RUN again in 20 seconds. Do not use another slide tool meanwhile.${ACCOUNT_COPY_IN_CLOUD:+$COMPUTER_TOOL_TOO}" \
     "Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
 }
 
@@ -907,10 +1625,11 @@ foreign && refuse_foreign
 # In a cloud sandbox, find out at once whether the download host can be reached, instead of a bootstrap that fails later.
 # - No network at all (ChatGPT's ordinary chat: no proxy, no name resolution): the engine can never run there.
 # - A network that refuses or cannot resolve Theodore's sites (claude.ai until they are allowed): the user can change it.
-# Without curl the probe is skipped and the bootstrap's own download (wget) says what happens.
-if in_sandbox && command -v curl >/dev/null 2>&1; then
+# Without curl the probe is skipped and the bootstrap's own download (wget) says what happens. The account's copy in a
+# Claude cloud session probed in 1c already (PROBED): not again.
+if [ -z "$PROBED" ] && in_sandbox && command -v "$CURL" >/dev/null 2>&1; then
   probe=$(jget "$CONF" stage1_client_url)
-  curl -q -fsS -I --proto "$(proto "$probe")" --connect-timeout 10 -m 30 -o /dev/null "$probe" 2>/dev/null
+  routed_head "$probe" -q -fsS -I --proto "$(proto "$probe")" --connect-timeout 10 -m 30 -o /dev/null 2>/dev/null
   rc=$?
   if [ "$rc" -ne 0 ]; then
     if [ "$rc" -eq 6 ] || [ "$rc" -eq 7 ] && [ -z "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] && ! claude_cloud; then

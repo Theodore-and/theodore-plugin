@@ -85,7 +85,7 @@ elif verb == "apply":
 elif verb == "list":     # what a chat's run sees (mcp --for claude-desktop): folder, private home, Node's options, stdin
     print(json.dumps({"cwd": os.getcwd(), "home": os.environ.get("THEODORE_HOME"), "node_options": os.environ.get("NODE_OPTIONS"),
                       "tmp": os.environ.get("TMPDIR"), "stdin": sys.stdin.read() if not sys.stdin.isatty() else None,
-                      "script_root": os.environ.get("THEODORE_NODE_SCRIPT_ROOT"), "args": args[1:],
+                      "script_root": os.environ.get("THEODORE_NODE_SCRIPT_ROOT"), "args": args[1:], "host": os.environ.get("THEODORE_HOST"),
                       "licence_copy": (Path(os.environ.get("THEODORE_HOME", "/nonexistent")) / "state" / "entitlement.json").is_file()}))
 elif verb == "show-file":       # as `slide show` prints a block: a file's bytes, whatever its characters
     sys.stdout.buffer.write(Path(args[1]).read_bytes()); sys.stdout.buffer.flush()
@@ -342,6 +342,9 @@ class Sandbox:
             "PATH": os.pathsep.join(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) if not IS_WINDOWS else os.environ["PATH"],
             "LANG": "en_US.UTF-8",
         }
+        ps_dir = os.environ.get("THEODORE_TEST_PS_DIR")
+        if ps_dir and not IS_WINDOWS:
+            self.env["PATH"] = os.pathsep.join((ps_dir, self.env["PATH"]))
         if IS_WINDOWS:
             # The processor variables are how a batch file learns the architecture; every real session has them.
             for key in ("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA",

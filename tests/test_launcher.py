@@ -8,13 +8,14 @@ import json
 import os
 import socket
 import shutil
+import subprocess
 import stat
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
 
 
 def closed_port() -> int:
@@ -310,6 +311,17 @@ class SeveralLines(LauncherCase):
 
 
 class Failures(LauncherCase):
+    def test_a_filter_page_for_stage_one_is_not_a_checksum_failure(self):
+        self.api.cf_ray = False
+        python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
+        key = python["url"].split("/dl/", 1)[1]
+        self.api.files[key] = b" \t \r\n<!doctype html>private block text"
+        first, _, tell = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
+        self.assertIn("cause WEB_FILTER", first)
+        self.assertIn("127.0.0.1", tell)
+        self.assertIn("/install/network", tell)
+        self.assertNotIn("private block text", tell)
+
     def test_wrong_checksum_is_hash_mismatch_and_clears_for_a_retry(self):
         self.box.write_launcher_json(**{self.python_key() + "_sha256": "0" * 64})
         first, nxt, _t = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
@@ -342,7 +354,7 @@ class Failures(LauncherCase):
         self.box.write_launcher_json(**{self.python_key() + "_url": url})
         first, nxt, _t = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
         self.assertIn("cause TLS_INTERCEPT", first)
-        self.assertIn("root certificate", nxt)
+        self.assertEqual(nxt, "NEXT: tell the user the message below, word for word; nothing else is needed from them now.")
 
     def test_a_redirect_is_not_followed(self):
         python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
@@ -359,15 +371,10 @@ class Failures(LauncherCase):
         key = python["url"].split("/dl/", 1)[1]
         self.api.dl_status[key] = 407
         result = self.run_launcher("guide", "pptx")
-        import time
-        deadline = time.monotonic() + 300
-        while IS_WINDOWS and result.returncode == 67 and time.monotonic() < deadline:
-            # Windows tries its own proxy credentials (PowerShell, then BITS, two minutes at most) before it gives up
-            time.sleep(15)
-            result = self.run_launcher("guide", "pptx")
-        first, nxt, _t = self.assertStatus(result, "SETUP_FAILED", 68)
+        first, nxt, tell = self.assertStatus(result, "SETUP_FAILED", 68)
         self.assertIn("cause PROXY_AUTH", first)
-        self.assertIn("proxy", nxt)
+        self.assertIn("word for word", nxt)
+        self.assertIn("407", tell)
 
     @unittest.skipIf(IS_WINDOWS or os.geteuid() == 0, "needs POSIX permissions and a non-root user")
     def test_home_not_writable_is_disk(self):
@@ -483,7 +490,7 @@ class Failures(LauncherCase):
         launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
         cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
         before = len(self.api.requests)
-        for args in (("guide", "pptx"), ("version",), ("mcp",)):
+        for args in (("guide", "pptx"), ("pptx", "doctor"), ("mcp",)):
             with self.subTest(args=args):
                 result = self.run_launcher(*args, env=cloud, launcher=launcher)
                 self._record("Claude cloud session, the account's copy", result)
@@ -505,6 +512,136 @@ class Failures(LauncherCase):
         local = self.run_launcher("version", env={"CLAUDE_CODE_REMOTE": "", "THEODORE_BOOTSTRAP_WAIT": "1"}, launcher=launcher)
         self.assertNotIn("plugin_theodore_theodore__theodore", local.stdout)
         self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_sets_the_engine_up_in_a_claude_cloud_session_that_reaches_theodore(self):
+        # Lane chat-reach (3 Dec 2026): a Project chat on claude.ai whose account allows theodoreand.ai and *.theodoreand.ai
+        # (Settings > Capabilities > Allowed websites), the deck attached to the chat: the account's copy answered
+        # CONNECTOR_REQUIRED all the same, found no tool and the deck was made with Claude's own pptx skill. Where the
+        # workspace reaches Theodore's download host, the engine is set up here, as the connector and the install page
+        # say; the computer's tool stays named for files in the person's folders.
+        synced = self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore"
+        shutil.copytree(self.box.plugin, synced)
+        launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
+        cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
+        ready = self.run_launcher("setup", env=cloud, launcher=launcher)          # a deck command (status and the like: below)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        self.assertNotIn("CONNECTOR_REQUIRED", ready.stdout)
+        self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded here")
+        self.box.wait_jobs()
+        # while a set-up job runs, its answer still names the computer's tool for files in the person's folders
+        shutil.rmtree(self.box.home / "runtime")
+        (self.box.home / "state" / "bootstrap").mkdir(parents=True, exist_ok=True)
+        (self.box.home / "state" / "bootstrap" / "pid").write_text(str(os.getpid()))
+        _first, nxt, _tell = self.assertStatus(self.run_launcher("guide", "pptx", env=cloud, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+        self.assertIn("run the same command again in 20 seconds", nxt)
+        self.assertIn("not attached to this chat", nxt)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        (self.box.home / "state" / "bootstrap" / "pid").unlink()
+
+    # The release session's review of 17ddca1 (3 Dec 2026): four faults of the account's copy in a cloud session.
+    CLOUD = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
+
+    def synced_copy(self) -> Path:
+        synced = self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore"
+        shutil.copytree(self.box.plugin, synced)
+        return synced
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_keeps_the_computers_tool_when_stage_one_ends_inside_the_wait(self):
+        # Stage 1 in within the launcher's 20 s: the client answers (its own set-up status for stage 2), and that answer
+        # named no computer's tool.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        for part in self.api.runtime["parts"]:
+            if part["part"] != "python":
+                self.api.dl_delays[part["url"].split("/dl/", 1)[1]] = 10
+        first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+        self.assertNotIn("the first part is at", first, "the client's answer, after stage 1")
+        self.assertIn("not attached to this chat", nxt)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        # the stable copy, which Theodore's own statuses name in a cloud workspace, says the same
+        stable = self.box.home / "bin" / "theodore"
+        _first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=stable), "SETUP_IN_PROGRESS", 67)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        self.api.dl_delays.clear()
+        self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_a_download_that_broke_off_in_the_accounts_copy_says_what_failed_and_names_the_computers_tool(self):
+        # The probe reached the download host in this same call, so the sites are allowed: "allow theodoreand.ai" was wrong,
+        # and the computer's tool was no longer named.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        failed = self.box.home / "state" / "bootstrap" / "failed"
+        failed.parent.mkdir(parents=True, exist_ok=True)
+        failed.write_text("NETWORK\nthe Python runtime could not be downloaded (curl exit 56, HTTP 000)\n")
+        first, nxt, tell = self.assertStatus(self.run_launcher("guide", "pptx", env=self.CLOUD, launcher=launcher), "SETUP_FAILED", 68)
+        self.assertIn("the Python runtime could not be downloaded (curl exit 56, HTTP 000)", first)
+        self.assertIn("does reach Theodore's download host", first)
+        self.assertTrue(nxt.startswith("NEXT: run the same command again once: it starts the download again."), nxt)
+        self.assertIn("plugin_theodore_theodore__theodore", nxt)
+        self.assertIn("theodore_begin", nxt)
+        self.assertIn("broke off", tell)
+        for text in (first, nxt, tell):
+            self.assertNotIn("Allowed websites", text)
+            self.assertNotIn("cannot reach", text)
+        self.assertFalse(failed.exists(), "read once")
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_probes_the_download_host_once(self):
+        # Two probes (15 s and 30 s at most) and the 23 s wait made a first answer of up to 68 s.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        ready = self.run_launcher("setup", env=self.CLOUD, launcher=launcher)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        heads = [r for r in self.api.requests if r["method"] == "HEAD" and r["path"].startswith("/dl/client/")]
+        self.assertEqual(len(heads), 1, heads)
+        self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_downloads_nothing_for_the_mcp_server_claude_starts_with_the_session(self):
+        # Claude starts the plugin's MCP server (.mcp.json) with every session that holds the account's copy, a deck asked
+        # for or not: since 17ddca1 that start downloaded the runtime (100 to 130 MB) into every chat's workspace.
+        synced = self.synced_copy()
+        launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
+        entry = synced / "scripts" / "theodore"         # the plugin's MCP entry, as Claude starts it
+        for target, args in ((launcher, ("mcp",)), (entry, ("mcp", "--plugin-root", str(synced)))):
+            with self.subTest(entry=" ".join(args)):
+                result = self.run_launcher(*args, env={**self.CLOUD, "CLAUDE_CODE_ENTRYPOINT": "remote"}, launcher=target)
+                first, nxt, _tell = self.assertStatus(result, "CONNECTOR_REQUIRED", 74)
+                self.assertIn("plugin_theodore_theodore__theodore", nxt)
+                self.assertEqual(self.api.requests, [], "nothing probed or downloaded")
+                self.assertFalse(self.box.home.exists(), "nothing written")
+        # the first deck command sets the engine up
+        ready = self.run_launcher("setup", env=self.CLOUD, launcher=launcher)
+        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded now")
+        self.box.wait_jobs()
+
+    @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")
+    def test_the_accounts_copy_downloads_nothing_for_a_command_that_is_not_deck_work(self):
+        # The release session's review (3 Dec 2026): `status`, `doctor` or any command but the MCP server's started the
+        # 100 to 130 MB download in a chat's workspace. Only deck work sets Theodore up there.
+        launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
+        for args in (("status",), ("doctor",), ("version",), ("whoami",), ("prefs", "list"), ("hosts", "register"), ()):
+            with self.subTest(args=" ".join(args) or "(none)"):
+                first, nxt, tell = self.assertStatus(self.run_launcher(*args, env=self.CLOUD, launcher=launcher), "OK", 0)
+                self.assertIn("not set up in this chat's workspace yet, and nothing was downloaded", first)
+                self.assertIn("When the user asks for a deck or slides, load the Theodore skill", nxt)
+                self.assertIn("plugin_theodore_theodore__theodore", nxt)
+                self.assertIn("as soon as you ask for a deck", tell)
+                self.assertEqual(self.api.requests, [], "nothing probed or downloaded")
+                self.assertFalse(self.box.home.exists(), "nothing written")
+        loaded = self.run_launcher("skill", "pptx", env=self.CLOUD, launcher=launcher)      # the skill's own load: deck work
+        self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
+        self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded now")
+        self.box.wait_jobs()
+
+    def test_the_launcher_and_the_client_name_the_computers_tool_in_the_same_words(self):
+        import re
+        from theodore_client import core
+        text = (self.box.plugin / "skills" / "pptx" / "scripts" / "theodore").read_text(encoding="utf-8")
+        said = re.search(r'^COMPUTER_TOOL_TOO="((?:[^"\\]|\\.)*)"$', text, re.M)
+        self.assertIsNotNone(said)
+        self.assertEqual(said.group(1).replace('\\"', '"'), core.COMPUTER_TOOL_TOO)
 
     @unittest.skipIf(IS_WINDOWS, "a POSIX sh launcher test")
     def test_a_download_that_failed_says_connector_in_a_sandbox_and_check_the_connection_on_a_laptop(self):
@@ -595,13 +732,30 @@ class Failures(LauncherCase):
             (fake / name).chmod(0o755)
         env = {"PATH": f"{fake}{os.pathsep}{self.box.env['PATH']}"}
         keychain = None
+        stand_in = False
         if sys.platform == "darwin":
             keychain = self.box.tmp / "test.keychain-db"
-            subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychain)], check=True, capture_output=True)
-            self.addCleanup(lambda: subprocess.run(["/usr/bin/security", "delete-keychain", str(keychain)], capture_output=True))
             account = "installation-" + hashlib.sha256(str(self.box.home).encode()).hexdigest()[:12]
-            subprocess.run(["/usr/bin/security", "add-generic-password", "-a", account, "-s", "ai.theodoreand.theodore", "-w", "x", str(keychain)],
-                           check=True, capture_output=True)
+            created = subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychain)], capture_output=True)
+            if created.returncode == 0:
+                self.addCleanup(lambda: subprocess.run(["/usr/bin/security", "delete-keychain", str(keychain)], capture_output=True))
+                subprocess.run(["/usr/bin/security", "add-generic-password", "-a", account,
+                                "-s", "ai.theodoreand.theodore", "-w", "x", str(keychain)], check=True, capture_output=True)
+            elif created.returncode == 50:
+                # A managed session can lack keychain creation. Exercise the same delete arguments against a private item.
+                stand_in = True
+                security = fake / "security"
+                security.write_text(
+                    '#!/bin/sh\n'
+                    '[ "$1:$2:$4:$5:$6" = "delete-generic-password:-a:-s:ai.theodoreand.theodore:$THEODORE_TEST_KEYCHAIN" ] || exit 1\n'
+                    '[ "$3" = "$THEODORE_TEST_ACCOUNT" ] || exit 44\n'
+                    'rm -f "$6"\n'
+                )
+                security.chmod(0o755)
+                keychain.write_text("fixture item")
+                env.update(THEODORE_TEST_SECURITY=str(security), THEODORE_TEST_ACCOUNT=account)
+            else:
+                created.check_returncode()
             env["THEODORE_TEST_KEYCHAIN"] = str(keychain)
         first, nxt, _t = self.assertStatus(self.run_launcher("uninstall", env=env), "RETRY", 75)
         self.assertIn(str(settings), first, "the settings entries it cannot take back without Python are named")
@@ -614,7 +768,9 @@ class Failures(LauncherCase):
         self.assertFalse(current.exists())
         self.assertEqual([p.relative_to(self.box.home).as_posix() for p in self.box.home.rglob("*")], ["state", "state/host-settings.json"],
                          "only the record of the settings it could not take back stays")
-        if keychain:
+        if stand_in:
+            self.assertFalse(keychain.exists(), "the fixture item was deleted with the expected keychain arguments")
+        elif keychain:
             found = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "ai.theodoreand.theodore", str(keychain)], capture_output=True)
             self.assertNotEqual(found.returncode, 0, "the keychain item is gone")
 
@@ -1009,13 +1165,32 @@ class Failures(LauncherCase):
         state.mkdir(parents=True)
         other = "https://api.other.example.test"
         (state / "environment").write_text(other + "\n")
-        log = self.box.tmp / "security.log"
+        started = self.box.tmp / "security-started"
+        started.mkdir()
         fake = self.box.tmp / "fake-security"
-        fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexit 0\n')
+        fake.write_text(f'#!/bin/sh\necho "$*" > "{started}/$$"\nexit 0\n')
         fake.chmod(0o755)
-        self.assertStatus(self.run_launcher("uninstall", env={"THEODORE_TEST_SECURITY": str(fake)}), "OK", 0)
+        fakebin = self.box.tmp / "fakebin"
+        fakebin.mkdir()
+        sleep = fakebin / "sleep"
+        # Each deletion has its own watchdog. Export spid so its sleep can wait for that fake security's marker.
+        sleep.write_text(f'''#!/bin/sh
+if [ "$*" = 10 ] && [ -n "${{spid:-}}" ]; then
+    n=0
+    while [ ! -s "{started}/$spid" ] && [ "$n" -lt 60 ]; do
+        /bin/sleep 1
+        n=$((n + 1))
+    done
+fi
+exec /bin/sleep "$@"
+''')
+        sleep.chmod(0o755)
+        env = {"THEODORE_TEST_SECURITY": str(fake), "PATH": f"{fakebin}{os.pathsep}{self.box.env['PATH']}", "spid": ""}
+        self.assertStatus(self.run_launcher("uninstall", env=env, timeout=100), "OK", 0)
         expected = "installation-" + hashlib.sha256(f"{self.box.home}\n{other}".encode()).hexdigest()[:12]
-        self.assertIn(f"-a {expected} ", log.read_text(), "the item of the service the folder belongs to is deleted")
+        calls = "".join(marker.read_text() for marker in started.iterdir())
+        self.assertIn(f"delete-generic-password -a {expected} ", calls,
+                      "the item of the service the folder belongs to is deleted")
 
     def test_uninstall_without_python_removes_the_work_folder(self):
         """0.5.12: the launcher's own uninstall (no Theodore Python) left work\\, with each workspace's outline."""
@@ -1078,6 +1253,115 @@ class Failures(LauncherCase):
         self.assertEqual(foreign.read_text(), "not Theodore's")
 
 
+class BootstrapNetworkContract(unittest.TestCase):
+    def test_windows_revocation_retry_is_scoped_to_the_two_schannel_errors(self):
+        paths = (
+            ROOT / "install" / "install.cmd",
+            ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore.cmd",
+        )
+        for path in paths:
+            with self.subTest(script=path.name):
+                text = path.read_text()
+                self.assertIn('set "CURL=%SYS32%\\curl.exe"', text)
+                block = text.split("\n:curl_once\n", 1)[1].split("\n:host_addresses\n", 1)[0]
+                self.assertIn('if not "%CRC%"=="35" exit /b 0', block)
+                self.assertIn('if not defined REVOCATION_ERROR exit /b 0', block)
+                self.assertIn('if defined REVOKE_TRIED exit /b 0', block)
+                self.assertIn('if not "%REVOKE_SUPPORTED%"=="1" set "REVOCATION_UNAVAILABLE=revocation"', block)
+                self.assertIn('if defined REVOCATION_UNAVAILABLE exit /b 0', block)
+                self.assertIn('call :curl_transfer %* --retry 0 --ssl-revoke-best-effort', block)
+                self.assertIn("CRYPT_E_NO_REVOCATION_CHECK", block)
+                self.assertIn("CRYPT_E_REVOCATION_OFFLINE", block)
+                self.assertNotIn("--ssl-no-revoke", text)
+                self.assertNotIn("--insecure", text)
+
+    def test_windows_classifies_curl_downloads_using_the_last_response_headers(self):
+        installer = (ROOT / "install" / "install.cmd").read_text()
+        launcher = (ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore.cmd").read_text()
+        for text in (installer, launcher):
+            with self.subTest(script=text.splitlines()[1]):
+                transfer = text.split("\n:curl_transfer\n", 1)[1].split("\n:host_addresses\n", 1)[0]
+                self.assertEqual(transfer.count('-D "%WORK%\\headers.txt"'), 2)
+                cause = text.split("\n:response_cause\n", 1)[1].split("\n:response_proxy\n", 1)[0]
+                self.assertLess(cause.index("call :edge_response"), cause.index("if defined EDGE_RESPONSE exit /b 0"))
+                self.assertLess(cause.index("if defined EDGE_RESPONSE exit /b 0"), cause.index("call :check_redirect"))
+                self.assertLess(cause.index("if defined EDGE_RESPONSE exit /b 0"), cause.index("call :html_prefix"))
+                edge = text.split("\n:edge_response\n", 1)[1].split("\n:check_redirect\n", 1)[0]
+                self.assertIn('/i /l /b /n /c:"HTTP/"', edge)
+                self.assertIn('/i /l /b /n /c:"CF-RAY:"', edge)
+                self.assertIn('GTR %LAST_RESPONSE%', edge)
+        activation = installer.split("\n:code_filter\n", 1)[1].split("\n:code_network_failed\n", 1)[0]
+        self.assertLess(activation.index("if defined EDGE_RESPONSE goto :code_network_failed"),
+                        activation.index('set "CAUSE=WEB_FILTER"'))
+        self.assertIn("sign-in (HTTP %HTTP%)", activation)
+        self.assertIn("$r.Headers['CF-RAY']", launcher)
+
+    @unittest.skipIf(IS_WINDOWS, "POSIX download classifier")
+    def test_sh_uses_cf_ray_only_from_the_final_download_response(self):
+        import subprocess
+        import tempfile
+
+        paths = (ROOT / "install" / "install.sh", ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore")
+        with tempfile.TemporaryDirectory() as folder:
+            headers, body = Path(folder) / "headers", Path(folder) / "answer"
+            body.write_bytes(b"<html>unavailable</html>")
+            for path in paths:
+                source = path.read_text()
+                start = source.index("IT_URL=")
+                end = source.index("\n}\n", source.index("filter_response()")) + 3
+                for extra, expected in (("cF-rAy: fake-current\r\n", 1), ("", 0)):
+                    with self.subTest(script=path.name, edge=bool(extra)):
+                        headers.write_bytes(("HTTP/2 503\r\nCF-RAY: fake-retry\r\n\r\nHTTP/2 429\r\n"
+                                             "Content-Type: text/html\r\n" + extra + "\r\n").encode())
+                        result = subprocess.run(
+                            ["sh", "-c", source[start:end] + 'filter_response https://dl.theodoreand.ai 429 "$1" "$2"\n',
+                             "test", str(headers), str(body)],
+                            capture_output=True, check=False,
+                        )
+                        self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_windows_proxy_fallback_writes_the_file_without_passthru(self):
+        text = (ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore.cmd").read_text()
+        fallback = text.split("\n:fetch_powershell\n", 1)[1].split("\n:fetch_bits\n", 1)[0]
+        self.assertIn("Invoke-WebRequest @a; exit 0 } catch", fallback)
+        self.assertNotIn("-PassThru", fallback)
+        self.assertNotIn("exit 69", fallback)
+
+    def test_windows_doctype_is_checked_on_the_file_outside_delayed_expansion(self):
+        for path in (ROOT / "install" / "install.cmd", ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore.cmd"):
+            with self.subTest(script=path.name):
+                body = path.read_text().split("\n:html_prefix\n", 1)[1]
+                line = next(line for line in body.splitlines() if "<!doctype" in line)
+                self.assertIn("findstr.exe", line)
+                self.assertIn("DisableDelayedExpansion", body.split(line, 1)[0])
+
+    @unittest.skipIf(IS_WINDOWS, "shell launcher")
+    def test_both_early_heads_use_the_routed_helper_and_direct_arguments(self):
+        text = (ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore").read_text()
+        self.assertEqual(text.count('routed_head "$probe" -q -fsS -I'), 2)
+        begin = text.index("# --- proxy bootstrap:")
+        end = text.index("# --- end proxy bootstrap ---", begin)
+        commands = text[begin:end] + """
+curl_fixture() { printf '%s\n' "$@"; }
+CURL=curl_fixture
+proxy_platform=Linux
+WSL_INTEROP= WSL_PAC_URL=
+routed_head https://download.invalid/client -q -fsS -I --proto =https --connect-timeout 5 -m 15 -o /dev/null
+"""
+        result = subprocess.run(["/bin/sh", "-c", commands], capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(result.stdout.splitlines(), [
+            "-q", "-fsS", "-I", "--proto", "=https", "--connect-timeout", "5", "-m", "15", "-o",
+            "/dev/null", "https://download.invalid/client",
+        ])
+
+    def test_macos_bootstrap_uses_inbox_curl_when_present(self):
+        for path in (ROOT / "install" / "install.sh",
+                     ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts" / "theodore"):
+            text = path.read_text()
+            self.assertIn('[ -x /usr/bin/curl ]; then CURL=/usr/bin/curl; fi', text)
+            self.assertIn('"${CURL:-curl}" "$@"', text)
+
+
 class CorporateNetwork(unittest.TestCase):
     """A network that inspects TLS, and a proxy that wants a sign-in. The trusted-certificate and proxy cases need a
     certificate in the system store and a running proxy, so they run in CI (shim.yml, job network)."""
@@ -1102,14 +1386,14 @@ class CorporateNetwork(unittest.TestCase):
         first, nxt, _tell = status_lines(result.stdout)
         self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
         self.assertIn("cause TLS_INTERCEPT", first)
-        self.assertIn("root certificate", nxt)
+        self.assertEqual(nxt, "NEXT: tell the user the message below, word for word; nothing else is needed from them now.")
         box.install_client_directly()
         api.issue_activation_code("ABCD-1234")
         client = box.run_client("login", "--code", "ABCD-1234")
         first, nxt, _tell = status_lines(client.stdout)
         self.assertEqual(client.returncode, 71, client.stdout + client.stderr)
         self.assertIn("cause TLS_INTERCEPT", first)
-        self.assertIn("root certificate", nxt)
+        self.assertEqual(nxt, "NEXT: tell the user the message below, word for word; nothing else is needed from them now.")
         self.assertEqual([r for r in api.requests if r["path"].startswith("/v1/")], [], "nothing was sent over the untrusted connection")
 
     @unittest.skipUnless(os.environ.get("THEODORE_TEST_TRUSTED_CERT"), "needs a test certificate installed in the system store (CI)")
@@ -1178,6 +1462,36 @@ class SessionStartHook(LauncherCase):
         self.assertNotIn("guide deck-design", result.stdout)
         self.assertEqual(self.feed(run(), {"session_id": "other", "source": "compact"}).stdout, "")
 
+    @unittest.skipIf(IS_WINDOWS, "the sh launcher's own check; Git Bash runs the same lines")
+    def test_a_session_the_note_does_not_hold_starts_no_python(self):
+        """A compaction or resume of a conversation that never loaded Theodore's instructions: the shell reads the note and
+        stops there. The client's cold start (12.3 s on a new user's Windows computer, 2 Dec 2026, past the hook's limit)
+        was paid each time to print nothing. A noted session still gets the client's paragraph."""
+        self.assertEqual(self.run_launcher("version").returncode, 0)
+        self.box.wait_jobs()
+        self.note("s1")
+        rt = (self.box.home / "runtime" / "current.txt").read_text().strip()
+        py = self.box.home / "runtime" / rt / "python" / "bin" / "python3"
+        real = py.with_name("python3.real")
+        marker = self.box.tmp / "python-started"
+        py.rename(real)
+        py.write_text(f'#!/bin/sh\necho started >> "{marker}"\nexec "{real}" "$@"\n')
+        py.chmod(0o755)
+
+        def restore() -> None:
+            py.unlink()
+            real.rename(py)
+        self.addCleanup(restore)
+        launcher = self.box.launcher.parent / "theodore"
+        for payload in ({"session_id": "other", "source": "compact"}, {"session_id": "s1", "source": "startup"},
+                        {"source": "compact"}, {"session_id": "a b", "source": "resume"}, {"session_id": "other", "source": "resume"}):
+            result = self.feed(["/bin/sh", str(launcher), "session-start"], payload)
+            self.assertEqual((result.returncode, result.stdout), (0, ""), payload)
+        self.assertFalse(marker.exists(), "no Python for a session the note does not hold")
+        result = self.feed(["/bin/sh", str(launcher), "session-start"], {"session_id": "s1", "source": "compact"})
+        self.assertIn("guide pptx` and read what it names", result.stdout)
+        self.assertTrue(marker.exists(), "the noted session still starts the client")
+
     @unittest.skipIf(IS_WINDOWS, "the hook's own command line in sh; Windows: test_the_hook_line_in_git_bash_and_powershell")
     def test_the_hook_line_as_claude_code_runs_it(self):
         empty = self.feed(["/bin/sh", "-c", self.hook_command()], {"session_id": "s1", "source": "compact"})
@@ -1205,7 +1519,7 @@ class SessionStartHook(LauncherCase):
         hook = hook.replace("${CLAUDE_PLUGIN_ROOT}", str(self.box.plugin).replace("\\", "/"))
         sid = "9a7d3c1e-0000-4000-8000-hook-session"
         payload = {"session_id": sid, "hook_event_name": "UserPromptSubmit", "prompt": "Build the Q3 deck"}
-        env = {**self.box.env, "CLAUDECODE": "1"}
+        env = {**self.box.env, "CLAUDECODE": "1", "CLAUDE_PLUGIN_ROOT": str(self.box.plugin).replace("\\", "/")}   # as Claude Code gives it
 
         def run():
             return subprocess.run([shell, "-c", hook], input=json.dumps(payload), env=env, capture_output=True, text=True,

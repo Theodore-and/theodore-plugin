@@ -14,6 +14,7 @@ the user made or changed since is never removed.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -21,14 +22,14 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import core
+from . import core, proxy
 
 ENTRY_NAME = "theodore"
 RECORD_KEY = "claude_desktop"
 # Set while the Claude app was not on this computer when Theodore registered itself: its entry is still owed, and is
 # written by the first command after the app's folder appears (late). Gone once the entry is written or found.
 WANTED_KEY = "claude_desktop_wanted"
-# Keys of the record that say Theodore registered itself in an assistant (commands._register_hosts): an installation
+# Keys of the record that say Theodore registered itself in an assistant (host_commands._register_hosts): an installation
 # from before WANTED_KEY whose record has one of these and no RECORD_KEY found no Claude app at its set-up.
 REGISTERED_KEYS = ("claude_registered", "codex_registered", "claude_entries", "codex_entries", "agents_skills")
 # Set when Theodore's entry was taken out on the person's word (unregister) while the record still names other
@@ -42,6 +43,25 @@ PLUGIN_NAME = "theodore"
 PLUGIN_LIST_DIR = "plugin-list"         # <the app's data folder>/plugin-list/<account>/<organisation>/plugins.json
 APP_CONFIG = "config.json"              # the app's own settings: lastKnownAccountUuid, the signed-in account
 PLUGIN_LIST_ENV = "CLAUDE_PLUGIN_LIST_FILE"
+# The claude.ai address that opens "add a plugin" with Theodore's public marketplace (GitHub) and plugin filled in (the
+# app takes it too, as claude://claude.ai/...): the same link the service gives a chat asked to set Theodore up
+# (theodore apps/worker/src/routes/marketplace.ts, CLAUDE_PLUGIN_LINK).
+PLUGIN_LINK = "https://claude.ai/customize/plugins/new?marketplace=Theodore-and%2Ftheodore-plugin&plugin=theodore"
+# The same add window in the Claude app, with Theodore's marketplace and plugin filled in.
+PLUGIN_APP_LINK = "claude://" + PLUGIN_LINK.removeprefix("https://")
+# Claude's plugin directory listing of Theodore, once Anthropic publishes it (lane catalog). While None,
+# the set-up opens the add window above; once set, the Code tab offers Claude's own card instead and
+# elsewhere the window opens the listing.
+LISTING_LINK: str | None = None
+ADD_WINDOW_FILE = "claude-add-window.json"   # in state: Theodore opened Claude's add window once, never again
+# Which add window a claude:// plugin link opens depends on the app's mode at that moment (app-rig, Windows app
+# 18.19841.1, 4 Dec 2026, no model): in Code mode, where the person is after the set-up, it is the window for this
+# computer ("Add to this computer" installs Theodore into Claude Code only and leaves the account, so the app's chats
+# never get it); in chat mode it is the account's ("Sync", then "Add Theodore", then "Continue"). claude://claude.ai/new
+# switches the app to chat mode; give Claude about 4 s after the URL handoff before sending the add link.
+CHAT_MODE_LINK = "claude://claude.ai/new"
+CHAT_MODE_OPEN_TIMEOUT_S = 10.0
+CHAT_MODE_WAIT_S = 4.0
 
 
 LEFT_MARKER = ".user-data-left."
@@ -123,7 +143,7 @@ def entry_loaded() -> bool:
     or before 0.4.x recorded it) counts as read."""
     if not entry_present():
         return False
-    record = core.read_json(core.home().state / "host-settings.json")      # commands._host_record_path()
+    record = core.read_json(core.home().state / "host-settings.json")      # host_commands._host_record_path()
     return not reopen_needed(record if isinstance(record, dict) else {})
 
 
@@ -163,6 +183,91 @@ def _lists_theodore(path: Path) -> bool:
         and str(p.get("id") or f"{PLUGIN_NAME}@").startswith(f"{PLUGIN_NAME}@") for p in plugins)
 
 
+def _signed_in_lists() -> list[Path]:
+    """The plugin lists the app wrote for its signed-in account, in every data folder it uses (account_plugin_present):
+    the app's own pointer first (CLAUDE_PLUGIN_LIST_FILE, when the app runs this as a plugin's server)."""
+    lists = []
+    given = os.environ.get(PLUGIN_LIST_ENV)
+    if given:
+        lists.append(Path(given))
+    for folder in config_dirs():
+        account = core.read_json(folder / APP_CONFIG).get("lastKnownAccountUuid")
+        if not isinstance(account, str) or not account.strip():
+            continue
+        names = {account.lower(), account[:8].lower()}
+        try:
+            accounts = [child for child in (folder / PLUGIN_LIST_DIR).iterdir() if child.is_dir() and child.name.lower() in names]
+            lists += [org / "plugins.json" for child in accounts for org in child.iterdir() if org.is_dir()]
+        except OSError:
+            continue
+    return lists
+
+
+def _theodore_rows(path: Path) -> list[dict]:
+    """The rows of a plugin list the app wrote that name Theodore's plugin, on (the test _lists_theodore makes)."""
+    value = core.read_json(path)
+    plugins = value.get("plugins") if isinstance(value, dict) else None
+    return [p for p in plugins if isinstance(p, dict) and p.get("name") == PLUGIN_NAME and p.get("enabled") is not False
+            and str(p.get("id") or f"{PLUGIN_NAME}@").startswith(f"{PLUGIN_NAME}@")] if isinstance(plugins, list) else []
+
+
+def account_plugin_version() -> str | None:
+    """The version of the copy of Theodore's plugin the app runs for its signed-in account: the rows account_plugin_present
+    counts (named theodore, from a theodore@ marketplace, on), each copy's manifest in the row's installPath; the newest
+    when the account has several (one per organisation). None when none can be read. On 3 Dec 2026 the owner's Mac held
+    copies at 0.3.4 and 0.3.8 while 0.5.13 was current: claude.ai brings a copy up to date only when its marketplace
+    syncs ("Sync automatically", on when the plugin is added through the link, or "Check for updates")."""
+    found = []
+    for path in _signed_in_lists():
+        for row in _theodore_rows(path):
+            for manifest in (".claude-plugin/plugin.json", "plugin.json"):
+                version = core.read_json(Path(str(row.get("installPath") or "")) / manifest).get("version") if row.get("installPath") else None
+                if isinstance(version, str) and core._SEMVER.match(version):
+                    found.append(version)
+                    break
+    return max(found, key=core.version_key) if found else None
+
+
+def account_plugin_from_directory() -> bool:
+    """The app's signed-in account has the copy of Theodore's plugin from Claude's plugin directory (its row's id is
+    theodore@<the directory's marketplace>, core.DIRECTORY_MARKETPLACE). Claude brings that copy up to date by itself."""
+    return any(str(row.get("id") or "") == f"{PLUGIN_NAME}@{core.DIRECTORY_MARKETPLACE}"
+               for path in _signed_in_lists() for row in _theodore_rows(path))
+
+
+# What an account's copy follows: claude.ai syncs it from Theodore's public GitHub repository, so the version it can
+# reach is the plugin manifest on that repository's main, whatever service this client is for (a staging or beta
+# client would otherwise call every copy out of date), and a staging build names no production host for it.
+# THEODORE_PUBLIC_MARKETPLACE_URL replaces it for tests (a marketplace or a plugin manifest).
+PUBLIC_MARKETPLACE = "https://raw.githubusercontent.com/Theodore-and/theodore-plugin/main/plugins/theodore/.claude-plugin/plugin.json"
+PUBLIC_VERSION_FILE = "public-plugin.json"
+PUBLIC_VERSION_TTL_S = 6 * 3600
+
+
+def public_plugin_version(timeout: float = 4.0) -> str | None:
+    """The plugin version the public marketplace names now, noted for six hours in state; None when it cannot be read
+    (offline, slow): then no copy is called out of date. Never raises."""
+    try:
+        path = core.home().state / PUBLIC_VERSION_FILE
+        noted = core.read_json(path)
+        if isinstance(noted, dict) and core.now() - float(noted.get("at") or 0) < PUBLIC_VERSION_TTL_S and noted.get("version"):
+            return str(noted["version"])
+        from . import api
+        url = os.environ.get("THEODORE_PUBLIC_MARKETPLACE_URL") or PUBLIC_MARKETPLACE
+        _status, _headers, raw = api.request("GET", url, timeout=timeout, redirects=False)
+        doc = json.loads(raw.decode("utf-8"))
+        plugins = doc.get("plugins") if isinstance(doc, dict) else None
+        version = str(((plugins[0] if plugins else {}) if isinstance(plugins, list) else doc).get("version") or "")
+        if not core._SEMVER.match(version):
+            return None
+        core.home().ensure()
+        core.write_json(path, {"version": version, "at": int(core.now())}, 0o600)
+        return version
+    except Exception as exc:  # noqa: BLE001  a sentence, never the reason a command fails
+        core.log(f"desktop: the public plugin version not read ({exc.__class__.__name__})")
+        return None
+
+
 def account_plugin_present() -> bool:
     """The Claude app's signed-in account has Theodore's plugin on this computer. Read from the app's own files, never
     asked of it (Claude 7.37095.0, read 28 Nov 2026): at each plugin sync the app writes the account's plugins it runs
@@ -193,6 +298,84 @@ def account_plugin_present() -> bool:
             if any(_lists_theodore(path) for path in lists):
                 return True
     return False
+
+
+# What a chat in the Claude app reaches today: the computer's tool, while the app is open on this computer, in this
+# computer's folders. A file attached to a chat stays in Anthropic's cloud workspace, where that tool cannot read it
+# (lane chat-reach, 3 Dec 2026); the cloud pass changes this sentence when it ships.
+CHATS_REACH = ("In the Claude app's chats and Projects it works while the app is open on this computer{update}. A file "
+               "attached to a chat is not reachable yet: name the folder it is in.")
+SYNC_STEP = ("in Claude, Plugins > Add > Manage marketplaces, then turn on Sync automatically for theodore-plugin")
+
+
+def add_window_link() -> str:
+    """The HTTPS address the person can use if Claude's window or card does not appear."""
+    return LISTING_LINK or PLUGIN_LINK
+
+
+def open_add_window(host: str | None, code_tab: bool) -> bool:
+    """Ask the system to open the Claude app's add window at the end of set-up, once per Theodore home. The app must
+    be on this computer and its account must still need the plugin. Codex and cloud sandboxes leave the link, and the
+    Code tab uses Claude's own card once the directory listing is live. Record the attempt even if the system did not
+    start the window, so the welcome can give the link and a later welcome does not try again. Never raises."""
+    try:
+        if host == "codex" or core.cloud_sandbox() or not config_dirs() or account_plugin_present():
+            return False
+        path = core.home().state / ADD_WINDOW_FILE
+        if path.exists() or (LISTING_LINK is not None and code_tab):
+            return False
+        from . import account
+        url = "claude://" + add_window_link().removeprefix("https://")
+        opened = account._open_browser(CHAT_MODE_LINK, wait_s=CHAT_MODE_OPEN_TIMEOUT_S)
+        if opened:
+            time.sleep(CHAT_MODE_WAIT_S)
+            opened = account._open_browser(url)
+        core.home().ensure()
+        core.write_atomic(path, json.dumps({"at": int(core.now()), "url": url, "opened": opened}) + "\n", 0o600)
+        return opened
+    except Exception as exc:  # noqa: BLE001  the welcome can still give the link
+        with contextlib.suppress(Exception):
+            core.log(f"desktop: the Claude app's add window attempt failed ({exc.__class__.__name__})")
+        return False
+
+
+def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
+    """What the set-up, `hosts register` and doctor tell the person about the Claude app's chats and Projects, or None
+    when the app is not on this computer. Those chats run in Anthropic's cloud; Theodore's entry in the app's file
+    reaches them only after the app is opened again, Theodore's plugin on the person's Claude account from the app's
+    next plugin sync, with no restart. So until the app's signed-in account has the plugin, the sentence carries the one
+    link that adds it (lane chat-reach: the first outside user set up in the Code tab, made his deck two hours later in
+    a Project chat, and that chat had no Theodore at all). The welcome also names the presses when it opened a window
+    or can offer Claude's card. Once the account has the plugin, the sentence says what the chats reach and how to
+    bring the account's copy up to date when it is older than the public marketplace's. Never raises."""
+    try:
+        if not config_dirs():
+            return None
+        if not account_plugin_present():
+            link = add_window_link()
+            update = ", once you add it to your Claude account: "
+            if card:
+                update += f"press Add on Theodore's card, then Continue if Claude asks ({link} if no card is shown)"
+            elif opened and LISTING_LINK is None:
+                update += ("in the Claude window that just opened, wait a few seconds, then press Sync, Add Theodore and "
+                           f"Continue ({PLUGIN_LINK} if it did not open)")
+            elif opened:
+                update += ("in the Claude window that just opened, press Add, then Continue if Claude asks "
+                           f"({LISTING_LINK} if it did not open)")
+            else:
+                return CHATS_REACH.format(update=update + link).replace(f"{link}. A file", f"{link} A file")
+            return CHATS_REACH.format(update=update)
+        if account_plugin_from_directory():
+            return CHATS_REACH.format(update="")      # Claude keeps a directory copy up to date: no step for the person
+        copy, public = account_plugin_version(), None
+        if copy:
+            public = public_plugin_version()
+        if copy and public and core.version_key(copy) < core.version_key(public):
+            return CHATS_REACH.format(update=f", once its copy on your Claude account is up to date ({SYNC_STEP})")
+        return CHATS_REACH.format(update="")
+    except Exception as exc:  # noqa: BLE001  a sentence of the welcome, not the welcome
+        core.log(f"desktop: the Claude app's chats not read ({exc.__class__.__name__})")
+        return None
 
 
 def _yield_to_plugin(record: dict, folders: list[Path]) -> list[str]:
@@ -355,7 +538,7 @@ def app_started_at() -> float | None:
         if core.IS_WINDOWS:
             # Every claude.exe, with its program file: Claude Code's own CLI is claude.exe too (~/.local/bin), and only
             # the app's count (WINDOWS W-7: the CLI alone made the install say to reopen a Claude app that was closed).
-            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+            done = subprocess.run(proxy.windows_command() + ["-Command",
                                    "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "
                                    "Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path } | ForEach-Object "
                                    "{ $_.StartTime.ToUniversalTime().ToString('o') + '|' + $_.Path }"],

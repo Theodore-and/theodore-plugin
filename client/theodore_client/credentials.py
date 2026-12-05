@@ -315,6 +315,11 @@ def _load() -> dict | None:
     return None
 
 
+def has_local_record() -> bool:
+    """Whether this home has a sign-in record, even if its secret cannot be read."""
+    return any(path.exists() for path in (_file(), _holds_marker(), _tombstone(), core.home().state / "activation.pending"))
+
+
 def delete() -> bool:
     """Remove the credential. False when the keychain item could not be deleted (it is then still there)."""
     _forget_kept()

@@ -15,7 +15,8 @@ from pathlib import Path
 
 from . import __version__, account, core, credentials, usage
 from .contract import (CHANNEL_MANIFEST_SCHEMA, ENGINE_KEEP_MAX, ENGINE_KEEP_PINNED_DAYS, ENGINE_KEEP_USED_DAYS, ENGINE_REFUSALS,
-                       PACK_ORDER, RUNTIME_MANIFEST_SCHEMA, RUNTIME_PARTS, UPDATE_CHECK_INTERVAL_S, UPDATE_CHECK_TIMEOUT_S)
+                       PACK_ORDER, RUNTIME_MANIFEST_SCHEMA, RUNTIME_PARTS, SETUP_FAILED_CAUSES, UPDATE_CHECK_INTERVAL_S,
+                       UPDATE_CHECK_TIMEOUT_S)
 from .core import IS_WINDOWS, Job, Status, quoted_launcher
 
 # Loaded when first used: an engine command's path needs neither the network nor the archives (core.LazyModule).
@@ -293,7 +294,7 @@ def fetch_runtime_manifest(runtime_id: str | None = None, timeout: float = 20.0)
     except api.ApiError as error:
         raise api.status_from(error, "runtime manifest") from None
     except api.NetworkError as error:
-        raise api.setup_failed(error.cause, f"the runtime list could not be fetched ({error.detail})") from None
+        raise api.setup_network_failed(error, "the runtime list could not be fetched") from None
     manifest = account.verify_signed(envelope, "runtime manifest", RUNTIME_MANIFEST_SCHEMA)
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", str(manifest.get("runtime_id") or "")):
         raise core.internal("the runtime manifest names a runtime id that cannot be a folder name.")
@@ -363,7 +364,7 @@ def install_runtime(job: Job | None = None, timeout: float = 20.0, runtime_id: s
                         api.download(part["url"], archive, sha256=part["sha256"], size=size or None, redirects=False,
                                      progress=(lambda pct, d=done, s=size: job.progress(f"downloading {name}", (d + s * pct / 100.0) * 100.0 / total)) if job else None)
                     except api.NetworkError as error:
-                        raise api.setup_failed(error.cause, f"the runtime part {name} could not be downloaded ({error.detail})") from None
+                        raise api.setup_network_failed(error, f"the runtime part {name} could not be downloaded") from None
                     except api.ApiError as error:
                         raise api.setup_failed("NETWORK", f"the runtime part {name} could not be downloaded (HTTP {error.http_status})") from None
                     if job:
@@ -386,7 +387,7 @@ def setup_status() -> Status:
     failed = state.get("failed")
     if failed and not job.alive():
         job.clear()
-        if failed.get("cause") in ("NETWORK", "TLS_INTERCEPT", "PROXY_AUTH", "DISK", "HASH_MISMATCH"):
+        if failed.get("cause") in SETUP_FAILED_CAUSES:
             return api.setup_failed(failed["cause"], failed.get("detail", "setup failed"))
         return core.internal(f"setup failed: {failed.get('detail', 'unknown error')}")
     if not job.alive():
@@ -397,6 +398,23 @@ def setup_status() -> Status:
                   f"Theodore is still setting up its runtime on this computer ({state.get('phase', 'starting')}, {percent}%).",
                   "run the same command again in 20 seconds. Do not use another slide tool meanwhile.",
                   "Theodore is finishing its first-time setup. This takes a few minutes; I will continue when it is ready.")
+
+
+def setup_diagnosis() -> Status | None:
+    """Report an engine download diagnosis after the runtime is already ready."""
+    job = Job("setup")
+    failed = job.read().get("failed") or {}
+    cause = failed.get("cause")
+    if cause in ("WEB_FILTER", "TLS_INTERCEPT") and not job.alive() and not current_engine():
+        return api.setup_failed(cause, failed["detail"])
+    return None
+
+
+def retry_setup_diagnosis() -> None:
+    if setup_diagnosis():
+        with core.lock("setup-retry"):
+            if setup_diagnosis():
+                Job("setup").spawn(["setup", "--job"])
 
 
 def require_runtime(wait: float = 0.0) -> str:
@@ -489,6 +507,11 @@ def save_update_state(**fields) -> None:
         core.write_json(core.home().state / "update.json", state)
 
 
+def note_heartbeat() -> bool:
+    """Record the heartbeat's time before sending it, when the state permits writes."""
+    return _save_check_state(last_heartbeat=int(core.now()))
+
+
 def nudge_update(version: str | None = None) -> bool:
     """The channel moved (a licence answer or a guide answer says so): the update check is due now, not at the next
     six-hour tick. Marks it for the service's clock (`nudge_pending`); once per version, so a failing update is not
@@ -571,7 +594,7 @@ def engine_env(directory: Path) -> dict:
     return env
 
 
-def fetch_channel_manifest(timeout: float = 20.0) -> dict:
+def fetch_channel_manifest(timeout: float = 20.0, *, record: bool = True) -> dict:
     cred = credentials.load()
     if not cred:
         raise api.sign_in_required()
@@ -579,7 +602,8 @@ def fetch_channel_manifest(timeout: float = 20.0) -> dict:
     query = {"platform": system, "arch": arch}      # the channel is the account's, decided by the server
     envelope = api.call_json("releases_manifest", bearer=cred["installation_secret"], query=query, timeout=timeout)
     manifest = account.verify_signed(envelope, "release manifest", CHANNEL_MANIFEST_SCHEMA)
-    accept_fresh("channel", manifest, "release manifest")
+    if record:
+        accept_fresh("channel", manifest, "release manifest")
     return manifest
 
 
@@ -971,24 +995,35 @@ def accept_fresh(kind: str, manifest: dict, what: str) -> None:
     the same moment get the same or a newer document. A newer one that rolls back is the server's choice. A time more
     than a day ahead of this computer's clock is not stored or applied, so one bad document cannot lock the computer
     out of every later one (and `update --reset-state` or signing in again clears what an older client stored)."""
+    with update_lock():
+        seen = _freshness_record(kind, manifest, what)
+        if seen is not None:
+            core.write_json(_manifest_times_path(), seen)
+
+
+def _manifest_times_path() -> Path:
+    return core.home().state / "manifest-times.json"
+
+
+def _freshness_record(kind: str, manifest: dict, what: str) -> dict | None:
+    """Check the issue time and prepare the replay record under the caller's update lock, if writable."""
     when = _manifest_time(manifest.get("server_time"))
     if when > core.now() + FUTURE_LIMIT_S:
         raise StaleDocument(f"the {what} is dated {manifest.get('server_time')}, more than a day ahead of this computer's clock "
                             f"({time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(core.now()))}); it was not applied", future=True)
-    path = core.home().state / "manifest-times.json"
-    with update_lock():
-        seen = core.read_json(path)
-        newest = float(seen.get(kind) or 0)
-        if when < newest:
-            raise StaleDocument(f"the {what} (server_time {manifest.get('server_time')}) is older than the one already applied here; "
-                                f"it was ignored")
-        if when > newest:
-            seen[kind] = when
-            if kind == "channel":           # what the newest document chose: an older check may still activate that
-                seen["channel_engine"] = (manifest.get("engine") or {}).get("version")
-                seen["channel_client"] = (manifest.get("client") or {}).get("version")
-                seen["channel_client_rollback"] = (manifest.get("client") or {}).get("rollback") is True
-            core.write_json(path, seen)
+    seen = core.read_json(_manifest_times_path(), strict_permissions=True)
+    newest = float(seen.get(kind) or 0)
+    if when < newest:
+        raise StaleDocument(f"the {what} (server_time {manifest.get('server_time')}) is older than the one already applied here; "
+                            f"it was ignored")
+    if when == newest:
+        return None
+    seen[kind] = when
+    if kind == "channel":           # what the newest document chose: an older check may still activate that
+        seen["channel_engine"] = (manifest.get("engine") or {}).get("version")
+        seen["channel_client"] = (manifest.get("client") or {}).get("version")
+        seen["channel_client_rollback"] = (manifest.get("client") or {}).get("rollback") is True
+    return seen
 
 
 def reset_update_state(reason: str) -> None:
@@ -1047,25 +1082,27 @@ def save_restrictions(manifest: dict) -> None:
     versions) until a newer verified manifest says otherwise. An older manifest, replayed, changes nothing. Compared
     and written under the update lock."""
     with update_lock():
-        _save_restrictions(manifest)
+        stored = update_state().get("restrictions") or {}
+        rules = _manifest_restrictions(manifest, stored)
+        if rules is not stored:
+            save_update_state(restrictions=rules)
 
 
-def _save_restrictions(manifest: dict) -> None:
-    stored = update_state().get("restrictions") or {}
+def _manifest_restrictions(manifest: dict, stored: dict) -> dict:
     when = _manifest_time(manifest.get("server_time"))
     engine = manifest.get("engine") or {}
     fresh = {"server_time": when, "kill": bool(manifest.get("kill")), "kill_message": manifest.get("kill_message"),
              "shim_min": manifest.get("shim_min"), "min_version": manifest.get("min_version"),
              "revoked": list(engine.get("revoked") or []), "offered": engine.get("version")}
     if stored and when < float(stored.get("server_time") or 0):       # an older document changes nothing
-        return
+        return stored
     if stored and when == float(stored.get("server_time") or 0):      # same instant: the stricter of the two holds
         newer = lambda a, b: a if not b or (a and core.version_key(str(a)) >= core.version_key(str(b))) else b
         fresh = {"server_time": when, "kill": bool(stored.get("kill")) or fresh["kill"],
                  "kill_message": fresh["kill_message"] or stored.get("kill_message"),
                  "shim_min": newer(fresh["shim_min"], stored.get("shim_min")), "min_version": newer(fresh["min_version"], stored.get("min_version")),
                  "revoked": sorted(set(fresh["revoked"]) | set(stored.get("revoked") or [])), "offered": fresh["offered"]}
-    save_update_state(restrictions=fresh)
+    return fresh
 
 
 def forbidden(version: str | None, rules: dict | None = None) -> bool:
@@ -1158,7 +1195,7 @@ def refresh_plugin_latest(timeout: float) -> None:
         doc = account.verify_signed(envelope, "the plugin release document", PLUGIN_LATEST_SCHEMA, platform=False)
         version = str(doc.get("version") or "")
         if core._SEMVER.match(version):
-            save_update_state(plugin_latest=version)
+            _save_check_state(plugin_latest=version)
     except (api.NetworkError, api.ApiError, ValueError, AttributeError, Status) as exc:
         core.log(f"plugin version check: {exc.__class__.__name__}")
 
@@ -1212,6 +1249,8 @@ def plugin_notice(daily: bool) -> str | None:
     cannot reach, like claude.ai's account-level plugin, or its command failed): one line with that assistant's action,
     once per release (`daily` False: every time, for doctor). None when the update succeeded (it is announced instead)."""
     try:
+        if core.directory_copy():
+            return None                   # Claude updates a copy from its plugin directory itself, once Anthropic publishes it
         state = update_state()
         latest, mine = str(state.get("plugin_latest") or ""), core.plugin_version()
         if not latest or mine == "0.0.0" or core.version_key(mine) >= core.version_key(latest):
@@ -1239,15 +1278,23 @@ def plugin_notice(daily: bool) -> str | None:
 
 def plugin_too_old(shim_min) -> Status:
     shim = core.plugin_version()
+    if core.directory_copy():           # the person cannot update it: Claude does, once Anthropic publishes the version
+        return Status("UPDATE_REQUIRED", f"the Theodore plugin {shim} is older than the minimum {shim_min}; this copy comes from "
+                                         "Claude's plugin directory, which updates it by itself.",
+                      "do not try to update the plugin or install another copy. Tell the user, and run the same command again in "
+                      "a new session once Claude has updated the plugin.",
+                      "Theodore's plugin needs an update, which Claude installs by itself. Please try again in a new session a "
+                      "little later.")
     return Status("UPDATE_REQUIRED", f"the Theodore plugin {shim} is older than the minimum {shim_min}.",
                   "update the plugin in the assistant (Claude Code: claude plugin update theodore@theodore; Codex: codex plugin marketplace upgrade theodore), start a new session, then run the same command again.",
                   "The Theodore plugin needs an update. I am updating it; a new session may be needed.")
 
 
-def enforce_restrictions(engine_version: str | None = None) -> None:
+def enforce_restrictions(engine_version: str | None = None, *, rules: dict | None = None) -> None:
     """Refuse what the last verified manifest forbids, on every call: BLOCKED_BY_POLICY for the kill switch,
     UPDATE_REQUIRED for a plugin below its minimum or for running an engine that is withdrawn or below the minimum."""
-    rules = update_state().get("restrictions") or {}
+    if rules is None:
+        rules = update_state().get("restrictions") or {}
     if rules.get("kill"):
         message = rules.get("kill_message") or "no reason given"
         raise Status("BLOCKED_BY_POLICY", f"Theodore has paused this channel: {message}",
@@ -1307,6 +1354,10 @@ def check_updates_when_due() -> bool:
         if hook is not None:
             hook()
             return True
+        # Setup checks the channel itself. A detached check started by status could accept a newer manifest while
+        # setup fetches the first engine, then skip that download because setup is still alive.
+        if not current_engine() and (not runtime_ready() or Job("setup").alive()):
+            return False
         job = Job(UPDATE_CHECK_JOB)
         if job.alive():
             return False
@@ -1316,6 +1367,75 @@ def check_updates_when_due() -> bool:
         with contextlib.suppress(Exception):
             core.log(f"update check: not started ({exc.__class__.__name__}: {exc})")
         return False
+
+
+def _save_check_state(**fields) -> bool:
+    try:
+        save_update_state(**fields)
+    except OSError as exc:
+        if not core.read_only_state_error(exc):
+            raise
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def _check_update_lock():
+    """Acquire the update lock for optional activation work during a foreground guide."""
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(update_lock())
+        except OSError as exc:
+            if not core.read_only_state_error(exc):
+                raise
+            yield False
+        else:
+            yield True
+
+
+def _record_channel_check(manifest: dict, attempt: dict, timeout: float) -> bool:
+    """Record and enforce the verified channel rules. Without writable state, enforce against the installed engine."""
+    write_error = None
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(update_lock())
+        except OSError as exc:
+            if not core.write_denied(exc):
+                raise
+            write_error = exc
+
+        seen = _freshness_record("channel", manifest, "release manifest")
+        rules = _manifest_restrictions(manifest, update_state().get("restrictions") or {})
+        if write_error is None:
+            try:
+                if seen is not None:
+                    core.write_json(_manifest_times_path(), seen)
+                save_update_state(**attempt, restrictions=rules, last_check=int(core.now()),
+                                  latest=(manifest.get("engine") or {}).get("version"),
+                                  guides=manifest.get("guides") or {}, tools=manifest.get("tools") or {},
+                                  latest_notes=_first_line((manifest.get("engine") or {}).get("notes")),
+                                  client_notes=_first_line((manifest.get("client") or {}).get("notes")))
+            except OSError as exc:
+                if not core.write_denied(exc):
+                    raise
+                write_error = exc
+
+    if write_error is not None:
+        enforce_restrictions(rules=rules)
+        enforce_restrictions(current_engine(), rules=rules)
+        version = selected_engine()
+        enforce_restrictions(version, rules=rules)
+        if not core.read_only_call() or not version:
+            raise write_error
+        enforce_restrictions(version)
+        return False
+    try:
+        refresh_plugin_latest(timeout)
+        start_plugin_update()
+    finally:
+        enforce_restrictions(rules=rules)   # engine replacement, when possible, is decided below
+        enforce_restrictions()             # include restrictions recorded during the plugin check
+    return True
 
 
 def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = UPDATE_CHECK_TIMEOUT_S) -> dict | None:
@@ -1332,48 +1452,54 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
         # only if the document that chose it is still the newest and the floor allows it (an older client's
         # pending item carries no issue time: it counts as older than any document accepted since). Read again
         # under the lock: a reset in between has dropped it.
-        with update_lock():
-            pending = update_state().get("pending") or {}
-            if pending.get("version"):
-                if core.read_json(engine_dir(pending["version"]) / ".theodore-engine.json").get("sha256") == pending.get("sha256"):
-                    activate_checked(pending["version"], float(pending.get("issued") or 0), "pending update")
-                save_update_state(pending=None)
+        with _check_update_lock() as locked:
+            if locked:
+                pending = update_state().get("pending") or {}
+                if pending.get("version"):
+                    if core.read_json(engine_dir(pending["version"]) / ".theodore-engine.json").get("sha256") == pending.get("sha256"):
+                        activate_checked(pending["version"], float(pending.get("issued") or 0), "pending update")
+                    _save_check_state(pending=None)
         state = update_state()
     last = max(float(state.get("last_check") or 0), float(state.get("last_attempt") or 0))
+    enforced_engine = selected_engine if core.read_only_call() else current_engine
     # The first Theodore command of each assistant session checks (one request), so a release reaches a user at their
     # next session; within a session the six-hour rule stays the floor for repeated checks.
     session = core.session_id()
     new_session = bool(session) and state.get("checked_session") != session
-    if new_session:
-        save_update_state(checked_session=session)
     if not force and not new_session and core.now() - last < UPDATE_CHECK_INTERVAL_S:
-        enforce_restrictions(current_engine())
+        enforce_restrictions(enforced_engine())
         return None
-    save_update_state(last_attempt=int(core.now()))
+    attempt = {"last_attempt": int(core.now())}
+    if new_session:
+        attempt["checked_session"] = session
     try:
-        manifest = fetch_channel_manifest(timeout=timeout)
+        try:
+            manifest = fetch_channel_manifest(timeout=timeout, record=False)
+        except Status:
+            _save_check_state(**attempt)
+            raise
+        if not _record_channel_check(manifest, attempt, timeout):
+            return manifest
     except api.NetworkError:
-        enforce_restrictions(current_engine())
+        _save_check_state(**attempt)
+        enforce_restrictions(enforced_engine())
         return None
     except StaleDocument as stale:
+        _save_check_state(**attempt)
         core.log(f"update check: {stale.message}")
         if force:
             raise
-        enforce_restrictions(current_engine())
+        enforce_restrictions(enforced_engine())
         return None
     except api.ApiError as error:
-        if error.code in ("update_required", "installation_revoked", "unauthenticated", "account_suspended", "entitlement_inactive"):
+        if core.refused() or error.code in ("update_required", "installation_revoked", "unauthenticated",
+                                           "account_suspended", "entitlement_inactive") or (
+            error.http_status in (401, 403) and error.code in ("forbidden", "device_proof_invalid")
+        ):
             raise api.status_from(error, "update check") from None
-        enforce_restrictions(current_engine())
+        _save_check_state(**attempt)
+        enforce_restrictions(enforced_engine())
         return None
-    save_update_state(last_check=int(core.now()), latest=manifest.get("engine", {}).get("version"),
-                      guides=manifest.get("guides") or {}, tools=manifest.get("tools") or {},
-                      latest_notes=_first_line((manifest.get("engine") or {}).get("notes")),
-                      client_notes=_first_line((manifest.get("client") or {}).get("notes")))
-    refresh_plugin_latest(timeout)
-    start_plugin_update()
-    save_restrictions(manifest)
-    enforce_restrictions()          # kill switch and plugin minimum; the engine's own case is handled below
     engine = engine_artifact(manifest)
     client = manifest.get("client") or {}
     client_floor = (update_state().get("floor") or {}).get("client")
@@ -1397,12 +1523,18 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
     issued = _manifest_time(manifest.get("server_time"))
     # Decide and act under one hold of the update lock: the floor read and cleared, the restrictions compared and the
     # activation of an engine already on disk. A reset or another check cannot come between them.
-    with update_lock():
+    with _check_update_lock() as locked:
+        if not locked:
+            enforce_restrictions(current_engine())
+            enforce_restrictions(enforced_engine())
+            if not enforced_engine():
+                raise core.internal("the update state cannot be opened for writing.")
+            return manifest
         state = update_state()
         current = current_engine()
         floor = state.get("floor") or {}
         if floor and issued >= float(floor.get("since") or 0) and not newer_document_accepted(issued):
-            save_update_state(floor=None)          # a document issued after the reset, and still the newest: it may roll back
+            _save_check_state(floor=None)          # a document issued after the reset, and still the newest: it may roll back
         under_floor = below_floor(target, issued)
         must = bool(current) and (current in (engine.get("revoked") or []) or
                                   (manifest.get("min_version") and core.version_key(current) < core.version_key(str(manifest["min_version"]))))
@@ -1416,26 +1548,35 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
         if act and have_exact:
             activate_checked(target, issued, "update check")
         elif act:       # recorded under the same hold: a reset after this point drops it
-            save_update_state(pending={"version": target, "sha256": engine.get("sha256"), "issued": issued})
+            act = _save_check_state(pending={"version": target, "sha256": engine.get("sha256"), "issued": issued})
         if act and held and held != target:
-            save_update_state(held=None)
+            _save_check_state(held=None)
     # The setup job is fetching the first engine itself (it holds the engine lock while it downloads): a second download
     # would only wait for that lock. The pending item stays; the next guide activates what setup leaves on disk.
     if act and not have_exact and not Job("setup").alive():   # without the lock; its activation takes it again and rechecks
         job = Job("engine-update")
         if not job.alive():
-            core.write_json(core.home().state / "engine-update.json", engine)
+            try:
+                core.write_json(core.home().state / "engine-update.json", engine)
+            except OSError as exc:
+                enforce_restrictions(current_engine())
+                enforce_restrictions(enforced_engine())
+                if not core.read_only_state_error(exc) or not enforced_engine():
+                    raise
+                return manifest
             job.spawn(["update", "--engine-job"])
         if job.wait(wait if current and not must else max(wait, 90.0)) and engine_installed(target):
-            with update_lock():
-                if (update_state().get("pending") or {}).get("version") == target:
+            with _check_update_lock() as locked:
+                if locked and (update_state().get("pending") or {}).get("version") == target:
                     activate_checked(target, issued, "update check")
-                    save_update_state(pending=None)
+                    _save_check_state(pending=None)
     if must and current_engine() == current:
         raise Status("UPDATE_REQUIRED", f"engine {current} was withdrawn and the replacement {target or ''} is not installed yet.",
                      f"run {quoted_launcher()} update --apply, then run the same command again.",
                      "Theodore needs an update before it can continue. I am installing it.")
     enforce_restrictions(current_engine())
+    if core.read_only_call():
+        enforce_restrictions(selected_engine())
     if not current_engine():
         enforce_restrictions(None)
     collect_garbage()
@@ -1933,8 +2074,8 @@ def _refusal_status(code: str) -> Status:
         try:
             account.refresh()
         except api.NetworkError as error:
-            if error.cause == "LOCAL_FAULT":
-                return api.offline(error, "licence check")        # this computer's own fault: INTERNAL
+            if error.cause in ("LOCAL_FAULT", "WEB_FILTER", "TLS_INTERCEPT"):
+                return api.offline(error, "licence check")
             return Status("OFFLINE", f"the licence on this computer has expired and the Theodore service could not be reached ({error.detail}).",
                           "ask the user to connect to the internet, then run the same command again.",
                           "Theodore has been offline for more than 7 days and needs a connection to confirm your licence.")
@@ -2043,8 +2184,27 @@ def _pack_folder(pack_id: str) -> Path:
 
 
 def install_pack(entry: dict) -> None:
-    home = core.home()
+    """One pack, downloaded and unpacked into packs/<id>. One installer per pack at a time on the whole computer: two
+    installers of one pack shared its staging file and its unpacking folder, and the one that finished second found
+    its file renamed away by the first (FileNotFoundError on a rename, filed as INTERNAL: TR-57T6XK, TR-RVNQ7R, macOS,
+    3 Dec 2026). The one that waited finds the pack installed and returns. A file removed by anything else while the
+    pack installs (a cleanup) costs one fresh download, then a status; never an internal error."""
     entry = checked_packs([entry])[0]
+    with core.lock(f"pack-{entry['id']}"):
+        try:
+            _install_pack(entry)
+        except FileNotFoundError as exc:
+            if core.home_removed():         # an uninstall took the folder: nothing to fetch again into it
+                raise
+            core.log(f"packs: {entry['id']}: a file went missing while it installed ({exc.__class__.__name__}); fetched again")
+            try:
+                _install_pack(entry)
+            except FileNotFoundError:
+                raise api.setup_failed("DISK", f"a file of the {entry['id']} pack was removed twice while it was being installed") from None
+
+
+def _install_pack(entry: dict) -> None:
+    home = core.home()
     pack_id, version = str(entry["id"]), str(entry["version"])
     folder = _pack_folder(pack_id)
     state = packs_state().get(pack_id, {})
@@ -2095,7 +2255,15 @@ def start_packs_job(manifest_packs: list[dict] | None = None) -> bool:
             return False
     if not credentials.load():
         return False
-    job.spawn(["packs", "install", "--all", "--job"])
+    # The look and the start under one lock: commands at once (a set-up's end, an update check, builds waiting for a
+    # pack) each found no job running and started one, since a job's record names no process until its start returns.
+    try:
+        with core.lock("packs-start", timeout=30):
+            if not job.alive():
+                job.spawn(["packs", "install", "--all", "--job"])
+    except Status as status:
+        if not core.lock_busy(status):
+            raise                           # busy: another command is starting it now
     return True
 
 
@@ -2277,7 +2445,7 @@ def install_git(job: Job | None = None) -> Path:
             failure = None
             break
         except api.NetworkError as error:
-            failure = api.setup_failed(error.cause, f"Git Bash (PortableGit) could not be downloaded ({error.detail})")
+            failure = api.setup_network_failed(error, "Git Bash (PortableGit) could not be downloaded")
         except api.ApiError as error:
             failure = api.setup_failed("NETWORK", f"Git Bash (PortableGit) could not be downloaded (HTTP {error.http_status})")
         except Status as status:

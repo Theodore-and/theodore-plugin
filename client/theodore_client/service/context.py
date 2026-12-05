@@ -29,7 +29,8 @@ ALLOWED = re.compile(r"^(CLAUDECODE|CLAUDE_CODE_SESSION_ID|CLAUDE_PID|CLAUDE_PLU
 # Never taken from a call: they name the service's own home and its service, which one call cannot change.
 FIXED = ("THEODORE_HOME", "THEODORE_API_BASE", "THEODORE_CREDENTIAL_STORE", "THEODORE_WORK_DIR", "THEODORE_RESIDENT")
 HOST_MARKERS = ("CLAUDECODE", "CLAUDE_PID", "THEODORE_HOST")
-PROXY_NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")  # hot.py's
+PROXY_NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+               "WSL_PAC_URL", "WSL_INTEROP", "WSL_DISTRO_NAME")  # hot.py's
 CALLER_PROXY = "THEODORE_CALLER_PROXY"      # hot.py's: the caller's proxy settings, a JSON object, in the call's env
 HOST_MARKER_PREFIXES = ("CLAUDE_CODE_", "CLAUDE_PLUGIN_", "CODEX_")
 KEPT = ("CODEX_HOME",)             # where Codex keeps its configuration: the user's, whichever session asks

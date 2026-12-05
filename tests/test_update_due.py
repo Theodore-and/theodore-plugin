@@ -21,7 +21,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 import support  # noqa: E402,F401  (puts the client on the path)
 from support import ClientCase  # noqa: E402
-from theodore_client import core, install  # noqa: E402
+from fake_api import iso  # noqa: E402
+from service_support import make_runtime  # noqa: E402
+from theodore_client import account, api, commands, core, credentials, install  # noqa: E402
 
 HOURS = 3600
 
@@ -75,12 +77,23 @@ class DueByTheClockOnDisk(HomeCase):
         fetch.assert_not_called()
 
     def test_due_it_starts_one_detached_check_and_never_waits(self):
+        make_runtime(self.home)
         self.checked(34)
         with mock.patch.object(core.Job, "spawn") as spawn, mock.patch.object(core.Job, "alive", return_value=False):
             self.assertTrue(install.check_updates_when_due())
         spawn.assert_called_once_with(["update", "--check-job"])
         with mock.patch.object(core.Job, "spawn") as spawn, mock.patch.object(core.Job, "alive", return_value=True):
             self.assertFalse(install.check_updates_when_due(), "one at a time")
+        spawn.assert_not_called()
+
+    def test_the_detached_check_leaves_the_first_engine_to_setup(self):
+        setup = core.Job("setup")
+        setup.update(pid=0, phase="downloading runtime")
+        with mock.patch.object(core.Job, "spawn") as spawn:
+            self.assertFalse(install.check_updates_when_due())
+            make_runtime(self.home)
+            setup.begin("first engine")
+            self.assertFalse(install.check_updates_when_due())
         spawn.assert_not_called()
 
     def test_in_the_service_it_wakes_the_services_clock_instead(self):
@@ -154,6 +167,40 @@ class TheServicesClock(HomeCase):
                 mock.patch.dict(tools.HANDLERS, {"chat": lambda service, call: 0}):
             tools.run(mock.Mock(), call)
         asked.assert_called_once()
+
+
+class SetupAndUpdate(HomeCase):
+    def test_setup_fetches_again_if_an_update_accepts_a_newer_manifest_first(self):
+        make_runtime(self.home)
+        version = "1.0.0-rc.90"
+        engine = {"version": version, "kind": "engine-source", "sha256": "test"}
+        now = core.now()
+        older = {"server_time": iso(now - 1), "engine": engine}
+        newer = {"server_time": iso(now), "engine": engine}
+        requests = []
+
+        def channel(route, **kwargs):
+            self.assertEqual(route, "releases_manifest")
+            requests.append(route)
+            if len(requests) == 1:
+                install.check_updates(wait=0)
+                return older
+            return newer
+
+        def stage(entry, job):
+            self.assertEqual(entry, engine)
+            core.write_json(install.engine_dir(version) / ".theodore-engine.json", entry)
+            return version
+
+        with (mock.patch.object(credentials, "load", return_value={"installation_secret": "test"}),
+              mock.patch.object(api, "call_json", side_effect=channel),
+              mock.patch.object(account, "verify_signed", side_effect=lambda doc, *_: doc),
+              mock.patch.object(install, "install_runtime"), mock.patch.object(install, "compile_client"),
+              mock.patch.object(install, "stage_engine", side_effect=stage),
+              mock.patch.object(install, "start_packs_job"), mock.patch.object(install, "refresh_plugin_latest")):
+            self.assertEqual(commands.setup_job(), 0)
+        self.assertEqual(install.current_engine(), version)
+        self.assertEqual(len(requests), 3)
 
 
 class EveryEntryPoint(ClientCase):

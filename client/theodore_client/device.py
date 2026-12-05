@@ -269,7 +269,9 @@ def forget() -> None:
 
 
 def _unsupported() -> bool:
-    return core.now() < float(_binding().get("unsupported_until") or 0)
+    """No binding is tried: the service did not know the route lately, or this is a cloud workspace's installation, which
+    the service refuses a device key (403 forbidden, which would delete the licence)."""
+    return core.cloud_installation() or core.now() < float(_binding().get("unsupported_until") or 0)
 
 
 def ensure_key(cred: dict) -> dict:
@@ -288,12 +290,12 @@ def ensure_key(cred: dict) -> dict:
     return cred
 
 
-def bind(cred: dict, timeout: float = 8.0) -> bool:
+def bind(cred: dict, timeout: float = 8.0, *, learn_refusals: bool = True) -> bool:
     """Register this installation's public key (once; the same key again is answered as bound). False, quietly, when
     the server does not know the route (it is tried again a day later) or anything else fails."""
     from . import api, credentials
     d = decode_key(cred.get("device_key"))
-    if d is None:
+    if d is None or core.cloud_installation():
         return False
     key = jwk(d)
     jkt = thumbprint(key)
@@ -304,7 +306,8 @@ def bind(cred: dict, timeout: float = 8.0) -> bool:
     if value:
         body["mid"] = value
     try:
-        api.call_json("installation_bind", bearer=cred["installation_secret"], body=body, timeout=timeout)
+        api.call_json("installation_bind", bearer=cred["installation_secret"], body=body, timeout=timeout,
+                      learn_refusals=learn_refusals)
     except api.ApiError as error:
         if error.http_status in (404, 405):
             _save_binding(unsupported_until=int(core.now() + UNSUPPORTED_RETRY_S))
@@ -321,19 +324,22 @@ def bind(cred: dict, timeout: float = 8.0) -> bool:
     return True
 
 
-def for_refresh(cred: dict, timeout: float = 8.0) -> tuple[dict, dict]:
+def for_refresh(cred: dict, timeout: float = 8.0, *, learn_refusals: bool = True) -> tuple[dict, dict]:
     """(headers, body fields) for a licence refresh: the proof and `mid` when this installation is bound, else
     nothing. Never raises for a failure of its own; an answer that signs this computer out is the refresh's to report."""
     from . import api
     try:
         if _unsupported():
             return {}, {}
-        cred = ensure_key(cred)
-        if not bind(cred, timeout):
+        # The refresh before release may use the existing key, but must leave the credential in place.
+        if learn_refusals:
+            cred = ensure_key(cred)
+        if not bind(cred, timeout, learn_refusals=learn_refusals):
             return {}, {}
         d = decode_key(cred.get("device_key"))
         try:
-            answer = api.call_json("licence_nonce", bearer=cred["installation_secret"], body={}, timeout=timeout)
+            answer = api.call_json("licence_nonce", bearer=cred["installation_secret"], body={}, timeout=timeout,
+                                   learn_refusals=learn_refusals)
         except api.ApiError as error:
             if error.http_status in (404, 405):
                 _save_binding(unsupported_until=int(core.now() + UNSUPPORTED_RETRY_S))

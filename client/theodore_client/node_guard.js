@@ -18,21 +18,89 @@
   const path = require("path");
   const fs = require("fs");
 
+  // Every helper this guard calls is taken here, once, before any deck code runs, and only these references are called
+  // afterwards: deck code shares this realm and can replace process.permission.has, fs.lstatSync, Set.prototype.has,
+  // String.prototype.startsWith, Function.prototype.call and the rest, and a check that looked them up when it ran
+  // could be steered or hand out what it guards (a review, 4 Dec 2026). No spread of an array and no for...of either:
+  // both go through Array.prototype[Symbol.iterator], which a deck can replace. Methods are taken uncurried, as Node's
+  // own primordials are, and called through the captured Reflect.apply.
+  const ReflectApply = Reflect.apply;
+  const ReflectConstruct = Reflect.construct;
+  const ObjectCreate = Object.create;
+  const ReflectOwnKeys = Reflect.ownKeys;
+  const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
+  const uncurry = (fn) => (self, ...args) => ReflectApply(fn, self, args);
+  const ObjectDefineProperty = Object.defineProperty;
+  const ObjectFreeze = Object.freeze;
+  const ObjectKeys = Object.keys;
+  const ObjectHasOwn = Object.hasOwn;
+  const ArrayIsArray = Array.isArray;
+  const ArrayPrototypeIncludes = uncurry(Array.prototype.includes);
+  const ArrayPrototypeSlice = uncurry(Array.prototype.slice);
+  const ArrayPrototypeFilter = uncurry(Array.prototype.filter);
+  const ArrayPrototypePush = uncurry(Array.prototype.push);
+  const SetPrototypeHas = uncurry(Set.prototype.has);
+  const MapPrototypeGet = uncurry(Map.prototype.get);
+  const MapPrototypeSet = uncurry(Map.prototype.set);
+  const MapPrototypeHas = uncurry(Map.prototype.has);
+  const StringCtor = String;
+  const StringPrototypeStartsWith = uncurry(String.prototype.startsWith);
+  const StringPrototypeEndsWith = uncurry(String.prototype.endsWith);
+  const StringPrototypeSlice = uncurry(String.prototype.slice);
+  const StringPrototypeToLowerCase = uncurry(String.prototype.toLowerCase);
+  const StringPrototypeSplit = uncurry(String.prototype.split);
+  const JSONStringify = JSON.stringify;
+  const ErrorCtor = Error;
+  const ProxyCtor = Proxy;
+  const URLCtor = URL;
+  const BufferFrom = Buffer.from;
+  const BufferAlloc = Buffer.alloc;
+  const BufferPrototypeToString = uncurry(Buffer.prototype.toString);
+  const isUint8Array = require("util").types.isUint8Array;
+  const { fileURLToPath } = require("url");
+  const pathResolve = path.resolve;
+  const PATH_SEP = path.sep;
+  const PATH_DELIMITER = path.delimiter;
+  const realpathSync = fs.realpathSync;
+  const lstatSync = fs.lstatSync;
+  const S_IFMT = fs.constants.S_IFMT;
+  const S_IFLNK = fs.constants.S_IFLNK;
+  const isBuiltin = Module.isBuiltin;
+  const nextTick = process.nextTick;
+  const WINDOWS = process.platform === "win32";
+
   const refusal = (what) => {
-    const error = new Error(`${what} is not available to deck scripts that Theodore runs for a chat: no network, no other programs. ` +
+    const error = new ErrorCtor(`${what} is not available to deck scripts that Theodore runs for a chat: no network, no other programs. ` +
                             "Use pictures from the user's files or Theodore's packs.");
     error.code = "ERR_THEODORE_SANDBOX";
     return error;
   };
 
+  // Paths as fs reads them (a string, a Buffer, or a file: URL: an object whose href is one), read once and resolved
+  // (absolute, no trailing separator, no . or ..); any other value is refused. Each guarded call checks this string and
+  // hands the same string on, so the check and the call see one path. A file: URL once got past the link check (lstat
+  // of "file:///..." fails), and so did a trailing slash: lstat of "link/" follows the link, and the rename then moved
+  // the folder it points to (reviews of 4 Dec 2026).
+  const asPath = (value) => {
+    let file;
+    if (typeof value === "string") file = value;
+    else if (isUint8Array(value)) file = BufferPrototypeToString(BufferFrom(value), "utf8");
+    else if (value && typeof value === "object") {
+      const href = value.href;
+      if (typeof href !== "string") throw refusal(`a path given as ${typeof value}`);
+      file = fileURLToPath(new URLCtor(href));
+    } else throw refusal(`a path given as ${value === null ? "null" : typeof value}`);
+    return pathResolve(file);
+  };
+
   const BLOCKED = new Set([
     "net", "tls", "http", "https", "http2", "dgram", "dns", "dns/promises", "cluster", "child_process", "worker_threads",
-    "inspector", "inspector/promises", "wasi", "trace_events", "repl", "sqlite", "_http_agent", "_http_client",
+    "inspector", "inspector/promises", "wasi", "trace_events", "repl", "sqlite", "test", "test/reporters", "_http_agent", "_http_client",
     "_http_common", "_http_incoming", "_http_outgoing", "_http_server", "_tls_common", "_tls_wrap",
   ]);
-  const bare = (request) => (typeof request === "string" && request.startsWith("node:") ? request.slice(5) : request);
-  const blocked = (request) => typeof request === "string" && BLOCKED.has(bare(request)) &&
-    (request.startsWith("node:") || Module.isBuiltin(request));
+  const bare = (request) => (typeof request === "string" && StringPrototypeStartsWith(request, "node:") ? StringPrototypeSlice(request, 5) : request);
+  const blocked = (request) => typeof request === "string" && SetPrototypeHas(BLOCKED, bare(request)) &&
+    (StringPrototypeStartsWith(request, "node:") || isBuiltin(request));
 
   // A blocked module loads as a stand-in: requiring it, reading or setting its properties succeeds (a library that
   // only names it, or patches it as the engine's own no_web_media.js does, keeps working); calling or constructing
@@ -41,31 +109,36 @@
   // module's own keys (`__importStar(require("http"))`) before `class Agent extends http.Agent`, and agent-base, which
   // skia-canvas loads, did that at load time, so every picture of a chat failed ("Class extends value undefined").
   const exportNames = (name) => {
-    try { return Object.keys(load.call(Module, name, null, false)).filter((key) => key !== "default" && key !== "__esModule"); }
+    try { return ArrayPrototypeFilter(ObjectKeys(ReflectApply(load, Module, [name, null, false])), (key) => key !== "default" && key !== "__esModule"); }
     catch (_e) { return []; }
   };
   const standIn = (name) => {
     const refuse = function () { throw refusal(`node:${name}`); };
     const names = exportNames(name);
-    return new Proxy({}, {
+    return new ProxyCtor({}, {
       get: (target, key) => (key in target ? target[key] : typeof key === "symbol" || key === "__esModule" ? undefined : refuse),
-      ownKeys: (target) => [...new Set([...Reflect.ownKeys(target), ...names])],
-      getOwnPropertyDescriptor: (target, key) => Reflect.getOwnPropertyDescriptor(target, key) ||
-        (names.includes(key) ? { value: refuse, writable: true, enumerable: true, configurable: true } : undefined),
+      ownKeys: (target) => {
+        const keys = ReflectOwnKeys(target);
+        for (let i = 0; i < names.length; i++) if (!ArrayPrototypeIncludes(keys, names[i])) ArrayPrototypePush(keys, names[i]);
+        return keys;
+      },
+      getOwnPropertyDescriptor: (target, key) => ReflectGetOwnPropertyDescriptor(target, key) ||
+        (ArrayPrototypeIncludes(names, key) ? { value: refuse, writable: true, enumerable: true, configurable: true } : undefined),
     });
   };
   const standIns = new Map();
   const standInFor = (request) => {
     const name = bare(request);
-    if (!standIns.has(name)) standIns.set(name, standIn(name));
-    return standIns.get(name);
+    if (!MapPrototypeHas(standIns, name)) MapPrototypeSet(standIns, name, standIn(name));
+    return MapPrototypeGet(standIns, name);
   };
 
-  const fix = (object, key, value) => Object.defineProperty(object, key, { value, writable: false, configurable: false, enumerable: false });
+  const fix = (object, key, value) => ObjectDefineProperty(object, key, { value, writable: false, configurable: false, enumerable: false });
 
   const load = Module._load;
-  const inside = (file, root) => (process.platform === "win32" ? file.toLowerCase().startsWith(root.toLowerCase()) : file.startsWith(root));
-  const realOrNull = (file) => { try { return fs.realpathSync(String(file)); } catch (_e) { return null; } };
+  const inside = (file, root) => (WINDOWS ? StringPrototypeStartsWith(StringPrototypeToLowerCase(file), StringPrototypeToLowerCase(root))
+                                          : StringPrototypeStartsWith(file, root));
+  const realOrNull = (file) => { try { return realpathSync(StringCtor(file)); } catch (_e) { return null; } };
 
   // child_process: the engine starts two kinds of programs from a deck script's process: Node itself on one of its own
   // scripts (icon and SVG rasterising), and fc-match (a font lookup with a file-system fallback). The stand-in runs
@@ -73,31 +146,67 @@
   // it, the environment as it was when this process started (so NODE_OPTIONS, the permission model and this guard
   // apply to the child too), no shell. Everything else fails as a missing program would (spawnSync) or throws.
   const NODE = process.execPath;
-  const ENV = Object.freeze({ ...process.env });
+  // The flags that confine this process (the permission model, its folders, this guard), from NODE_OPTIONS as the
+  // client wrote it, or from the command line of a child this guard started. A child gets them on its command line,
+  // not only in its environment: Node builds a child's environment with a for...of over its keys, which a deck can
+  // steer by replacing the array iterator, and a child whose NODE_OPTIONS went missing ran unconfined (a review,
+  // 4 Dec 2026). Taken here, before any deck code runs.
+  const flagsOf = (text) => {                 // NODE_OPTIONS' own quoting: "..." with \ and \" inside
+    const out = [];
+    let token = "", quoted = false, any = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quoted && c === "\\" && i + 1 < text.length) { token += text[++i]; continue; }
+      if (c === '"') { quoted = !quoted; any = true; continue; }
+      if (!quoted && (c === " " || c === "\t")) { if (any || token) out.push(token); token = ""; any = false; continue; }
+      token += c;
+    }
+    if (any || token) out.push(token);
+    return out;
+  };
+  const CONFINING = ["--permission", "--allow-", "--disable-warning", "--require"];
+  const confining = (flag) => CONFINING.some((prefix) => flag === prefix || flag.startsWith(prefix + "=") || (prefix === "--allow-" && flag.startsWith(prefix)));
+  const FLAGS = ObjectFreeze((process.env.NODE_OPTIONS ? flagsOf(process.env.NODE_OPTIONS) : process.execArgv.slice()).filter(confining));
+  const quote = (flag) => {
+    const at = flag.indexOf("=");
+    if (at < 0) return flag;
+    return flag.slice(0, at + 1) + '"' + flag.slice(at + 1).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+  };
+  const ENV = ObjectFreeze({ ...process.env, NODE_OPTIONS: process.env.NODE_OPTIONS || FLAGS.map(quote).join(" ") });
   const scriptRoot = realOrNull(process.env.THEODORE_NODE_SCRIPT_ROOT || "");
-  const childProcess = load.call(Module, "child_process", null, false);
+  const childProcess = ReflectApply(load, Module, ["child_process", null, false]);
+  const execFileSync = childProcess.execFileSync;
+  const spawnSync = childProcess.spawnSync;
   const KEPT = ["encoding", "timeout", "maxBuffer", "windowsHide", "stdio", "input", "killSignal", "cwd"];
+  // The arguments a child gets: the confining flags, the engine script by its real path, then the rest as strings.
   const checked = (file, args) => {
-    if (!(file === "node" || file === NODE) || !Array.isArray(args) || args.length === 0) throw refusal(`running ${String(file)}`);
-    const script = realOrNull(args[0]);
-    if (!scriptRoot || !script || !inside(script, scriptRoot + path.sep) || !script.endsWith(".js")) throw refusal(`running ${String(file)} ${String(args[0])}`);
-    return [NODE, [script, ...args.slice(1).map(String)]];
+    if (!(file === "node" || file === NODE) || !ArrayIsArray(args) || args.length === 0) throw refusal(`running ${StringCtor(file)}`);
+    const first = args[0];
+    const script = realOrNull(first);
+    if (!scriptRoot || !script || !inside(script, scriptRoot + PATH_SEP) || !StringPrototypeEndsWith(script, ".js")) throw refusal(`running ${StringCtor(file)} ${StringCtor(first)}`);
+    const out = [];
+    for (let i = 0; i < FLAGS.length; i++) ArrayPrototypePush(out, FLAGS[i]);
+    ArrayPrototypePush(out, script);
+    const rest = ArrayPrototypeSlice(args, 1);
+    for (let i = 0; i < rest.length; i++) ArrayPrototypePush(out, StringCtor(rest[i]));
+    return out;
   };
   const options = (given) => {
-    const out = { env: { ...ENV }, shell: false };
-    for (const key of KEPT) if (given && Object.prototype.hasOwnProperty.call(given, key)) out[key] = given[key];
+    const out = { __proto__: null };            // nothing inherited: a deck can add to Object.prototype
+    for (let i = 0; i < KEPT.length; i++) if (given && ObjectHasOwn(given, KEPT[i])) out[KEPT[i]] = given[KEPT[i]];
+    out.env = { __proto__: null, ...ENV };
+    out.shell = false;
     return out;
   };
   const cpStandIn = standIn("child_process");
-  const cpFacade = new Proxy({}, {
+  const cpFacade = new ProxyCtor({}, {
     get: (_t, key) => {
-      if (key === "execFileSync") return (file, args, given) => { const [f, a] = checked(file, args); return childProcess.execFileSync(f, a, options(given)); };
+      if (key === "execFileSync") return (file, args, given) => ReflectApply(execFileSync, childProcess, [NODE, checked(file, args), options(given)]);
       if (key === "spawnSync") return (file, args, given) => {
         try {
-          const [f, a] = checked(file, args);
-          return childProcess.spawnSync(f, a, options(given));
+          return ReflectApply(spawnSync, childProcess, [NODE, checked(file, args), options(given)]);
         } catch (error) {
-          const empty = given && given.encoding && given.encoding !== "buffer" ? "" : Buffer.alloc(0);
+          const empty = given && given.encoding && given.encoding !== "buffer" ? "" : BufferAlloc(0);
           return { pid: 0, output: [null, empty, empty], stdout: empty, stderr: empty, status: null, signal: null, error };
         }
       };
@@ -109,23 +218,57 @@
   // renderer's drawing pool, js/render/pool.js); a chat's builds and drawings then run as fast as elsewhere (the
   // coordinator, 25 Nov, on lane F's finding). The stand-in's Worker starts a thread only on a .js file inside the
   // engine's scripts, by its resolved path, never on code given as text, and with the parent's Node options.
-  const workerThreads = load.call(Module, "worker_threads", null, false);
+  const workerThreads = ReflectApply(load, Module, ["worker_threads", null, false]);
   const workerScript = (filename) => {
     let file = null;
-    try { file = filename instanceof URL ? require("url").fileURLToPath(filename) : String(filename); } catch (_e) { file = null; }
+    try { file = asPath(filename); } catch (_e) { file = null; }
     const real = file && realOrNull(file);
-    if (!scriptRoot || !real || !inside(real, scriptRoot + path.sep) || !real.endsWith(".js")) throw refusal(`a worker thread on ${String(filename)}`);
+    if (!scriptRoot || !real || !inside(real, scriptRoot + PATH_SEP) || !StringPrototypeEndsWith(real, ".js")) throw refusal(`a worker thread on ${StringCtor(filename)}`);
     return real;
   };
-  class GuardedWorker extends workerThreads.Worker {
-    constructor(filename, given) {
-      const options = given && typeof given === "object" ? { ...given } : {};
-      if (options.eval) throw refusal("a worker thread on code given as text");
-      delete options.execArgv;
-      super(workerScript(filename), options);
-    }
+  // Not a subclass: `class extends Worker` left the real class one prototype step away (Object.getPrototypeOf(Worker),
+  // or an instance's prototype's prototype's constructor), and through it a thread on text with env: {} ran with no
+  // guard and no permission model (a review, 4 Dec 2026). GuardedWorker is a plain function whose own prototype
+  // inherits the real one, the thread is built through the captured Reflect.construct, and the real prototype's
+  // constructor is GuardedWorker, fixed.
+  const RealWorker = workerThreads.Worker;
+  const GuardedWorker = function Worker(filename, given) {
+    if (new.target === undefined) throw new TypeError("Class constructor Worker cannot be invoked without 'new'");
+    const options = given && typeof given === "object" ? { __proto__: null, ...given } : { __proto__: null };
+    if (options.eval) throw refusal("a worker thread on code given as text");
+    delete options.execArgv;
+    // Always the guard's own environment: a thread reads its permission model from the NODE_OPTIONS of the
+    // environment it is given, and one given env: {}, or started after the deck emptied process.env, ran with no
+    // permission model and no guard (a review, 4 Dec 2026).
+    options.env = { ...ENV };
+    return ReflectConstruct(RealWorker, [workerScript(filename), options], new.target);
+  };
+  const guardedPrototype = ObjectCreate(RealWorker.prototype);
+  ObjectDefineProperty(guardedPrototype, "constructor", { value: GuardedWorker, writable: false, configurable: false, enumerable: false });
+  ObjectDefineProperty(GuardedWorker, "prototype", { value: guardedPrototype, writable: false, configurable: false, enumerable: false });
+  ObjectDefineProperty(RealWorker.prototype, "constructor", { value: GuardedWorker, writable: false, configurable: false, enumerable: false });
+  ObjectFreeze(GuardedWorker);
+  const wtFacade = ObjectFreeze({ ...workerThreads, Worker: GuardedWorker });
+  // node:module (register, registerHooks, createRequire), vm and v8 for code that is not the engine's: a requester
+  // whose real path is outside the engine's scripts and the runtime's node_modules, or none (G1 of the N1 plan).
+  const DECK_REFUSED = new Set(["module", "vm", "v8"]);
+  const trustedRoots = [];
+  if (scriptRoot) ArrayPrototypePush(trustedRoots, scriptRoot + PATH_SEP);
+  const addonRoots = StringPrototypeSplit(StringCtor(process.env.THEODORE_NODE_ADDON_ROOTS || ""), PATH_DELIMITER);
+  for (let i = 0; i < addonRoots.length; i++) {
+    const real = addonRoots[i] ? realOrNull(addonRoots[i]) : null;
+    if (real) ArrayPrototypePush(trustedRoots, real + PATH_SEP);
   }
-  const wtFacade = Object.freeze({ ...workerThreads, Worker: GuardedWorker });
+  // Node's own `node -e` (the engine resolves an icon named by words that way) asks for node:module with the inline
+  // code's module as the parent, before any of that code runs. Only node:module is let through for it: whoever can
+  // name such a parent already holds Module, and register and registerHooks are fixed below whatever the way in.
+  const evalParent = (parent) => parent && typeof parent === "object" && (parent.id === "<eval>" || parent.id === "[eval]") &&
+    (parent.filename === null || parent.filename === undefined);
+  const trusted = (parent) => {
+    const file = parent && typeof parent === "object" && typeof parent.filename === "string" ? realOrNull(parent.filename) : null;
+    for (let i = 0; file && i < trustedRoots.length; i++) if (inside(file, trustedRoots[i])) return true;
+    return false;
+  };
   const standInOf = (request) => {
     const name = bare(request);
     if (name === "child_process") return cpFacade;
@@ -135,12 +278,20 @@
 
   fix(Module, "_load", function (request, parent, isMain) {
     if (blocked(request)) return standInOf(request);
-    return load.call(this, request, parent, isMain);
+    if (typeof request === "string" && SetPrototypeHas(DECK_REFUSED, bare(request)) && isBuiltin(request) && !trusted(parent) &&
+        !(bare(request) === "module" && evalParent(parent))) throw refusal(`node:${bare(request)}`);
+    return ReflectApply(load, this, [request, parent, isMain]);
   });
   if (typeof process.getBuiltinModule === "function") {
     const builtin = process.getBuiltinModule;
-    fix(process, "getBuiltinModule", (id) => (blocked(id) ? standInOf(id) : builtin(id)));
+    fix(process, "getBuiltinModule", (id) => {
+      if (blocked(id)) return standInOf(id);
+      if (typeof id === "string" && SetPrototypeHas(DECK_REFUSED, bare(id))) throw refusal(`node:${bare(id)}`);
+      return builtin(id);
+    });
   }
+  // process.execve replaces this process with any program, unconfined (a review, 4 Dec 2026): no use for the engine.
+  if (typeof process.execve === "function") fix(process, "execve", function execve() { throw refusal("process.execve"); });
   // import() and ESM `import` do not go through Module._load: a blocked module imported that way resolves to a module
   // whose default export is the same stand-in (pptxgenjs imports node:https's default for media given by URL).
   if (typeof Module.registerHooks !== "function") throw refusal("this Node version (no module.registerHooks)");
@@ -149,17 +300,66 @@
   const SCHEME = "theodore-blocked:";
   Module.registerHooks({
     resolve(specifier, context, next) {
-      if (blocked(specifier) && !(context.conditions || []).includes("require")) return { url: SCHEME + bare(specifier), shortCircuit: true };
+      if (blocked(specifier) && !ArrayPrototypeIncludes(context.conditions || [], "require")) return { url: SCHEME + bare(specifier), shortCircuit: true };
+      // An import (a require is checked in Module._load, where its parent is known).
+      if (typeof specifier === "string" && SetPrototypeHas(DECK_REFUSED, bare(specifier)) && isBuiltin(specifier) &&
+          !ArrayPrototypeIncludes(context.conditions || [], "require")) {
+        let parentFile = null;
+        try { parentFile = context.parentURL ? fileURLToPath(new URLCtor(context.parentURL)) : null; } catch (_e) { parentFile = null; }
+        if (!trusted(parentFile ? { filename: parentFile } : null)) throw refusal(`node:${bare(specifier)}`);
+      }
       return next(specifier, context);
     },
     load(url, context, next) {
-      if (typeof url === "string" && url.startsWith(SCHEME)) {
-        const name = JSON.stringify(url.slice(SCHEME.length));
+      if (typeof url === "string" && StringPrototypeStartsWith(url, SCHEME)) {
+        const name = JSONStringify(StringPrototypeSlice(url, SCHEME.length));
         return { format: "module", shortCircuit: true, source: `export default globalThis[Symbol.for("theodore.sandbox.standIn")](${name});` };
       }
       return next(url, context);
     },
   });
+  // No more hooks after the guard's own: Module.register starts a loader-hooks thread that runs a module without this
+  // guard (a review, 4 Dec 2026), and a hook registered later runs before the guard's and could resolve a blocked
+  // module to the real one.
+  fix(Module, "register", function register() { throw refusal("module.register"); });
+  fix(Module, "registerHooks", function registerHooks() { throw refusal("module.registerHooks"); });
+
+  // Links: Node's permission model follows a link to wherever it points, and refuses to make one (symlinkSync, linkSync),
+  // but fs.cpSync of a folder without a filter takes a native path that copies the links inside it as links, unchecked:
+  // a deck copied a folder of the engine holding a link into the runtime into its own writable home, then wrote through
+  // the copy into the runtime (a review, 4 Dec 2026). cpSync always takes the checked path here (a filter is always
+  // given), which refuses a link; and a link is never renamed or moved, so none can be put where writes go (asPath).
+  const cpSync = fs.cpSync;
+  fix(fs, "cpSync", function (src, dest, given) {
+    const opts = given && typeof given === "object" ? { __proto__: null, ...given } : { __proto__: null };
+    const filter = typeof opts.filter === "function" ? opts.filter : null;
+    opts.filter = (from, to) => (filter ? filter(from, to) : true);
+    return ReflectApply(cpSync, fs, [asPath(src), asPath(dest), opts]);
+  });
+  // A link by its mode bits (an own property of the Stats object), never by a method a deck could replace.
+  const isLink = (file) => { try { return (lstatSync(file).mode & S_IFMT) === S_IFLNK; } catch (_e) { return false; } };
+  const renameSync = fs.renameSync;
+  fix(fs, "renameSync", function (from, to) {
+    const source = asPath(from), target = asPath(to);
+    if (isLink(source)) throw refusal(`moving the link ${source}`);
+    return ReflectApply(renameSync, fs, [source, target]);
+  });
+  const rename = fs.rename;
+  fix(fs, "rename", function (from, to, callback) {
+    const source = asPath(from), target = asPath(to);
+    if (isLink(source)) { const error = refusal(`moving the link ${source}`); if (typeof callback === "function") nextTick(callback, error); return; }
+    return ReflectApply(rename, fs, [source, target, callback]);
+  });
+  const promises = fs.promises;
+  const promisesRename = promises.rename;
+  fix(promises, "rename", async function (from, to) {
+    const source = asPath(from), target = asPath(to);
+    if (isLink(source)) throw refusal(`moving the link ${source}`);
+    return ReflectApply(promisesRename, promises, [source, target]);
+  });
+
+  // ESM imports of node:fs see the replacements too (a builtin's named exports are copied until synced).
+  if (typeof Module.syncBuiltinESMExports === "function") Module.syncBuiltinESMExports();
 
   for (const name of ["fetch", "WebSocket", "EventSource"]) {
     const gone = () => { throw refusal(name); };
@@ -167,15 +367,21 @@
   }
 
   // Native addons: only files under the folders named in THEODORE_NODE_ADDON_ROOTS (the runtime's node_modules).
-  const roots = String(process.env.THEODORE_NODE_ADDON_ROOTS || "").split(path.delimiter).filter(Boolean).map((root) => {
-    try { return fs.realpathSync(root) + path.sep; } catch (_e) { return null; }
-  }).filter(Boolean);
+  const roots = [];
+  const named = StringPrototypeSplit(StringCtor(process.env.THEODORE_NODE_ADDON_ROOTS || ""), PATH_DELIMITER);
+  for (let i = 0; i < named.length; i++) {
+    const real = named[i] ? realOrNull(named[i]) : null;
+    if (real) ArrayPrototypePush(roots, real + PATH_SEP);
+  }
+  const LONG = "\\\\?\\";             // Windows' long-path prefix
   const dlopen = process.dlopen;
   fix(process, "dlopen", function (module, filename, flags) {
-    let real = null;
-    try { real = fs.realpathSync(String(filename).replace(/^\\\\\?\\/, "")); } catch (_e) { real = null; }
-    const ok = real && roots.some((root) => (process.platform === "win32" ? real.toLowerCase().startsWith(root.toLowerCase()) : real.startsWith(root)));
+    let file = StringCtor(filename);
+    if (StringPrototypeStartsWith(file, LONG)) file = StringPrototypeSlice(file, LONG.length);
+    const real = realOrNull(file);
+    let ok = false;
+    for (let i = 0; real && i < roots.length; i++) if (inside(real, roots[i])) ok = true;
     if (!ok) throw refusal("a native addon outside Theodore's runtime");
-    return flags === undefined ? dlopen.call(this, module, filename) : dlopen.call(this, module, filename, flags);
+    return ReflectApply(dlopen, this, flags === undefined ? [module, filename] : [module, filename, flags]);
   });
 })();

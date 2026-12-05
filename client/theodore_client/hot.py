@@ -75,7 +75,8 @@ def release(stream) -> None:
 
 _UPPER = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 # The variables that name a proxy for this process (urllib's, curl's), and the one that carries them with a call.
-PROXY_NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy")
+PROXY_NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+               "WSL_PAC_URL", "WSL_INTEROP", "WSL_DISTRO_NAME")
 CALLER_PROXY = "THEODORE_CALLER_PROXY"
 
 

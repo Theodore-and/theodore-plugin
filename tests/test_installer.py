@@ -133,6 +133,19 @@ class Installer(unittest.TestCase):
         return subprocess.run(command, env={**self.box.env, "THEODORE_INSTALL_WAIT": "900", **(env or {})}, capture_output=True,
                               text=True, timeout=1800, stdin=subprocess.DEVNULL, cwd=str(self.box.tmp))
 
+    def test_installer_carries_activation_and_pinned_downloads_through_caller_route(self):
+        from test_client import _start_proxy
+        proxy, url, seen = _start_proxy()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        self.api.issue_activation_code("ABCD-1234")
+        env = {**ASSISTANT, "http_proxy": url, "HTTP_PROXY": url, "NO_PROXY": "", "no_proxy": ""}
+        result = self.install("--code", "ABCD-1234", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sum(line.startswith("POST ") and line.endswith("/v1/device/activate") for line in seen), 1)
+        for fragment in ("/dl/runtime/", "/dl/client/"):
+            self.assertTrue(any(line.startswith("GET ") and fragment in line for line in seen), fragment)
+
     def test_install_with_a_code_then_again_then_uninstall(self):
         self.api.issue_activation_code("ABCD-1234")
         result = self.install("--code", "ABCD-1234", env=ASSISTANT)
@@ -306,6 +319,40 @@ class Installer(unittest.TestCase):
         doctor = self.box.run_launcher("doctor", launcher=stable)
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
         self.assertTrue(status_lines(doctor.stdout)[0].startswith("THEODORE OK: Theodore is ready"), doctor.stdout)
+
+    def test_web_filter_during_activation_leaves_pending_login_and_stops_before_downloads(self):
+        from unittest.mock import patch
+
+        state = self.box.home / "state"
+        state.mkdir(parents=True)
+        pending = state / "activation.pending"
+        saved = b'{"installation_id":"saved","installation_secret":"saved","entitlement_token":"saved"}'
+        pending.write_bytes(saved)
+        self.api.cf_ray = False
+        replies = [
+            (200, "text/html", b"<html>private block text", {}),
+            (403, "application/json", b'{"error":"unknown"}', {}),
+            (403, "text/plain", b"<!doctype html>private block text", {}),
+            (429, "text/html", b"<html>private block text", {}),
+            (200, "application/json", b"", {}),
+            (200, "application/json", b'{invalid}', {}),
+            (200, "application/json", b'{"installation_id":"missing-fields"}', {}),
+            (302, "text/plain", b"", {"Location": "https://foreign.invalid/?secret=hidden"}),
+        ]
+        for status, mime, body, headers in replies:
+            with self.subTest(status=status, mime=mime, body=body), patch.object(
+                self.api, "_route", side_effect=lambda h, *_: self.api._send(h, status, body, headers, mime)
+            ):
+                result = self.install("--code", "ABCD-1234")
+                self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
+                first, _, tell = status_lines(result.stdout)
+                self.assertIn("cause WEB_FILTER", first)
+                self.assertIn("127.0.0.1", tell)
+                self.assertIn("/install/network", tell)
+                for hidden in ("private block text", "secret=hidden", "ABCD-1234", "this computer is signed in"):
+                    self.assertNotIn(hidden, result.stdout + result.stderr)
+                self.assertEqual(pending.read_bytes(), saved)
+                self.assertFalse(any(r["path"].startswith("/dl/") for r in self.api.requests))
 
     def test_a_rate_limited_code_is_not_called_bad_and_the_last_status_says_when_to_run_again(self):
         """W-16: the service's per-account sign-in limit (429 rate_limited) is not a wrong code: install.sh and
@@ -1019,6 +1066,126 @@ os.execv(os.environ["REAL_CURL"], [os.environ["REAL_CURL"], *first, "--cacert", 
                 self.assertNotEqual(done.stdout.split()[-1], "rc=0")
                 self.assertEqual(calls, ["- 20"], "one curl, its own address choice, its own wait")
                 self.assertEqual((self.dir / "resolver.log").read_text(), "")
+
+
+@unittest.skipIf(IS_WINDOWS, "POSIX activation fixture without a listening socket")
+class ActivationResponse(unittest.TestCase):
+    def test_activation_checks_the_transport_and_content_before_replacing_the_pending_login(self):
+        import subprocess
+        import tempfile
+
+        source = (ROOT / "install" / "install.sh").read_text()
+        helpers = source[source.index("IT_URL="):source.index("fetch() {")]
+        activation = source[source.index("RATE_WAIT= LIMIT_REFUSED="):source.index("# --- 2. Python")]
+        script = """
+status() { printf '%s\n' "$3" "$5"; exit "$2"; }
+say() { printf '%s\n' "$*"; }
+host_of() { echo installer; }
+proto() { echo =https; }
+curl_host() {
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -D) printf 'HTTP/1.1 %s\r\nContent-Type: %s\r\n%s\r\n' "$MOCK_HTTP" "$MOCK_MIME" "$MOCK_HEADERS" > "$2" ;;
+      -o) printf '%s' "$MOCK_BODY" > "$2" ;;
+    esac
+    shift
+  done
+  printf '%s' "$MOCK_HTTP"
+  printf '%s' "$MOCK_ERROR" >&2
+  return "$MOCK_EXIT"
+}
+"""
+        saved = '{"installation_id":"old","installation_secret":"old","entitlement_token":"old"}'
+        valid = '{"installation_id":"new","installation_secret":"new","entitlement_token":"new"}'
+        cases = (
+            ("200", "text/html", "<html>private page", "", "", "0", "WEB_FILTER"),
+            ("200", "application/json", "{invalid}", "", "", "0", "WEB_FILTER"),
+            ("429", "text/html", "<html>private page", "cF-rAy: fake-limit", "", "0", "NETWORK"),
+            ("429", "text/html", "<html>private page", "", "", "0", "WEB_FILTER"),
+            ("403", "application/json", '{"error":{"code":"account_suspended"}}', "CF-RAY: fake-forbidden", "", "0", "REFUSED"),
+            ("403", "application/json", '{"error":{"code":"entitlement_inactive"}}', "", "", "0", "REFUSED"),
+            ("403", "application/json", '{"unrelated":"not an error envelope"}', "CF-RAY: fake-forbidden", "", "0", "NETWORK"),
+            ("400", "application/json", '{"error":"future_code"}', "CF-RAY: fake-bad", "", "0", "NETWORK"),
+            ("409", "application/json", '{"error":{"code":"future_code"}}', "CF-RAY: fake-conflict", "", "0", "NETWORK"),
+            ("200", "application/json", valid, "", "", "18", "NETWORK"),
+            ("302", "text/plain", "", "Location: https://foreign.invalid/?secret=hidden", "", "0", "WEB_FILTER"),
+            ("000", "", "", "", "CONNECT tunnel failed, response 403", "56", "WEB_FILTER"),
+            ("000", "", "", "", "Failed to connect to api.theodoreand.ai port 443: Connection refused", "7", "UNREACHABLE"),
+            ("000", "", "", "", "OpenSSL SSL_connect: Connection reset by peer", "35", "NETWORK"),
+            ("000", "", "", "", "SSL certificate problem: unable to get local issuer certificate", "35", "TLS_INTERCEPT"),
+            ("000", "", "", "", "Received HTTP code 407 from proxy after CONNECT", "56", "PROXY_AUTH"),
+            ("201", "application/json; charset=utf-8", valid, "", "", "0", ""),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / "state").mkdir()
+            pending = home / "state" / "activation.pending"
+            for http, mime, body, headers, error, exit_code, cause in cases:
+                with self.subTest(http=http, mime=mime, headers=headers, cause=cause, error=error):
+                    pending.write_text(saved)
+                    result = subprocess.run(
+                        ["sh", "-c", script + helpers + activation],
+                        env={**os.environ, "WORK": folder, "HOME_DIR": folder, "CODE": "ABCD-1234",
+                             "API_BASE": "https://api.theodoreand.ai", "PLAT": "linux", "ARCH": "x64",
+                             "PIN_CLIENT_VERSION": "0.5.16", "MOCK_HTTP": http, "MOCK_MIME": mime,
+                             "MOCK_BODY": body, "MOCK_HEADERS": headers, "MOCK_ERROR": error, "MOCK_EXIT": exit_code},
+                        capture_output=True, text=True, check=False,
+                    )
+                    continued = cause in ("REFUSED", "UNREACHABLE", "")
+                    self.assertEqual(result.returncode, 0 if continued else 68, result.stdout + result.stderr)
+                    if not continued:
+                        self.assertIn(f"cause {cause}", result.stdout)
+                    if cause == "REFUSED":
+                        self.assertEqual((home / "activation.refused").read_text(), body)
+                        self.assertNotIn("WEB_FILTER", result.stdout)
+                    if cause == "UNREACHABLE":
+                        self.assertIn("the Theodore service could not be reached", result.stdout)
+                        self.assertNotIn("WEB_FILTER", result.stdout)
+                    if headers.lower().startswith("cf-ray:") and not continued:
+                        self.assertIn(f"sign-in (HTTP {http})", result.stdout)
+                    self.assertEqual(pending.read_text(), saved if cause else valid)
+                    for private in ("private page", "secret=hidden", "ABCD-1234"):
+                        self.assertNotIn(private, result.stdout + result.stderr)
+
+
+class InstallerNetworkRegressions(unittest.TestCase):
+    def test_the_client_reports_the_account_state_from_a_saved_403(self):
+        import tempfile
+        from unittest.mock import patch
+        from theodore_client import account, core
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(core, "_CONFIG", {"site_base": "https://theodoreand.ai"}):
+            response = Path(folder) / "activation.refused"
+            for code, detail in (("account_suspended", "suspended"), ("entitlement_inactive", "not active")):
+                with self.subTest(code=code):
+                    response.write_text(json.dumps({"error": {"code": code}}))
+                    result = account.activation_refused(str(response))
+                    self.assertEqual(result.name, "NO_ENTITLEMENT")
+                    self.assertIn(code, result.summary)
+                    self.assertIn(detail, result.tell_user)
+
+    def test_windows_activation_requires_specific_connect_tunnel_evidence(self):
+        source = (ROOT / "install" / "install.cmd").read_text()
+        activation = source.split('call :response_cause "%ANSWER%"', 1)[1].split("\n:code_not_saved", 1)[0]
+        self.assertNotIn("CONNECT.*failed", activation)
+        self.assertNotIn("CONNECT.*refused", activation)
+        self.assertIn("CONNECT tunnel failed", activation)
+        self.assertIn('if "%CRC%"=="7" goto :code_unreachable', activation)
+
+    def test_windows_installer_does_not_infer_certificate_failure_from_exit_35(self):
+        source = (ROOT / "install" / "install.cmd").read_text()
+        fetch = source.split("\n:fetch\n", 1)[1].split("\n:curl_host\n", 1)[0]
+        self.assertNotIn('if "%CRC%"=="35" set "CAUSE=TLS_INTERCEPT"', fetch)
+        self.assertIn("SEC_E_UNTRUSTED_ROOT", source)
+
+    def test_windows_activation_403_checks_the_refusal_before_calling_it_a_filter(self):
+        source = (ROOT / "install" / "install.cmd").read_text()
+        self.assertNotIn('if "%HTTP%"=="403" goto :code_filter', source)
+        self.assertIn('if "%HTTP%"=="403" goto :code_account_refused', source)
+        refusal = source.split("\n:code_account_refused\n", 1)[1].split("\n:code_filter\n", 1)[0]
+        self.assertIn('call :activation_object "%ANSWER%"', refusal)
+        self.assertIn('"%WORK%\\activation.refused"', refusal)
 
 
 if __name__ == "__main__":

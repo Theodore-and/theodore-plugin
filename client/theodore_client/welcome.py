@@ -47,6 +47,15 @@ def studio(action: str | None) -> int:
                                 f"nothing to do; {quoted_launcher()} studio {'off' if on else 'on'} changes it only if the user asks.",
                                 f"Studio is on: {STUDIO_ON_MEANS}." if on else f"Studio is off: {STUDIO_OFF_MEANS}."))
     want = action == "on"
+    if bool(state.get("studio_enabled")) != want and core.cloud_installation():
+        # A chat's workspace reads Studio's setting and changes it not (the service refuses it: 403 forbidden, which
+        # would delete its licence).
+        return core.emit(Status("OK", f"Studio is {'off' if want else 'on'} for this account; it is not switched from a chat's "
+                                      "workspace, so nothing changed.",
+                                f"tell the user they can switch Studio {action} in their Theodore settings at {core.site_name('/app/settings')}, "
+                                "or ask for it in Theodore on their computer.",
+                                f"Studio can't be switched from this chat. You can switch it {action} in your Theodore settings at "
+                                f"{core.site_name('/app/settings')}."))
     if bool(state.get("studio_enabled")) != want:
         _status, _headers, raw = _api("studio_set", "Studio", body={"studio_enabled": want})
         state = _answer(raw)
@@ -162,16 +171,24 @@ def _host() -> str | None:
 
 
 def _new_session_needed(host: str | None, first_deck: bool = True) -> bool:
-    """Codex loads plugins, tools and rules only when a session starts. So does Claude Code: a plugin's skills, agents
-    and tool, its skills' allowed-tools, and the instructions line, load when a conversation starts, and the Claude
-    app's Code tab keeps one process for a conversation, so the conversation that installed Theodore has none of them.
-    There the first deck ran through Theodore's launcher with general-purpose agents instead of Studio's designers,
-    and in default mode every command asked (212 allow-once prompts for two slides; lane L3, 25 November 2026). The
-    welcome (`first_deck`) sends the first deck to a new session in both; doctor, which also runs in conversations
-    that have Theodore, says it only for Codex."""
-    if host == "codex":
-        return True
-    return first_deck and host == "claude-code"
+    """Codex loads plugins, tools and rules only when a session starts: its first deck goes to a new session (doctor,
+    which also runs in conversations that have Theodore, says so too). Claude Code: _reload_needed."""
+    return host == "codex"
+
+
+def _reload_needed(host: str | None) -> bool:
+    """Claude Code loads a plugin's skills, agents and hooks, its skills' allowed-tools, and the instructions line, when
+    a conversation starts, so the conversation that installed Theodore has none of them. There the first deck ran
+    through Theodore's launcher with general-purpose agents instead of Studio's designers, and in default mode every
+    command asked (212 allow-once prompts for two slides; lane L3, 25 November 2026), so until 0.5.17 the welcome sent
+    the first deck to a new session, and a person who asked for it in the same session was refused (mac-rehearse, 4 Dec
+    2026). Claude Code's /reload-plugins, a command the person types, loads a plugin added during a conversation into it
+    (code.claude.com/docs/en/plugins/install: "plugins it installs load the next time you start Claude Code, or when you
+    run /reload-plugins in a session that's already open"; the Claude app's Code tab included, without plugin MCP
+    servers, which Theodore's skills do without). Measured on Claude Code 2.1.292 (4 Dec): a plugin installed by the
+    command line during a conversation was not there until /reload-plugins, then its skill and its agent ran in that
+    conversation. The welcome names it, so the first deck is made where the person already is."""
+    return host == "claude-code"
 
 
 def _downloading() -> bool:
@@ -185,35 +202,66 @@ CLOSING = ("This welcome is your whole closing message: say nothing about permis
 WELCOME = ("Welcome to Theodore: it is set up and signed in on this computer, and from now on I build your presentations "
            "with it, as PowerPoint files.")
 TO_START = "To start, share a document or your notes, say who the deck is for, and attach your template if you have one."
+RELOAD = "To use it in this session, type /reload-plugins first: it loads Theodore here."
+
+
+def _in_code_tab() -> bool:
+    """Claude Code run by the Claude app's Code tab (its entrypoint), not a terminal or an editor."""
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "claude-desktop"
+
+
+def new_session_line() -> str:
+    """Where the first deck is asked for. In the Claude app, "a new session" reads as any new conversation, and its chats
+    have none of what the set-up gave the Code tab (lane chat-reach, 3 Dec 2026): the Code tab is named."""
+    if _in_code_tab():
+        return "Start a new session in the Code tab, then ask for your first deck."
+    return "Start a new session, then ask for your first deck."
 
 
 def _welcome_status(name: str, summary: str, engine_downloading: bool, download_done: bool = False) -> Status:
     """The welcome as a status. `download_done`: given by the first `status` that says OK after the installer left it
-    owed, so no line says a download is still going on."""
+    owed, so no line says a download is still going on. Where the Claude app is on this computer, its last sentence says
+    what its chats and Projects need (desktop.chats_sentence)."""
+    from . import desktop
     host = _host()
     new_session = _new_session_needed(host)
+    reload_ = _reload_needed(host)
     studio_ = studio_state()
     launcher = quoted_launcher()
+    card = desktop.LISTING_LINK is not None and _in_code_tab() and not desktop.account_plugin_present()
+    opened = desktop.open_add_window(host, _in_code_tab())
+    chats = desktop.chats_sentence(opened=opened, card=card)
 
     lines = [WELCOME] + [line for line in (studio_sentence(studio_), packs_sentence()) if line] + [TO_START]
     last = []
     if not download_done and (engine_downloading or _downloading()):
         last.append("A last download finishes by itself in the next few minutes.")
     if new_session:
-        last.append("Start a new session, then ask for your first deck.")
+        last.append(new_session_line())
+    if reload_:
+        last.append(RELOAD)
     if last:
         lines.append(" ".join(last))
+    if chats:
+        lines.append(chats)
 
     give = ("give the user this welcome now, in this conversation, in at most five short lines, as written or in your "
-            "own words without adding to it; ask nothing else")
+            "own words without adding to it")
+    if desktop.add_window_link() in (chats or ""):
+        give += "; give the link in it exactly as written"
+    if card:
+        give += ("; then, if SearchPlugins and SuggestPluginInstall are among your tools, call SearchPlugins with the "
+                 "keyword Theodore and show Theodore's card with SuggestPluginInstall")
+    give += "; ask nothing else"
     studio_next = (f"; if they say they want Studio off, run {launcher} studio off ({launcher} studio on turns it back "
                    "on); otherwise do nothing about it") if studio_ in ("on", "off") else ""
     after = (". Apart from that, run no Theodore command in this session: Codex loads Theodore's tool and permissions "
              "only when a session starts, so here each Theodore command would ask for approval; if they ask for a deck "
              "here, ask them to start a new session first") if host == "codex" else (
-        ". If they ask for a deck in this conversation anyway, ask them to start a new session first: Claude Code loads "
-        "Theodore's skills and instructions only when a conversation starts, so here the deck would be made without "
-        "them") if new_session else ""
+        ". If they ask for a deck in this conversation before Theodore's skills are listed in it, ask them to type "
+        "/reload-plugins first, then make the deck here with Theodore's skills: Claude Code loads a plugin added during a "
+        "conversation when the person types that command (where their Claude Code does not know it, a new session does "
+        "the same)") if reload_ else ""
     _remember({"owed": False, "given": True})
     return Status(name, summary, give + studio_next + after + ". " + CLOSING, " ".join(lines))
 
@@ -223,8 +271,13 @@ def _for_a_person(engine_downloading: bool) -> int:
     welcome stays owed, so the assistant the person goes back to gives it (status, doctor, or its first instructions)."""
     first = ("Theodore is installed on this computer and finishes a download by itself in the next few minutes."
              if engine_downloading or _downloading() else "Theodore is set up and signed in on this computer.")
+    from . import desktop
     said = [first] + [line for line in (studio_sentence(studio_state()), packs_sentence()) if line]
     said.append("Go back to your assistant (Claude or Codex) and ask for your presentation there.")
+    opened = desktop.open_add_window(None, False)
+    chats = desktop.chats_sentence(opened=opened)
+    if chats:
+        said.append(chats)
     _remember({"owed": True})
     print("\n".join(said), flush=True)
     return 0
@@ -265,16 +318,8 @@ def after_sign_in(signed: Status) -> Status:
     the job is started here, as the installer does after activation, and never waited for."""
     if _remembered().get("given"):
         return signed
-    from .core import Job
-    try:
-        from . import install
-        if not install.current_engine() and not Job("setup").alive():
-            started = install.setup_status()        # starts the set-up job, which goes on to the engine when signed in
-            if not Job("setup").alive():
-                core.log(f"welcome: the set-up job did not start ({started.name}: {started.summary})")
-    except Exception as exc:  # noqa: BLE001  the sign-in and its welcome go on without it
-        core.log(f"welcome: the set-up job did not start ({exc.__class__.__name__})")
-    engine_downloading = Job("setup").alive()
+    from . import account
+    engine_downloading = account.set_up_after_sign_in("welcome")
     if engine_downloading and _host() != "codex":
         return _owe()
     return _welcome_status("OK", signed.summary, engine_downloading)

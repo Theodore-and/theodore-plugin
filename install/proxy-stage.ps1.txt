@@ -1,0 +1,38 @@
+# Used after the anonymous CONNECT challenged and inbox curl lacks the advertised SSPI method.
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+try {
+    $u = [Uri]$env:CH_URL
+    $p = if ($env:PX_STATUS -eq 'ENV') { Get-TheodoreEnvProxy $u } else { [Uri]$env:PX_ENDPOINT }
+    $options = @{
+        Uri = $u; Proxy = $p; ProxyUseDefaultCredentials = $true
+        UseBasicParsing = $true; MaximumRedirection = 0; TimeoutSec = [int]$env:PX_LIMIT
+        OutFile = $env:PX_OUT; PassThru = $true
+    }
+    if ($env:CURL_BODY) {
+        $options.Method = 'POST'
+        $options.Body = [Text.Encoding]::UTF8.GetBytes($env:CURL_BODY)
+        $options.ContentType = 'application/json'
+    } elseif ($env:PX_HEAD) {
+        $options.Method = 'HEAD'
+        $options.Remove('OutFile')
+    }
+    try { $r = Invoke-WebRequest @options }
+    catch {
+        $r = $_.Exception.Response
+        if (!$r) { throw }
+        if (!$env:PX_HEAD) {
+            $out = [IO.File]::Create($env:PX_OUT)
+            try { $r.GetResponseStream().CopyTo($out) } finally { $out.Dispose() }
+        }
+    }
+    $status = [int]$r.StatusCode
+    $lines = @("HTTP/1.1 $status")
+    foreach ($key in $r.Headers.Keys) { $lines += "${key}: $($r.Headers[$key])" }
+    [IO.File]::WriteAllLines((Join-Path $env:WORK 'headers.txt'), $lines)
+    [Console]::WriteLine("$status 0")
+    exit 0
+} catch {
+    [Console]::Error.WriteLine('The selected proxy could not carry the request.')
+    exit 7
+}

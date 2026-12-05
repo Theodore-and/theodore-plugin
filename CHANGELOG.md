@@ -1,5 +1,123 @@
 # Changes
 
+## 0.5.19
+
+- On Windows, set-up and Theodore's commands work for a profile folder named in any script (Arabic, Cyrillic,
+  Chinese and others). Before, set-up could stop with a wrong message about the network, the disk or the
+  security keys.
+- Behind a proxy that asks for the computer's own sign-in (NTLM or Negotiate), Windows set-up answers it for such a
+  profile folder too.
+- In Claude Code on Windows, Theodore's prompt and turn-end hooks start no program. On a computer whose home folder
+  is a slow network share, they no longer add seconds to every turn.
+
+## 0.5.18
+
+- Behind a company proxy, set-up, downloads and sign-in use this computer's own proxy settings, an automatic
+  configuration (PAC) file and the computer's own sign-in to the proxy included, so they work with no IT step. When a
+  proxy refuses, the message names the destination and the proxy.
+  The proxy path also works on a Mac whose terminal runs under Rosetta, and from Windows' command prompt for a
+  profile folder whose name has an accent.
+- On a company network that inspects TLS, Windows set-up and Theodore's downloads now work when the inspecting proxy's
+  certificates carry no reachable revocation data: Windows' curl tries once more, checking revocation as far as it can,
+  and only on that error. A revoked or untrusted certificate still stops it.
+- When a company network blocks Theodore or presents a certificate this computer does not trust, set-up and Theodore's
+  commands say so in one line and name the host. A web filter's block page is never taken for a download or a sign-in,
+  and nothing is saved from it.
+- Set-up checks the sign-in answer before it saves it.
+
+## 0.5.17
+
+- In Claude Code, the first deck can follow set-up in the same session: Theodore's welcome says to type
+  `/reload-plugins` first, which loads Theodore there.
+- The sentence from your Theodore home page now asks the assistant to download and run Theodore's installer in your
+  own words, and the set-up page states only the facts of what the installer does. The page is the same for every
+  reader, including a chat app's web tool.
+- Uninstalling leaves nothing of Theodore's set-up behind: Claude Code's cached copy of the plugin goes too, and no log
+  file is left. It says the computer's sign-in is released only when Theodore's server confirms it; otherwise it says
+  the release did not go through and where to remove the computer from your account.
+- In Codex, Theodore's line in `~/.codex/AGENTS.md` names Theodore's own tool on this computer, so a Codex user who
+  also has Theodore's app or connector on their account is no longer sent to the app, which has no engine.
+- Theodore's guide, specimen, search and status answer where Theodore's state folder cannot be written, as in Codex's
+  default sandbox.
+
+## 0.5.16
+
+- In the Claude app's chats, Codex and Cowork, the assistant can open several worked slides of the design guidance in
+  one call again: such a list always failed, so the folder chat's lead built without them.
+- A file a chat may not write is refused with the extensions it may use, and the engine writes the .pptx. The refusal
+  no longer tells the assistant to write the deck's script and parts itself.
+
+## 0.5.15
+
+- In a claude.ai chat that runs code, Theodore now works on files attached to the chat. Once your account allows
+  theodoreand.ai and *.theodoreand.ai (Settings > Capabilities > Allowed websites), the chat sets Theodore up in its own
+  workspace and signs that workspace in through Theodore's connector, without asking you anything: the connector gives
+  the workspace a one-time pass that works only with a key the workspace made itself. Such a workspace counts outside
+  your computer limit and ends after a day unused. Commands that are not deck work no longer download anything there.
+- At the end of set-up, where the Claude app is on the computer and your Claude account lacks Theodore's plugin,
+  Theodore opens the app's window for adding it to your account once, and says the three presses it takes (Sync, Add
+  Theodore and Continue), with the link in case the window did not open.
+- Set-up from the sentence no longer stops to ask whether to run the installer. Theodore's site now says beside the
+  sentence what set-up does, and the set-up page tells the assistant so: the request is the go-ahead. The plugin-only
+  route on that page is for a computer that cannot reach Theodore's site, and the installer's own message for that
+  case names it as step 3, where it is.
+- The plugin's hooks name their paths from the plugin's own folder only, as Claude's plugin directory requires. A copy
+  of Theodore installed from Claude's directory is recognised as your Theodore: nothing asks you to register or update
+  it.
+
+## 0.5.14
+
+### Security
+
+- In the Claude app's chats, Codex and Cowork, the boundary Theodore puts around a deck's own code is tighter: it
+  can no longer leave its folders through links, threads, other programs or the paths it is given. Deck code in
+  Claude Code runs with your own rights, as before.
+
+- In Codex, the slides of a deck can be designed one per sub-agent, as in Claude Code: Theodore's line in
+  `~/.codex/AGENTS.md` now says that its method's request for a designer per slide is a request for sub-agents, which
+  Codex starts only where its instructions ask for them. Codex is also told that a Theodore answer reaches it only as
+  far as its script returns it, that a designer starts at high reasoning effort, the effort Theodore's designer runs
+  at in Claude Code, and that Codex runs a few designers at once. Claude Code's line in `CLAUDE.md` is unchanged.
+
+- Setting Theodore up asks for one approval instead of five on Windows, and one instead of two on macOS and Linux
+  (with the sentence from your Theodore home page, which now carries your computer's install command). Each install
+  command is one line on every system: it downloads the installer, checks it against the SHA-256 written in the line
+  and runs it only when they match. Windows used two separate commands since 0.4.0, and assistants read the downloaded
+  installer between them.
+
+- Theodore's welcome, `theodore hosts register` and `theodore doctor` say how to reach it from the Claude app's chats:
+  where the app is on the computer and your Claude account lacks Theodore's plugin, they give the one claude.ai link
+  that adds it, and they say plainly what works there (chats while the app is open on this computer; a file attached
+  to a chat is not reachable yet: name the folder it is in). A copy of the plugin on your Claude account that is older
+  than the current one is named, with "Sync automatically" to keep it up to date.
+- When Claude Code resumes or compacts a conversation that never used Theodore, Theodore's hook ends at once instead
+  of starting its runtime (it took 12 seconds on some Windows computers, past the hook's limit).
+- Theodore's own daily cache clean-up no longer counts as your activity, and a session the Claude app opens in
+  Windows' own folder is no longer watched for decks.
+- In Codex and in the Claude app's chats and Cowork, Theodore follows its full design method: these routes added a
+  shorter build loop of their own to the design guidance, and the assistant followed it instead of the method.
+- On Windows, slide pictures made from Codex and the Claude app have their text again: these routes could not read
+  the system's and Office's font folders. Decks made there are labelled with the assistant that made them.
+
+- In the Claude app's chats, Codex and Cowork, Theodore no longer adds its own short step list to its answers: the
+  design guidance alone sets the method (parts, the review), as in Claude Code. A Windows chat's previews show their
+  text again: the fonts folder is allowed in every spelling, and Office's cloud fonts too.
+- On Windows, decks made from the Claude app's chats and Cowork can place the icon packs' icons again, and Theodore can
+  show an icon's picture: inside the Claude app the icons' cache folder was reached under another name than the one
+  allowed.
+
+- Theodore's texts and specimen sheets are read in fewer calls: a guide call takes up to 16 sections (the plugin's
+  tool, the chat's guide action and `theodore guide <skill> <section> ...`) and a specimen call up to 8 sheets (one
+  request of the service each; a guide list past what one request takes goes as two sent together).
+
+- When Theodore's service asks one computer to slow down for a moment (many design steps reading at once), a text or
+  sheet call waits that moment out itself and asks again, at most three times within 90 seconds, instead of
+  answering at once that the assistant should wait and try again; past that it answers as before.
+- Two installs of the same asset pack at once no longer break each other ("internal error in packs"), and a file
+  that goes missing during an install is fetched again.
+- Theodore's local service wakes less often between calls, so it uses less of the computer while you are not
+  making a deck.
+
 ## 0.5.13
 
 - Theodore's own tools no longer ask for permission after the first request of a conversation.

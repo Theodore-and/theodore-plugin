@@ -29,12 +29,29 @@ from . import cleanup, endpoint, folders, frames, router as routing, sessions as
 # takes up to 10 s to stop) have all ended 2 minutes after it (PLAN §3 A; DESIGN §3.5 "after 2 minutes").
 LINGER_S = float(os.environ.get("THEODORE_SERVICE_LINGER_S") or 100.0)
 IDLE_S = float(os.environ.get("THEODORE_SERVICE_IDLE_S") or 600.0)       # with no relay attached, after the last request
-TICK_S = 0.5
+TICK_S = 0.5                      # the clock while a call runs (its progress frames, its ceiling)
+IDLE_TICK_S = 2.0                 # and while none runs: a home moved, a newer client, the idle end (3 Dec CPU matrix:
+                                  # the service woke twice a second all session long for checks that wait seconds)
 API_WARM_WAIT_S = 1.5             # a session's first request waits this long at most for the connections opened at start
 API_FRESH_S = 60.0                # a session opening later than this after them tops the kept connections up again
 HANDOVER_CAP_S = 900.0             # a hand-over waits for calls in flight at most this long (a stuck call)
 LOG_MAX = 1 << 20
 HANDOVER_ENV = "THEODORE_HANDOVER_FROM"      # set in the successor a hand-over starts: the old service's pid
+
+
+def system_folder(folder: str) -> bool:
+    """The folder is Windows' own (%SystemRoot% or inside it): where the Claude app starts the local servers of its chats
+    and Cowork, which have no folder of the person's. Seen on a user's computer (2 Dec 2026): both servers' sessions
+    opened in C:\\Windows\\System32, and the service primed it and watched it for decks all day."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir")
+    if not root or os.name != "nt":
+        return False
+
+    def plain(path: str) -> str:
+        return path.replace("/", "\\").rstrip("\\").lower()
+
+    folder, root = plain(folder), plain(root)
+    return bool(root) and (folder == root or folder.startswith(root + "\\"))
 
 
 def utc_now() -> str:
@@ -89,13 +106,14 @@ class Service:
         self.draining = False
         self.handed_over = bool(os.environ.pop(HANDOVER_ENV, None))     # started by a hand-over: an update is under way
         self.stopping = threading.Event()
+        self.tick_now = threading.Event()   # a call came in: the clock ticks at once, then at TICK_S while it runs
         self.exit_code = 0
         self.clients: set[Client] = set()
         self.clients_lock = threading.Lock()
         self.log_lock = threading.Lock()
         self.last_unattached_request: float | None = None
         self.relay_ever = False
-        self.instance_lock = endpoint.FileLock(endpoint.run_dir(self.home) / endpoint.INSTANCE_LOCK)
+        self.instance_lock = endpoint.FileLock(endpoint.service_json_path(self.home).with_name(endpoint.INSTANCE_LOCK))
         self.listener = None
         self.router = routing.Router(self)
         self.sessions = sessions_mod.Sessions(on_open=self._session_opened, on_close=self._session_closed)
@@ -112,8 +130,9 @@ class Service:
     # --- log ------------------------------------------------------------------------------------------------------
 
     def log(self, message: str) -> None:
+        from .. import core     # every line scrubbed, as the client's own log (core.log): a pass or a token never lands here
         path = self.home / "logs" / "service.log"
-        line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} [{self.pid}] {message.rstrip()}\n"
+        line = f"{time.strftime('%Y-%m-%dT%H:%M:%S')} [{self.pid}] {core.scrub_secrets(message.rstrip())}\n"
         # One open and one write a line under the lock, its size read from the open file (lane S2b's S2-20ab: a burst's
         # threads log side by side, and every stat before the write was time another waited for the lock).
         with self.log_lock, contextlib.suppress(OSError):
@@ -132,6 +151,7 @@ class Service:
 
     def start(self) -> bool:
         """Take the instance lock, listen, write service.json. False when another live service has the home."""
+        endpoint.run_dir(self.home)
         if not self.instance_lock.acquire(0.0):
             return False
         from . import capture, context
@@ -217,6 +237,7 @@ class Service:
         self.log(f"stopping: {reason}")
         self.draining = True
         self.stopping.set()
+        self.tick_now.set()
         with contextlib.suppress(Exception):
             self.listener.close(unlink=unlink)
 
@@ -339,7 +360,7 @@ class Service:
 
     def _session_opened(self, session) -> None:
         self.log(f"session opened ({session.host})")
-        if session.cwd:     # lane BIG's facts ahead start after an answered call: one cheap one there, before start
+        if session.cwd and not system_folder(session.cwd):     # lane BIG's facts ahead start after an answered call: one cheap one there, before start
             threading.Thread(target=self.pool.prime_folder, args=(session.cwd,), name="service-prime",
                              daemon=True).start()
             with contextlib.suppress(Exception):
@@ -398,19 +419,21 @@ class Service:
 
     def internal_call(self, tool: str, args: list[str]) -> int:
         """A call the service makes for itself (the daily prune): run as a client's would, its frames discarded."""
+        from .. import core
         client = Client(self, None)
         client.alive = False                # nothing is sent anywhere
         client.role, client.session_id, client.host = "probe", f"service-{self.pid}", "unknown"
         frame = {"t": "call", "id": f"internal-{secrets.token_hex(4)}", "tool": tool, "args": list(args), "cwd": str(self.home),
                  "images": False}
         call = routing.Call(self.router, client, frame)
+        call.internal = True                # the service's own upkeep, not a person's work: no usage line (tools._engine_env)
         from . import tools
         try:
             code, _pending = tools.run(self, call)
         except Exception as exc:  # noqa: BLE001
-            self.log(f"internal {tool} {args[:2]}: {exc.__class__.__name__}: {exc}")
+            self.log(f"internal {tool} {core.redact_args(args)[:2]}: {exc.__class__.__name__}: {exc}")
             return 78
-        self.log(f"internal {tool} {' '.join(args[:2])}: exit {code}")
+        self.log(f"internal {tool} {' '.join(core.redact_args(args)[:2])}: exit {code}")
         return code
 
     def broadcast(self, frame: dict) -> None:
@@ -421,8 +444,22 @@ class Service:
 
     # --- the clock: progress, lifetime, updates -------------------------------------------------------------------------
 
+    def _tick_wait(self) -> float:
+        """Seconds to the next tick: TICK_S while a call runs or a hand-over drains (the idle end is not looked at
+        then), else IDLE_TICK_S, never past the idle end."""
+        if self.router.running or getattr(self, "draining", False):
+            return TICK_S
+        deadline = self.idle_deadline()
+        if deadline is None:
+            return IDLE_TICK_S
+        return max(0.05, min(IDLE_TICK_S, deadline - time.monotonic()))
+
     def _tick_loop(self) -> None:
-        while not self.stopping.wait(TICK_S):
+        while True:
+            self.tick_now.wait(self._tick_wait())
+            self.tick_now.clear()
+            if self.stopping.is_set():
+                break
             try:
                 self.router.tick()
                 if not self.draining:
@@ -506,6 +543,7 @@ class Service:
         while self.router.running and time.monotonic() < deadline:
             time.sleep(0.05)
         self.stopping.set()
+        self.tick_now.set()
 
 
 class _LogStream:

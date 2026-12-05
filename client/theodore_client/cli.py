@@ -25,8 +25,9 @@ HELP = """Theodore client commands (run through the launcher):
   wait <call-id> [--timeout S]   the answer of a command that said STILL_RUNNING: waits for it (at most S seconds, default 5 minutes)
   stop                           stop Theodore's service (the next command starts it again)
   pptx <verb...>                 run the engine          python <args...>   run the engine's Python
-  login [--start | --open | --finish --wait S | --code XXXX-XXXX]    logout    whoami
-                                 (--open: also open the sign-in page in the browser; nothing else ever opens one)
+  login [--start | --open | --finish --wait S | --code XXXX-XXXX | --pass P]    logout    whoami
+                                 (--open: also open the sign-in page in the browser; nothing else ever opens one;
+                                 --pass: the cloud pass the Theodore connector gives a cloud chat's workspace)
   status [--json] [--wait S]     doctor [--json]         version (also --version, -V)
   update [--check | --apply | --rollback | --channel C | --pin V | --unpin | --reset-state]
   repin <workspace>              move a deck and all its slide parts to the current engine (its next build redraws every slide)
@@ -51,7 +52,7 @@ def _parser():
     sub = parser.add_subparsers(dest="command", parser_class=_Parser)
     g = sub.add_parser("guide", add_help=False)
     g.add_argument("skill")
-    g.add_argument("section", nargs="?")
+    g.add_argument("section", nargs="*")      # one section, or up to 16 printed in turn from one request (guide_many)
     g.add_argument("--part", type=int, default=None)
     g.add_argument("--license", action="store_true")
     g.add_argument("--role")
@@ -67,6 +68,7 @@ def _parser():
     lg.add_argument("--finish", action="store_true")
     lg.add_argument("--wait", type=float, default=0.0)
     lg.add_argument("--code")
+    lg.add_argument("--pass", dest="cloud_pass")     # a cloud chat's workspace: the connector's one-time pass (tcp_...)
     lg.add_argument("--refused", help=argparse.SUPPRESS)      # the installers' saved refusal of their code (W-17)
     sub.add_parser("mcp", add_help=False)
     sk = sub.add_parser("skill", add_help=False)
@@ -185,7 +187,9 @@ def _dispatch(argv: list[str]) -> int:
     args = _parser().parse_args(argv)
     cmd = args.command
     if cmd == "guide":
-        return commands.guide(args.skill, args.section, args.part, args.license, args.role)
+        if len(args.section) > 1:
+            return guide_many(args.skill, args.section, args.part, args.license, args.role)
+        return commands.guide(args.skill, (args.section or [None])[0], args.part, args.license, args.role)
     if cmd == "skill":
         return commands.skill(args.name)
     if cmd == "specimen":
@@ -196,11 +200,14 @@ def _dispatch(argv: list[str]) -> int:
     if cmd == "login":
         if args.refused:
             return core.emit(account.activation_refused(args.refused))
+        if args.cloud_pass is not None:
+            return core.emit(account.login_pass(args.cloud_pass))
         if args.code:
             return core.emit(account.login_code(args.code))
         if args.finish:
             return core.emit(account.login_finish(args.wait))
-        return core.emit(account.login_start(open_browser=args.open))      # only `login --open` opens a browser
+        # only `login --open` opens a browser; asked for, the link is given in a cloud workspace too
+        return core.emit(account.login_start(open_browser=args.open, link=True))
     if cmd == "logout":
         return core.emit(account.logout())
     if cmd == "whoami":
@@ -312,6 +319,8 @@ def _utf8_streams() -> None:
 def main(argv: list[str] | None = None) -> int:
     _utf8_streams()
     argv = list(sys.argv[1:] if argv is None else argv)
+    for value in core.secret_values(argv):      # a pass or a code on the command line: in no line printed or logged
+        core.register_secret(value)
     if os.environ.get(core.JOB_ENV):
         core.keep_removed_home()        # a detached job: an uninstall that removed the folder meanwhile is final
     if argv[:1] in (["--version"], ["-V"]):
@@ -374,7 +383,16 @@ def _main(argv: list[str]) -> int:
     _newest_launcher()
     if argv[:1] and argv[0] in ("pptx", "guide", "specimen", "search", "skill", "wait"):
         from .service import shell                  # through the running service; None: run here, as before
-        code = shell.run(argv)
+        try:
+            code = shell.run(argv)
+        except Exception as exc:
+            from .service import endpoint           # only on this path: an engine command's start loads no socket module
+            if not isinstance(exc, (OSError, endpoint.StateUnavailable)):
+                raise
+            status = core.internal(f"the Theodore service could not be started: {exc}")
+            if isinstance(exc, endpoint.StateUnavailable):
+                status.auto_report = False
+            return core.emit(status)
         if code is not None:
             return code
     if argv[:1] and argv[0] in ("pptx", "guide", "specimen", "search", "skill"):
@@ -411,6 +429,44 @@ _NO_UPDATE_CHECK = ("update", "setup", "uninstall", "install-plugin", "licence-c
                     "welcome", "hosts", "help", "-h", "--help")
 
 
+GUIDE_MAX_SECTIONS = 16            # sections one guide command prints (mcp.GUIDE_MAX_PER_CALL)
+
+
+def guide_many(skill: str, sections: list[str], part: int | None, license_text: bool, role: str | None) -> int:
+    """`guide <skill> <section> <section> ...`: up to GUIDE_MAX_SECTIONS sections, each printed as `guide <skill>
+    <section>` prints it, in the order given; the bodies come first, in one request (a skill's whole texts; the paged
+    form asks per part as before)."""
+    if part is not None or license_text:
+        raise core.usage("a list of sections takes no --part or --license: give one section for those.")
+    if len(sections) > GUIDE_MAX_SECTIONS:
+        raise core.usage(f"guide takes one section or a list of up to {GUIDE_MAX_SECTIONS}; {len(sections)} were given.",
+                         f"run the rest in another {core.quoted_launcher()} guide {skill} command.")
+    if skill not in commands.SKILLS:
+        raise core.usage(f"unknown skill '{skill}'. The skills are: {', '.join(commands.SKILLS)}.")
+    names = [commands._section_name(section) for section in sections]
+    for given, name in zip(sections, names):
+        if not commands.SECTION_NAME.fullmatch(name):
+            raise commands._no_such_section(skill, commands._section_name(given), commands._role(role))
+    fetched = None
+    if skill == "pptx" or commands.whole_by_default():           # the forms that read a whole text (_guide_remote, _whole_text)
+        from .service import texts as texts_module
+        account.require(skill)
+        wanted = [n for n in dict.fromkeys(names) if not (skill == "pptx" and n.lower() in commands.MANUAL_NAMES)]
+        items = [texts_module.Item("section", skill, n, commands._role(role) or "lead", "launcher") for n in wanted]
+        fetched = dict(zip((item.key for item in items), texts_module.current().fetch(items, f"guide {skill}"))) if items else {}
+    token = commands._FETCHED.set(fetched)
+    try:
+        for number, name in enumerate(names):
+            if number:
+                sys.stdout.write("\n")
+            code = commands.guide(skill, name, None, False, role)
+            if code:
+                return code
+        return 0
+    finally:
+        commands._FETCHED.reset(token)
+
+
 def _checks_itself(argv: list[str]) -> bool:
     """The pptx manual (`skill pptx`, `guide pptx` without a section) runs the update check itself, in the foreground,
     and applies what it finds before it answers (a session's first, a release, a downloaded engine): a detached check
@@ -424,7 +480,8 @@ def _checks_itself(argv: list[str]) -> bool:
 
 def _run(argv: list[str]) -> int:
     try:
-        code = _dispatch(argv)
+        with core.read_only_scope(bool(argv) and argv[0] in core.READ_ONLY_VERBS):
+            code = _dispatch(argv)
         if core.refused():          # learned on the way and not answered yet (a job, a swallowed refusal)
             return core.emit(account.refusal_status())
         return code

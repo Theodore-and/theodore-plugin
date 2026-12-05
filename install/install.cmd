@@ -32,7 +32,7 @@ rem as a call of itself, so the file stays on disk while it runs; then this oute
 rem from memory ((goto) ends the batch context first) and passes the exit code on.
 rem install.md carries a one-time code in its first line: a copy the agent saved in this folder or directly in %TEMP%
 rem goes, only a file whose first line is install.md's own.
-for %%F in ("%~dp0install.md" "%TEMP%\install.md") do if exist "%%~F" "%SystemRoot%\System32\findstr.exe" /b /c:"Read this file as downloaded, not through a tool that summarises web pages" "%%~F" >nul 2>&1 && del /f /q "%%~F" >nul 2>&1
+for %%F in ("%~dp0install.md" "%TEMP%\install.md") do if exist "%%~F" "%SystemRoot%\System32\findstr.exe" /b /c:"Read this file as downloaded, not through a tool that summarises web pages" <"%%~F" >nul 2>&1 && del /f /q "%%~F" >nul 2>&1
 if defined THEODORE_INSTALL_INNER goto :installer_body
 set "IDIR=%~dp0"
 if not defined IDIR goto :installer_body
@@ -52,6 +52,8 @@ set "THEODORE_INSTALL_INNER="
 :installer_body
 rem The inbox tools by full path: a Git or MSYS tar.exe or curl.exe earlier on PATH behaves differently (GNU tar
 rem reads C:\... as a remote host name).
+set "IT_URL=https://theodoreand.ai/install/network"
+set "REVOKE_SUPPORTED="
 set "SYS32=%SystemRoot%\System32"
 set "CURL=%SYS32%\curl.exe"
 set "TAR=%SYS32%\tar.exe"
@@ -61,8 +63,8 @@ set "PIN_API_BASE=https://api.theodoreand.ai"
 set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
-set "PIN_CLIENT_VERSION=0.5.13"
-set "PIN_CLIENT=client/client-0.5.13.tar 46a0d0f01a32e53182de172ef022035c1656428d96cdfb2856d44e1b7cbbbc09"
+set "PIN_CLIENT_VERSION=0.5.19"
+set "PIN_CLIENT=client/client-0.5.19.tar f510a5cf4c4ddcf9e007ee6e1f3e9e983d5707122749e2e9d4b888a2607460cd"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 
@@ -90,7 +92,7 @@ rem HTTPS only (plain HTTP only for a loopback test server); no -L, so no redire
 rem abort below 1 KB/s for 60 s, 30 minutes at most; three tries (:curl_host, which also tries each address in turn).
 set "PROTO==https"
 if /i "%API_BASE:~0,17%"=="http://127.0.0.1:" set "PROTO==https,http"
-set "CURL_OPTS=-q -fsS --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800"
+set "CURL_OPTS=-q -sS --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800"
 set "CURL_BODY="
 set "CH_MEMO="
 
@@ -129,7 +131,7 @@ rem In state\, the records a later uninstall still needs stay: settings to take 
 rem specimen folders that could not be removed.
 set "SETTINGS_LEFT="
 set "REC=%HOME_DIR%\state\host-settings.json"
-if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"rules\":" /c:"\"marketplace\":" /c:"\"created_marketplace\":" /c:"\"set_auto_update\":" /c:"\"created_keys\":" /c:"\"git_bash\":" /c:"\"instructions\":" "%REC%" >nul 2>&1 && set "SETTINGS_LEFT=1"
+if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"rules\":" /c:"\"marketplace\":" /c:"\"created_marketplace\":" /c:"\"set_auto_update\":" /c:"\"created_keys\":" /c:"\"git_bash\":" /c:"\"instructions\":" <"%REC%" >nul 2>&1 && set "SETTINGS_LEFT=1"
 if defined SETTINGS_LEFT set "LEFTOVER=%LEFTOVER%; Theodore's changes to the Claude Code settings.json and its marked lines in CLAUDE.md or AGENTS.md (theodore:begin to theodore:end), which need Theodore's runtime to take back exactly: what it added and the values before are kept in %REC%. To take them back, install Theodore again and run its uninstall, or edit that settings file by that record"
 set "OWNED_DIRS=client runtime engines packs tools state logs staging plugin plugin.partial work bin"
 if defined SETTINGS_LEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial work bin"
@@ -236,12 +238,31 @@ if "%SAFE%"=="none" goto :no_safe_folder
 set "HTTP=000"
 rem The body goes through a pipe: no file holds the code.
 set "CURL_BODY={"code":"%CODE%","device_name":"%COMPUTERNAME%","platform":"win32","arch":"x64","host":"installer","client_version":"%PIN_CLIENT_VERSION%"}"
-set "CURL_ARGS=-q -sS --proto %PROTO% --connect-timeout 20 -m 60 -o "%SAFE%\activation.pending" -H "Content-Type: application/json""
-set "CURL_ERR=nul"
+set "ANSWER=%SAFE%\activation.answer"
+set "CURL_ARGS=-q -sS --proto %PROTO% --connect-timeout 20 -m 60 -o "%ANSWER%" -H "Content-Type: application/json""
+set "CURL_ERR=%SAFE%\curl.err"
+set "PX_OUT=%ANSWER%"
+set "PX_LIMIT=60"
 call :curl_host 1 "%API_BASE%/v1/device/activate"
 set "CURL_BODY="
-if not "%HTTP%"=="200" goto :code_refused
-move /y "%SAFE%\activation.pending" "%HOME_DIR%\state\activation.pending" >nul 2>&1 || goto :code_not_saved
+set "DETAIL=sign-in"
+call :response_cause "%ANSWER%" activation
+if not "%CAUSE%"=="NETWORK" goto :code_network_failed
+("%SYS32%\findstr.exe" /i /r /c:"CONNECT tunnel failed" /c:"Proxy CONNECT aborted" /c:"Received HTTP code [45][0-9][0-9] from proxy after CONNECT" <"%CURL_ERR%") >nul 2>&1 && goto :code_filter
+if "%HTTP%"=="000" if "%CRC%"=="7" goto :code_unreachable
+if not "%CRC%"=="0" goto :code_network_failed
+if "%HTTP:~0,1%"=="5" goto :code_refused
+if "%HTTP%"=="403" goto :code_account_refused
+("%SYS32%\findstr.exe" /i /b /r /c:"application/json$" /c:"application/json;" <"%WORK%\http.txt") >nul 2>&1 || goto :code_filter
+call :activation_object "%ANSWER%"
+if errorlevel 1 goto :code_filter
+if not "%HTTP:~0,1%"=="2" goto :code_refused
+rem The three credential names, found literally: findstr cannot match a quote inside /c:"..." reliably (a real
+rem answer failed that regex on Windows 11, 4 Dec 2026). The client checks the whole object when it adopts it.
+for %%F in (installation_id installation_secret entitlement_token) do (
+  ("%SYS32%\findstr.exe" /l /c:"%%F" <"%ANSWER%") >nul 2>&1 || goto :code_filter
+)
+move /y "%ANSWER%" "%HOME_DIR%\state\activation.pending" >nul 2>&1 || goto :code_not_saved
 rmdir /s /q "%SAFE%" >nul 2>&1
 echo theodore-install: this computer is signed in (the one-time code was accepted)
 goto :stage1
@@ -251,32 +272,57 @@ echo THEODORE SETUP_FAILED: cause DISK: the one-time code was accepted but this 
 echo NEXT: the one-time code was accepted but this computer could not save the login (cause DISK); fix the folder's permissions and run the same line again within 30 minutes: the same code works again on this computer until it has been used.
 echo TELL THE USER: Theodore could not save its login on this computer. Its folder may be protected; once that is fixed, the same install line works again for 30 minutes.
 exit /b 68
+:code_unreachable
+rmdir /s /q "%SAFE%" >nul 2>&1
+set "CODE="
+echo theodore-install: the Theodore service could not be reached, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end
+goto :stage1
+:code_account_refused
+call :activation_object "%ANSWER%"
+if errorlevel 1 goto :code_filter
+("%SYS32%\findstr.exe" /r /c:"\"error\"[ 	]*:[ 	]*{" <"%ANSWER%") >nul 2>&1 || goto :code_filter
+("%SYS32%\findstr.exe" /r /c:"\"code\"[ 	]*:[ 	]*\"[A-Za-z0-9_.-][A-Za-z0-9_.-]*\"" <"%ANSWER%") >nul 2>&1 || goto :code_filter
+move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 || goto :code_network_failed
+set "LIMIT_REFUSED=%WORK%\activation.refused"
+rmdir /s /q "%SAFE%" >nul 2>&1
+set "CODE="
+goto :stage1
+:code_filter
+if defined EDGE_RESPONSE set "DETAIL=sign-in (HTTP %HTTP%)"
+if defined EDGE_RESPONSE goto :code_network_failed
+set "CAUSE=WEB_FILTER"
+set "DETAIL=unexpected response during sign-in"
+:code_network_failed
+rmdir /s /q "%SAFE%" >nul 2>&1
+goto :network_failed
 :code_refused
-rem The answer was written into the private folder only: a refused code (spent by an earlier run of the same line) never
-rem touches the sign-in that run saved in state\activation.pending.
-rem W-16: HTTP 429 rate_limited is the service's limit on sign-ins per account (or network) in an hour: the code was not
-rem used and is not wrong. Its message is "Too many requests. Try again in N seconds." (the 7th word, N).
-if "%HTTP%"=="429" "%SYS32%\findstr.exe" /c:"rate_limited" "%SAFE%\activation.pending" >nul 2>&1 && call :rate_wait
-rem W-17: HTTP 409 computer_limit: the account already has its maximum number of computers logged in. The code was not
-rem used (it works until it expires) and a browser sign-in would be refused the same way: no link. The answer holds no
-rem secret; the client turns it into the last status (login --refused), with the service's own message. As install.sh.
-if "%HTTP%"=="409" "%SYS32%\findstr.exe" /c:"computer_limit" "%SAFE%\activation.pending" >nul 2>&1 && move /y "%SAFE%\activation.pending" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"
+rem These are the service's own refusal envelopes. Keep any earlier answer still waiting to be adopted.
+if "%HTTP%"=="429" "%SYS32%\findstr.exe" /r /c:"\"code\"[ 	]*:[ 	]*\"rate_limited\"" <"%ANSWER%" >nul 2>&1 && call :rate_wait
+if "%HTTP%"=="409" "%SYS32%\findstr.exe" /r /c:"\"reason\"[ 	]*:[ 	]*\"computer_limit\"" <"%ANSWER%" >nul 2>&1 && move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"
+if "%HTTP%"=="429" if not defined RATE_WAIT goto :code_filter
+if "%HTTP%"=="409" if not defined LIMIT_REFUSED goto :code_filter
+if "%HTTP:~0,1%"=="5" goto :code_service_failed
+if not defined RATE_WAIT if not defined LIMIT_REFUSED if not "%HTTP%"=="400" goto :code_network_failed
+if defined RATE_WAIT goto :code_refused_report
+if defined LIMIT_REFUSED goto :code_refused_report
+("%SYS32%\findstr.exe" /r /c:"\"error\"[ 	]*:[ 	]*\"invalid_grant\"" /c:"\"error\"[ 	]*:[ 	]*\"expired_token\"" <"%ANSWER%") >nul 2>&1 || goto :code_filter
+:code_refused_report
 rmdir /s /q "%SAFE%" >nul 2>&1
 set "CODE="
 if defined RATE_WAIT echo theodore-install: too many log-ins on this Theodore account in the last hour, so this computer is not signed in yet; the one-time code was not used (try again in %RATE_WAIT% minutes)
 if defined RATE_WAIT goto :stage1
 if defined LIMIT_REFUSED echo theodore-install: the Theodore service did not log this computer in: this account already has its maximum number of computers logged in (the one-time code was not used); what to do follows at the end
 if defined LIMIT_REFUSED goto :stage1
-rem No answer (the network) or a failure of the service (5xx): the code was not used, and it is never called wrong.
-if "%HTTP%"=="000" echo theodore-install: the Theodore service could not be reached, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end
-if "%HTTP%"=="000" goto :stage1
-if "%HTTP:~0,1%"=="5" echo theodore-install: the Theodore service answered HTTP %HTTP%, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end
-if "%HTTP:~0,1%"=="5" goto :stage1
 if not exist "%HOME_DIR%\state\activation.pending" goto :code_refused_new
 echo theodore-install: the one-time code was not accepted (it was used already, by an earlier run of this installer); the login that run saved is kept
 goto :stage1
 :code_refused_new
 echo theodore-install: the one-time code was not accepted (it may have expired or been used); if this computer is not logged in already, a login link follows at the end
+goto :stage1
+:code_service_failed
+rmdir /s /q "%SAFE%" >nul 2>&1
+set "CODE="
+echo theodore-install: the Theodore service answered HTTP %HTTP%, so the one-time code was not used; if this computer is not logged in already, a login link follows at the end
 goto :stage1
 :no_safe_folder
 echo theodore-install: the sign-in answer could not be given a private folder (icacls failed), so the one-time code was not used; a browser sign-in will be offered instead
@@ -301,7 +347,9 @@ if errorlevel 1 goto :download_failed
 if exist "%RT_DIR%\python" rmdir /s /q "%RT_DIR%\python" >nul 2>&1
 mkdir "%WORK%\py" 2>nul
 if not exist "%RT_DIR%\.parts" mkdir "%RT_DIR%\.parts" 2>nul
-"%TAR%" -xzf "%WORK%\python.tar.gz" -C "%WORK%\py"
+rem tar.exe, like findstr, opens a file name it is given in the OEM code page: a profile folder with a letter outside it
+rem (an Arabic name, 5 Dec 2026) failed here. cmd opens the archive and the folder by their Unicode names instead.
+call :untar "%WORK%\python.tar.gz" "%WORK%\py" -xzf
 if errorlevel 1 goto :not_writable
 move /y "%WORK%\py\python" "%RT_DIR%\python" >nul 2>&1
 if not exist "%PY%" goto :not_writable
@@ -315,7 +363,7 @@ if errorlevel 2 goto :hash_failed
 if errorlevel 1 goto :download_failed
 mkdir "%WORK%\client" 2>nul
 if not exist "%HOME_DIR%\client" mkdir "%HOME_DIR%\client" 2>nul
-"%TAR%" -xf "%WORK%\client.tar" -C "%WORK%\client"
+call :untar "%WORK%\client.tar" "%WORK%\client" -xf
 if errorlevel 1 goto :not_writable
 if exist "%HOME_DIR%\client\%CV%" rmdir /s /q "%HOME_DIR%\client\%CV%" >nul 2>&1
 move /y "%WORK%\client\%CV%" "%HOME_DIR%\client\%CV%" >nul 2>&1
@@ -368,7 +416,7 @@ set /a SETUP_LEFT-=SETUP_STEP
 if not "%RC%"=="67" goto :setup_waited
 if %SETUP_LEFT% LEQ 0 goto :setup_waited
 set "SETUP_NOW= downloading."
-for /f "tokens=1,* delims=:" %%A in ('%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" "%WORK%\setup.txt"') do set "SETUP_NOW=%%B"
+for /f "tokens=1,* delims=:" %%A in ('^(%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" ^<"%WORK%\setup.txt"^)') do set "SETUP_NOW=%%B"
 setlocal EnableDelayedExpansion
 set "SETUP_NOW=!SETUP_NOW:~1!"
 if "!SETUP_NOW:~-1!"=="." set "SETUP_NOW=!SETUP_NOW:~0,-1!"
@@ -400,7 +448,7 @@ echo theodore-install: registering Theodore in the assistants found on this comp
 rem Its lines say what it registered; its own status block is left out (lane L3), as install.sh.
 call "%%T%%" hosts register >"%WORK%\hosts.txt"
 set "HOSTS_RC=%ERRORLEVEL%"
-"%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " "%WORK%\hosts.txt"
+("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\hosts.txt")
 rem Claude Code on Windows with no Git Bash cannot load the skills: PortableGit into Theodore's folder, Claude Code pointed at it.
 call "%%T%%" tools install git --if-needed
 rem No permission rule goes into an assistant's settings (lane L3, 24 November 2026: the assistant running this declined an
@@ -430,10 +478,10 @@ if errorlevel 1 goto :sign_in_last
 call "%%T%%" doctor >"%WORK%\doctor.txt"
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="67" goto :doctor_shown
-"%SYS32%\findstr.exe" /b /c:"NEXT: run the same command again" "%WORK%\doctor.txt" >nul || goto :doctor_shown
+("%SYS32%\findstr.exe" /b /c:"NEXT: run the same command again" <"%WORK%\doctor.txt") >nul || goto :doctor_shown
 rem Still downloading in the background: doctor's checks, then a status that names doctor itself (its own status says
 rem "the same command", which here would be this installer).
-"%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " "%WORK%\doctor.txt"
+("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
 rem The last status is the client's welcome (lanes ONBOARD and L3), as install.sh: a few short lines for the assistant to
 rem give in this conversation, with Studio's state and the asset packs' state, and what this host needs (a new session,
 rem the download going on); run by a person, plain words, and the welcome left owed for the assistant they go back to.
@@ -445,7 +493,7 @@ rem deck request in a new session waits for it. As install.sh.
 if not defined CODEX_THREAD_ID goto :doctor_in_progress
 if not "%HOSTS_RC%"=="0" goto :doctor_in_progress
 set "WHERE= downloading."
-for /f "tokens=1,* delims=:" %%A in ('%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" "%WORK%\doctor.txt"') do set "WHERE=%%B"
+for /f "tokens=1,* delims=:" %%A in ('^(%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" ^<"%WORK%\doctor.txt"^)') do set "WHERE=%%B"
 setlocal EnableDelayedExpansion
 set "WHERE=!WHERE:~1!"
 if "!WHERE:~-1!"=="." set "WHERE=!WHERE:~0,-1!"
@@ -465,11 +513,11 @@ goto :finish
 if not "%RC%"=="0" type "%WORK%\doctor.txt"
 if not "%RC%"=="0" goto :finish
 rem Ready: doctor's checks, then the welcome as the only status (doctor's own ready line would come before it). As install.sh.
-"%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " "%WORK%\doctor.txt"
+("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
 set "WELCOME_ARG="
 call :welcome
 if not errorlevel 1 goto :finish
-"%SYS32%\findstr.exe" /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " "%WORK%\doctor.txt"
+("%SYS32%\findstr.exe" /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
 if not "%HOSTS_RC%"=="0" goto :hosts_left
 if not defined CODEX_THREAD_ID goto :finish
 rem Codex reads plugins, MCP servers and rules when a session starts: the deck belongs in a new session. As install.sh.
@@ -497,7 +545,7 @@ call "%%T%%" login --start
 set "RC=%ERRORLEVEL%"
 goto :finish
 :limit_last
-rem W-17: the computer limit, never a sign-in link (it would be refused the same way). As install.sh.
+rem Report the service's refusal instead of starting a browser sign-in. As install.sh.
 call "%%T%%" login --refused "%%LIMIT_REFUSED%%"
 set "RC=%ERRORLEVEL%"
 goto :finish
@@ -505,9 +553,37 @@ goto :finish
 rem =====================================================================================================================
 rem Subroutines
 
+:untar
+rem %1 archive, %2 folder, %3 tar flags. Errorlevel 1 when tar failed.
+pushd "%~2" 2>nul || exit /b 1
+"%TAR%" %~3 - <"%~1"
+set "TAR_RC=%ERRORLEVEL%"
+popd
+if not "%TAR_RC%"=="0" exit /b 1
+exit /b 0
+
+:activation_object
+rem Require a non-empty JSON object starting and ending at the first and last nonblank lines.
+set "FIRST_LINE="
+set "LAST_LINE="
+for /f "tokens=1 delims=:" %%L in ('^(%SYS32%\findstr.exe /n /r /c:"[^ 	]" ^<"%~1"^) 2^>nul') do (
+  if not defined FIRST_LINE set "FIRST_LINE=%%L"
+  set "LAST_LINE=%%L"
+)
+if not defined FIRST_LINE exit /b 1
+("%SYS32%\findstr.exe" /n /b /r /c:"[ 	]*{" <"%~1") 2>nul | "%SYS32%\findstr.exe" /b /l /c:"%FIRST_LINE%:" >nul
+if errorlevel 1 exit /b 1
+rem findstr /e never matches a last line without a line end (the service's JSON has none): check a copy that has one.
+copy /y "%~1" "%~1.end" >nul 2>&1 || exit /b 1
+>>"%~1.end" echo.
+("%SYS32%\findstr.exe" /n /e /r /c:"}[ 	]*" <"%~1.end") 2>nul | "%SYS32%\findstr.exe" /b /l /c:"%LAST_LINE%:" >nul
+set "OBJ_RC=%ERRORLEVEL%"
+del /q "%~1.end" >nul 2>&1
+exit /b %OBJ_RC%
+
 :rate_wait
 set "RW="
-for /f "usebackq tokens=7 delims= " %%S in ("%SAFE%\activation.pending") do if not defined RW set "RW=%%S"
+for /f "usebackq tokens=7 delims= " %%S in ("%ANSWER%") do if not defined RW set "RW=%%S"
 set /a RATE_WAIT=(RW+59)/60 >nul 2>&1
 if not defined RATE_WAIT set "RATE_WAIT=60"
 if %RATE_WAIT% LEQ 0 set "RATE_WAIT=60"
@@ -548,7 +624,7 @@ if /i not "%~1"=="all" exit /b 0
 if exist "%HOME_DIR%\state\specimens.txt" for /f "usebackq tokens=1,*" %%A in ("%HOME_DIR%\state\specimens.txt") do (set "ONE=%%B" & call :remove_one)
 if defined TEMP for /d %%D in ("%TEMP%\theodore-specimens-*") do (set "ONE=%%~fD" & call :remove_one)
 if defined LOCALAPPDATA for /d %%D in ("%LOCALAPPDATA%\Theodore\Cache\specimens\theodore-specimens-*") do (set "ONE=%%~fD" & call :remove_one)
-if exist "%HOME_DIR%\state\specimens.txt" "%SYS32%\findstr.exe" /c:"%%25" /c:"%%0A" /c:"%%0D" "%HOME_DIR%\state\specimens.txt" >nul 2>&1 && set "SPLEFT=%SPLEFT%; specimen folders recorded under an encoded path in %HOME_DIR%\state\specimens.txt (removing them needs PowerShell or Theodore's runtime)"
+if exist "%HOME_DIR%\state\specimens.txt" "%SYS32%\findstr.exe" /c:"%%25" /c:"%%0A" /c:"%%0D" <"%HOME_DIR%\state\specimens.txt" >nul 2>&1 && set "SPLEFT=%SPLEFT%; specimen folders recorded under an encoded path in %HOME_DIR%\state\specimens.txt (removing them needs PowerShell or Theodore's runtime)"
 exit /b 0
 :specimen_left
 set "SPLEFT=%SPLEFT%; the specimen folder %ONE%"
@@ -581,7 +657,7 @@ set "FOREIGN="
 if exist "%HOME_DIR%\state\environment" for /f "usebackq delims=" %%L in ("%HOME_DIR%\state\environment") do if not defined HOME_API set "HOME_API=%%L"
 if exist "%HOME_DIR%\state\environment" goto :read_home_api_compare
 if not exist "%HOME_DIR%\bin\launcher.json" exit /b 0
-for /f "usebackq tokens=1,* delims=:" %%A in (`%SYS32%\findstr.exe /c:"\"api_base\"" "%HOME_DIR%\bin\launcher.json" 2^>nul`) do if not defined HOME_API set "HOME_API=%%B"
+for /f "usebackq tokens=1,* delims=:" %%A in (`^(%SYS32%\findstr.exe /c:"\"api_base\"" ^<"%HOME_DIR%\bin\launcher.json"^) 2^>nul`) do if not defined HOME_API set "HOME_API=%%B"
 if not defined HOME_API exit /b 0
 set "HOME_API=%HOME_API:"=%"
 if "%HOME_API:~-1%"=="," set "HOME_API=%HOME_API:~0,-1%"
@@ -649,13 +725,184 @@ rem %1 url, %2 destination. Errorlevel 0 when the server answered 200 with the f
 set "HTTP=000"
 set "CURL_ARGS=%CURL_OPTS% --proto %PROTO% -o "%~2""
 set "CURL_ERR=%WORK%\err.txt"
+set "PX_OUT=%~2"
+set "PX_LIMIT=1800"
 type nul >"%WORK%\err.txt"
 call :curl_host 3 "%~1"
-if "%CRC%"=="0" if "%HTTP%"=="200" exit /b 0
 set "DETAIL=curl exit %CRC%, HTTP %HTTP%"
+call :response_cause "%~2"
+if not "%CAUSE%"=="NETWORK" goto :fetch_delete
+if "%CRC%"=="0" if "%HTTP%"=="200" exit /b 0
 if "%HTTP:~0,1%"=="3" set "DETAIL=it answered with a redirect, which is not followed"
+:fetch_delete
 del /q "%~2" >nul 2>&1
 exit /b 1
+
+rem --- proxy bootstrap: generated by tools/sync_launchers.py ---
+:proxy_route
+rem Emit only validated data: no PAC string is ever evaluated by cmd.
+set "PX_URL=%~1"
+set "PX_ROUTE="
+set "PX_STATUS="
+set "PX_ENDPOINT="
+set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
+if defined HTTPS_PROXY if /i "%PX_URL:~0,8%"=="https://" goto :proxy_env
+if defined HTTP_PROXY if /i "%PX_URL:~0,7%"=="http://" goto :proxy_env
+if defined ALL_PROXY goto :proxy_env
+call :proxy_policy
+if "%PX_POLICY%"=="1" goto :proxy_resolve
+set "PX_STATUS=DIRECT"
+exit /b 0
+
+:proxy_wpad_retry
+rem The normal curl path already ran. Discover WPAD only for a route failure or a proxy challenge.
+if "%HTTP%"=="407" goto :proxy_wpad_resolve
+if not "%HTTP%"=="000" exit /b 0
+if "%CRC%"=="0" exit /b 0
+("%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " <"%WORK%\headers.txt") >nul 2>&1 && goto :proxy_wpad_resolve
+if defined CH_APPC if not "%CH_APPC%"=="0.000000" exit /b 0
+for %%C in (5 6 7 28 56) do if "%CRC%"=="%%C" goto :proxy_wpad_resolve
+exit /b 0
+
+:proxy_wpad_resolve
+call :proxy_resolve
+if defined PX_ROUTE goto :proxy_carry
+exit /b 0
+
+:proxy_resolve
+set "PX_STATUS="
+set "PX_SCRIPT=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"
+rem Keep the destination in the environment, never interpolate it into executable PowerShell.
+rem PWSH has no spaces (System32), so it needs no quotes: the script's parentheses then stay inside quotes when cmd
+rem parses this `for` (an outer-quoted form left them bare and the set ended at the first ")").
+for /f "delims=" %%P in ('%PWSH% -NoLogo -NoProfile -NonInteractive -Command "$i=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),'-NoLogo -NoProfile -NonInteractive -EncodedCommand JABtAD0AWwBJAE8ALgBNAGUAbQBvAHIAeQBTAHQAcgBlAGEAbQBdADoAOgBuAGUAdwAoAFsAQwBvAG4AdgBlAHIAdABdADoAOgBGAHIAbwBtAEIAYQBzAGUANgA0AFMAdAByAGkAbgBnACgAJABlAG4AdgA6AFAAWABfAFMAQwBSAEkAUABUACkAKQA7ACAAJABnAD0AWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBHAFoAaQBwAFMAdAByAGUAYQBtAF0AOgA6AG4AZQB3ACgAJABtACwAWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ATQBvAGQAZQBdADoAOgBEAGUAYwBvAG0AcAByAGUAcwBzACkAOwAgAC4AIAAoAFsAUwBjAHIAaQBwAHQAQgBsAG8AYwBrAF0AOgA6AEMAcgBlAGEAdABlACgAWwBJAE8ALgBTAHQAcgBlAGEAbQBSAGUAYQBkAGUAcgBdADoAOgBuAGUAdwAoACQAZwApAC4AUgBlAGEAZABUAG8ARQBuAGQAKAApACkAKQA='); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $p=[Diagnostics.Process]::Start($i); $o=$p.StandardOutput.ReadToEndAsync(); $pxRc=28; try { if ($p.WaitForExit(8500)) { $pxRc=$p.ExitCode; [Console]::Write($o.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $pxRc" 2^>nul') do call :proxy_route_line "%%P"
+if "%PX_ROUTE%"==" DIRECT" set "PX_ROUTE="
+if not defined PX_ROUTE if not defined PX_STATUS set "PX_STATUS=FAILED"
+set "PX_SCRIPT="
+exit /b 0
+
+:proxy_policy
+set "PX_POLICY="
+set "PX_DETECT="
+set "PX_KEY=HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+for /f "tokens=1,2,*" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%" 2>nul"') do (
+  if /i "%%P"=="ProxyEnable" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
+  if /i "%%P"=="AutoDetect" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_DETECT=1"
+  if /i "%%P"=="AutoConfigURL" if /i "%%Q"=="REG_SZ" if not "%%R"=="" set "PX_POLICY=1"
+)
+if defined PX_POLICY exit /b 0
+rem WinINET normally stores the auto-detect bit in DefaultConnectionSettings.
+for /f "tokens=2,3" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%\Connections" /v DefaultConnectionSettings 2>nul"') do if /i "%%P"=="REG_BINARY" call :proxy_flags %%Q
+if defined PX_POLICY exit /b 0
+rem The WinHTTP dump uses command names even on localized versions of Windows. Never run the output.
+"%SYS32%\netsh.exe" winhttp dump 2>nul | "%SYS32%\findstr.exe" /i /r /c:"^[ ]*set proxy " /c:"^[ ]*set advproxy " >nul && set "PX_POLICY=1"
+if not defined PX_POLICY if defined PX_DETECT set "PX_POLICY=WPAD"
+exit /b 0
+
+:proxy_flags
+set "PX_FLAGS=%~1"
+if "%PX_FLAGS:~17,1%"=="" exit /b 0
+set /a "PX_MANUAL=0x%PX_FLAGS:~16,2% & 6, PX_AUTO=0x%PX_FLAGS:~16,2% & 8" >nul 2>&1
+if not "%PX_MANUAL%"=="0" set "PX_POLICY=1"
+if not "%PX_AUTO%"=="0" set "PX_DETECT=1"
+exit /b 0
+
+:proxy_env
+set "PX_STATUS=ENV"
+exit /b 0
+
+:proxy_route_line
+if "%~1"=="FAILED" set "PX_STATUS=FAILED"
+if "%~1"=="DIRECT" (
+  set "PX_STATUS=DIRECT"
+  if not "%PX_POLICY%"=="WPAD" set "PX_ROUTE=%PX_ROUTE% DIRECT"
+)
+if "%~1"=="ENV" set "PX_STATUS=ENV"
+for /f "tokens=1 delims=:" %%S in ("%~1") do if /i "%%S"=="http" set "PX_ROUTE=%PX_ROUTE% %~1"
+for /f "tokens=1 delims=:" %%S in ("%~1") do if /i "%%S"=="https" set "PX_ROUTE=%PX_ROUTE% %~1"
+exit /b 0
+
+:proxy_carry
+set "PX_DONE="
+set "HTTP=000"
+set "CRC=5"
+for %%P in (%PX_ROUTE%) do if not defined PX_DONE call :proxy_try "%%P"
+exit /b 0
+
+:proxy_try
+if "%~1"=="DIRECT" goto :proxy_try_direct
+set "PX_ENDPOINT=%~1"
+if "%PX_AUTH_ENDPOINT%"=="%~1" if defined PX_AUTH_METHOD goto :proxy_try_authenticated
+call :curl_once --retry 0 --proxy "%~1" --noproxy ""
+if "%CRC%"=="5" exit /b 0
+if "%CRC%"=="7" exit /b 0
+set "PX_DONE=1"
+goto :proxy_challenge
+
+:proxy_env_transfer
+call :curl_once --retry %CH_RETRY%
+
+:proxy_challenge
+rem Retry only a CONNECT challenge, before the origin has seen this request.
+if not "%HTTP%"=="000" exit /b 0
+("%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " <"%WORK%\headers.txt") >nul || exit /b 0
+set "PX_AUTH="
+("%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" <"%WORK%\headers.txt") >nul && set "PX_AUTH=negotiate"
+if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" <"%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
+if not defined PX_AUTH exit /b 0
+"%CURL%" -q -V | "%SYS32%\findstr.exe" /i /l "SSPI" >nul || goto :proxy_powershell
+"%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--proxy-%PX_AUTH%" >nul || goto :proxy_powershell
+if "%PX_STATUS%"=="ENV" goto :proxy_env_authenticated
+call :curl_once --retry 0 --proxy "%~1" --noproxy "" --proxy-%PX_AUTH% -U :
+if "%CRC%"=="0" if not "%HTTP%"=="407" (
+  set "PX_AUTH_ENDPOINT=%~1"
+  set "PX_AUTH_METHOD=%PX_AUTH%"
+)
+exit /b 0
+
+:proxy_env_authenticated
+rem Let curl keep using the effective environment endpoint and its bypass rules.
+call :curl_once --retry 0 --proxy-%PX_AUTH% -U :
+exit /b 0
+
+:proxy_try_direct
+set "PX_ENDPOINT="
+call :curl_once --retry 0
+if "%CRC%"=="5" exit /b 0
+if "%CRC%"=="7" exit /b 0
+set "PX_DONE=1"
+exit /b 0
+
+:proxy_try_authenticated
+call :curl_once --retry 0 --proxy "%~1" --noproxy "" --proxy-%PX_AUTH_METHOD% --proxy-user :
+if "%CRC%"=="5" exit /b 0
+if "%CRC%"=="7" exit /b 0
+set "PX_DONE=1"
+exit /b 0
+
+:proxy_powershell
+rem Bound the fallback to a proxy that actually requested integrated authentication.
+set "PX_SCRIPT=H4sIAAAAAAAC/4VV70/bSBD9nr9iy1myrRJDP90pCIkQwpErJLnYKa0QihZ7Qvawd939kUuE8r/f7NpJHKC6fmnYnXnz5s3b8dzwVDPByZ+g28kCRCYk9PlyLMVqHTxMJXv0TEheWwT/eUuaGyDn5AEjmBS8AK4fOx3MbRx8o5LRpxwCz0RxuoACyGfiz0qL6IcOiM1J8KlCQ+w9rgd82ene3s7Gk9H3H2TzUbBeSPEv8YeCwL4mqdDfZ0Q9wTVlXAV+5+TEDw/K+QutS3uMBOvDCgB5ZKVgiIu9Og3c7Q58d79tsM2FZpxcBA7SP3b/KT8kbSHJp334jVDane2P/jYg12/OriV9dm3hsSt6QCrqPimRGw1jqheN0li27rDWaMCRNst+LZQEbSRvIOMke6IoBcdQ5ca//xMHXXXb5VkMcgny2IlzLWRBrQ3wd1+ltIQsbG1ard/IVEFG6FyDREZAKBd8XQijSG80HPZ7CUkXNM+BP9swnhHGn8SKpEbmJKfpi6qyMqykmYWK4/GAFKAXIotaHlr0WYJSYwlzkMBTN9KYIaDO13bujBvwW15fSiG7zuZvYrUo/ZZG+Wt/m928rRF7N7Pp5La6KfGmnvyyM/4+i5NuMo1JG34Svz/85lvVP3pCFnNDIFeAAXtoROgPr8ajwTDZWk6UlqDCOhevu5ljgn0W5oxUaPi7rH+juFcwpybXPQkZ9sxobrM9LWunOgAFl1SxdEylYvx5e39G7uiKFaaYQMYkVCvgnJyekYQVIIyOIbVaoCd2hG8Hd4NkBzwy+hql3j5avB9NE6RGlUoW0hwQ2TQfDuqKqs4uR1c/tnul2X905+ZrxzMexYn/PuBSZFaIhwRWOurzVGTYmLVfcv2HNfDlWoN6W+k9jDUIqpasS+cFWpY5S6m9O/lHCV4VrkbXHPxNv3v1P7xtyAe8J1CIJQR+rVy9CittnAeJJzEdH614gfY9PE3gpwHcFxdba1SxSDJdNBnYLG8W9VcpuECspPDNqr0LqoUo96th8+bqF81V/I1bg4NRZGmj0Og3qiFozD08yNg2Y4expRJrTCqCEGUv14kILGqI8s4ZxxXg4vEkumIYriAIGww3DZ08pak2amdNGcXuoCeyqlsvZxzcIwqObpJkfPIl+rLNOqpozvF5UlQw8F5gjTvHMr0BmoFU0VdYK/eJqGA+n5Mj7xXDNh3iBfu4B5v6GB7VrBra3EumoZvntzY/CP7Crdp2a9qpdT+afMWvTl1Mr7QfHte1Km4P6Erc7TskCxMcbbs+rTuAFdPktLU5sEIj1S28aA/g41YiCnJ857hF3ReApMLkGcFvB4JIHJhdtbIyXOQ3yvyOq/w/pN37ViUIAAA="
+"%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "$i=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),'-NoLogo -NoProfile -NonInteractive -EncodedCommand JABtAD0AWwBJAE8ALgBNAGUAbQBvAHIAeQBTAHQAcgBlAGEAbQBdADoAOgBuAGUAdwAoAFsAQwBvAG4AdgBlAHIAdABdADoAOgBGAHIAbwBtAEIAYQBzAGUANgA0AFMAdAByAGkAbgBnACgAJABlAG4AdgA6AFAAWABfAFMAQwBSAEkAUABUACkAKQA7ACAAJABnAD0AWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBHAFoAaQBwAFMAdAByAGUAYQBtAF0AOgA6AG4AZQB3ACgAJABtACwAWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ATQBvAGQAZQBdADoAOgBEAGUAYwBvAG0AcAByAGUAcwBzACkAOwAgAC4AIAAoAFsAUwBjAHIAaQBwAHQAQgBsAG8AYwBrAF0AOgA6AEMAcgBlAGEAdABlACgAWwBJAE8ALgBTAHQAcgBlAGEAbQBSAGUAYQBkAGUAcgBdADoAOgBuAGUAdwAoACQAZwApAC4AUgBlAGEAZABUAG8ARQBuAGQAKAApACkAKQA='); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $p=[Diagnostics.Process]::Start($i); $o=$p.StandardOutput.ReadToEndAsync(); $pxRc=28; try { if ($p.WaitForExit([int]$env:PX_LIMIT*1000+1000)) { $pxRc=$p.ExitCode; [Console]::Write($o.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $pxRc" >"%WORK%\http.txt" 2>"%CURL_ERR%"
+set "CRC=%ERRORLEVEL%"
+set "PX_SCRIPT="
+set "HTTP=000"
+for /f "usebackq tokens=1" %%P in ("%WORK%\http.txt") do set "HTTP=%%P"
+exit /b 0
+
+:proxy_message
+if "%PX_STATUS%"=="FAILED" (
+  set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
+  set "MESSAGE=This computer's proxy configuration could not be loaded. Theodore could not connect to %FETCH_HOST%."
+)
+if not defined PX_ENDPOINT exit /b 0
+set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
+set "MESSAGE=Theodore could not reach %FETCH_HOST% through %PX_ENDPOINT%."
+if "%CAUSE%"=="WEB_FILTER" set "MESSAGE=The proxy %PX_ENDPOINT% refused the connection to %FETCH_HOST% or returned a block page. Theodore stopped the request."
+if "%CAUSE%"=="PROXY_AUTH" set "MESSAGE=The proxy %PX_ENDPOINT% did not accept this account for %FETCH_HOST% (HTTP 407). Theodore could not complete the request."
+if "%CAUSE%"=="TLS_INTERCEPT" set "MESSAGE=This computer could not verify the certificate for %FETCH_HOST% through %PX_ENDPOINT%. Theodore stopped the request."
+exit /b 0
+rem --- end proxy bootstrap ---
 
 :curl_host
 rem %1 tries, %2 url. CURL_ARGS: curl's options (the URL, -w and the address are added here); CURL_BODY: a body sent on
@@ -668,8 +915,24 @@ rem name, its SNI and its certificate check stay the host's), 4 s each to connec
 rem that worked is tried first for the rest of this run; when every address only ran out of time (a slow link), the first
 rem is tried once more with the caller's own connect timeout. With a proxy (which chooses the address itself), for a loopback
 rem test server, or when nslookup lists no address for the name, curl runs as before.
+set "REVOKE_TRIED="
+set "REVOCATION_ERROR="
+set "REVOCATION_UNAVAILABLE="
 set "CH_TRIES=%~1"
 set "CH_URL=%~2"
+call :proxy_route "%CH_URL%"
+if "%PX_STATUS%"=="FAILED" (
+  set "CRC=5"
+  set "HTTP=000"
+  exit /b 0
+)
+if defined PX_ROUTE goto :proxy_carry
+if not "%PX_STATUS%"=="DIRECT" goto :curl_direct
+if not "%PX_POLICY%"=="WPAD" goto :curl_direct
+call :curl_direct
+goto :proxy_wpad_retry
+
+:curl_direct
 set "CH_HOST="
 set "CH_PORT="
 set "CH_ADDRS="
@@ -693,6 +956,7 @@ set "CH_ROUND=1"
 set "CH_DONE="
 set "CH_SLOW=1"
 for %%A in (%CH_LIST%) do if not defined CH_DONE call :curl_address %%A
+if defined REVOCATION_ERROR exit /b 0
 if %CH_ROUND% geq %CH_TRIES% goto :curl_slow
 rem what --retry retries: 408, 429, 5xx, and no answer at all
 set "CH_AGAIN="
@@ -717,6 +981,7 @@ set "CH_FIRST="
 exit /b 0
 :curl_plain
 set /a CH_RETRY=CH_TRIES-1
+if "%PX_STATUS%"=="ENV" goto :proxy_env_transfer
 call :curl_once --retry %CH_RETRY%
 exit /b 0
 
@@ -726,6 +991,8 @@ set "CH_A=%~1"
 set "CH_R=%~1"
 if not "%CH_A::=%"=="%CH_A%" set "CH_R=[%~1]"
 call :curl_once --retry 0 --connect-timeout 4 --resolve "%CH_HOST%:%CH_PORT%:%CH_R%"
+if defined REVOCATION_ERROR set "CH_DONE=1"
+if defined REVOCATION_ERROR exit /b 0
 if not "%CRC%"=="28" set "CH_SLOW="
 if not "%CRC%"=="0" if "%HTTP%"=="000" if "%CH_APPC%"=="0.000000" for %%C in (7 28 35 52 55 56) do if "%CRC%"=="%%C" exit /b 0
 set "CH_SLOW="
@@ -734,18 +1001,43 @@ set "CH_MEMO=%CH_MEMO% %CH_HOST%#%CH_A%"
 exit /b 0
 
 :curl_once
-rem one curl: CURL_ARGS, then this call's own options, the status line and the URL
+call :curl_transfer %*
+if not "%CRC%"=="35" exit /b 0
+call :revocation_error
+if not defined REVOCATION_ERROR exit /b 0
+if defined REVOKE_TRIED exit /b 0
+if not defined REVOKE_SUPPORTED call :revoke_support
+if not "%REVOKE_SUPPORTED%"=="1" set "REVOCATION_UNAVAILABLE=revocation"
+if defined REVOCATION_UNAVAILABLE exit /b 0
+set "REVOKE_TRIED=1"
+set "REVOCATION_ERROR="
+call :curl_transfer %* --retry 0 --ssl-revoke-best-effort
+if "%CRC%"=="35" call :revocation_error
+exit /b 0
+
+:revoke_support
+set "REVOKE_SUPPORTED=0"
+"%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--ssl-revoke-best-effort" >nul && set "REVOKE_SUPPORTED=1"
+exit /b 0
+
+:revocation_error
+("%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"0x80092012" <"%CURL_ERR%") >nul 2>&1 && set "REVOCATION_ERROR=certificate revocation could not be checked (CRYPT_E_NO_REVOCATION_CHECK)"
+("%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_REVOCATION_OFFLINE" /c:"0x80092013" <"%CURL_ERR%") >nul 2>&1 && set "REVOCATION_ERROR=the certificate revocation server was offline (CRYPT_E_REVOCATION_OFFLINE)"
+exit /b 0
+
+:curl_transfer
 set "HTTP=000"
 set "CH_APPC="
-if defined CURL_BODY goto :curl_once_body
-"%CURL%" %CURL_ARGS% %* -w "%%{http_code} %%{time_appconnect}" "%CH_URL%" >"%WORK%\http.txt" 2>>"%CURL_ERR%"
+type nul >"%WORK%\headers.txt"
+if defined CURL_BODY goto :curl_transfer_body
+"%CURL%" %CURL_ARGS% %* -D "%WORK%\headers.txt" -w "%%{http_code} %%{time_appconnect}\n%%{content_type}\n%%{redirect_url}\n" "%CH_URL%" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
-goto :curl_once_read
-:curl_once_body
-echo %CURL_BODY%| "%CURL%" %CURL_ARGS% %* --data-binary @- -w "%%{http_code} %%{time_appconnect}" "%CH_URL%" >"%WORK%\http.txt" 2>>"%CURL_ERR%"
+goto :curl_transfer_read
+:curl_transfer_body
+echo %CURL_BODY%| "%CURL%" %CURL_ARGS% %* --data-binary @- -D "%WORK%\headers.txt" -w "%%{http_code} %%{time_appconnect}\n%%{content_type}\n%%{redirect_url}\n" "%CH_URL%" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
-:curl_once_read
-for /f "usebackq tokens=1,2" %%P in ("%WORK%\http.txt") do set "HTTP=%%P" & set "CH_APPC=%%Q"
+:curl_transfer_read
+for /f "usebackq tokens=1,2" %%P in ("%WORK%\http.txt") do if not defined CH_APPC (set "HTTP=%%P" & set "CH_APPC=%%Q")
 exit /b 0
 
 :host_addresses
@@ -771,6 +1063,78 @@ if "%~1"=="" exit /b 0
 echo %~1| "%SYS32%\findstr.exe" /r /x "[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" >nul && set "CH_V4=%CH_V4% %~1" && exit /b 0
 echo %~1| "%SYS32%\findstr.exe" /r /x /i "[0-9a-f:]*:[0-9a-f:]*" >nul && set "CH_V6=%CH_V6% %~1"
 exit /b 0
+
+:response_cause
+rem Set CAUSE from curl's last response and the downloaded file. Raw response text stays in the work folder.
+set "CAUSE=NETWORK"
+set "FETCH_HOST="
+for /f "tokens=2 delims=/" %%H in ("%CH_URL%") do for /f "tokens=1 delims=:" %%D in ("%%H") do set "FETCH_HOST=%%D"
+call :edge_response
+if "%HTTP%"=="407" goto :response_proxy
+("%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]407[^0-9]" /c:"CONNECT.*[^0-9:]407$" /c:"HTTP code 407 from proxy after CONNECT" <"%CURL_ERR%") >nul 2>&1 && goto :response_proxy
+if defined REVOCATION_ERROR set "CAUSE=TLS_INTERCEPT"
+if defined REVOCATION_ERROR set "DETAIL=%REVOCATION_ERROR% for %FETCH_HOST%"
+if defined REVOCATION_ERROR exit /b 0
+for %%C in (51 60 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
+if not "%CRC%"=="0" "%SYS32%\findstr.exe" /i /l /c:"SEC_E_UNTRUSTED_ROOT" /c:"CERT_E_UNTRUSTEDROOT" /c:"unable to get local issuer certificate" /c:"self signed certificate in certificate chain" <"%CURL_ERR%" >nul 2>&1 && set "CAUSE=TLS_INTERCEPT"
+if "%CRC%"=="23" set "CAUSE=DISK"
+if defined EDGE_RESPONSE exit /b 0
+if "%~2"=="activation" if "%HTTP%"=="403" exit /b 0
+if "%HTTP:~0,1%"=="3" call :check_redirect
+if "%CAUSE%"=="WEB_FILTER" exit /b 0
+("%SYS32%\findstr.exe" /i /b /l /c:"text/html" <"%WORK%\http.txt") >nul 2>&1 && goto :response_filter
+call :html_prefix "%~1"
+if not errorlevel 1 goto :response_filter
+exit /b 0
+:response_proxy
+set "CAUSE=PROXY_AUTH"
+exit /b 0
+:edge_response
+rem Consider only the final response, after any CONNECT, informational response or retry.
+set "EDGE_RESPONSE="
+set "LAST_RESPONSE=0"
+for /f "tokens=1 delims=:" %%N in ('^(%SYS32%\findstr.exe /i /l /b /n /c:"HTTP/" ^<"%WORK%\headers.txt"^) 2^>nul') do set "LAST_RESPONSE=%%N"
+for /f "tokens=1 delims=:" %%N in ('^(%SYS32%\findstr.exe /i /l /b /n /c:"CF-RAY:" ^<"%WORK%\headers.txt"^) 2^>nul') do if %%N GTR %LAST_RESPONSE% set "EDGE_RESPONSE=1"
+exit /b 0
+:check_redirect
+rem Curl resolved a relative Location to an absolute URL. Filter the metadata without expanding the URL in cmd.
+("%SYS32%\findstr.exe" /i /b /r /c:"https*://" <"%WORK%\http.txt") | "%SYS32%\findstr.exe" /i /b /v /r /c:"https*://%FETCH_HOST:.=\.%/" /c:"https*://%FETCH_HOST:.=\.%:[0-9][0-9]*/" /c:"https*://theodoreand\.ai/" /c:"https*://[a-z0-9.-]*\.theodoreand\.ai/" >nul
+if not errorlevel 1 goto :response_filter
+exit /b 0
+:response_filter
+set "CAUSE=WEB_FILTER"
+set "DETAIL=unexpected response or redirect from %FETCH_HOST%"
+exit /b 0
+
+:html_prefix
+rem Copy only the first nonblank line in the bounded prefix. Match the doctype with delayed expansion disabled.
+setlocal DisableDelayedExpansion
+if not exist "%~1" (endlocal & exit /b 1)
+<"%~1" >"%~1.prefix" call :copy_html_prefix
+("%SYS32%\findstr.exe" /i /b /r /c:"<!doctype[ 	][ 	]*html" /c:"<html" <"%~1.prefix") >nul 2>&1
+set "HTML_RC=%ERRORLEVEL%"
+del /q "%~1.prefix" >nul 2>&1
+endlocal & exit /b %HTML_RC%
+
+:copy_html_prefix
+setlocal EnableDelayedExpansion
+for /l %%N in (1,1,8) do (
+  set "LINE="
+  set /p "LINE="
+  if defined LINE call :trim_html_prefix
+  if defined LINE goto :write_html_prefix
+)
+endlocal & exit /b 1
+:write_html_prefix
+echo(!LINE!
+endlocal & exit /b 0
+:trim_html_prefix
+if "!LINE:~0,1!"==" " goto :strip_html_space
+if "!LINE:~0,1!"=="	" goto :strip_html_space
+exit /b 0
+:strip_html_space
+set "LINE=!LINE:~1!"
+goto :trim_html_prefix
 
 :fetch_checked
 rem %1 url, %2 file, %3 expected sha256. A damaged download (a flaky network) is fetched afresh, three times at most.
@@ -847,7 +1211,7 @@ exit /b 78
 
 :no_curl
 echo THEODORE UNSUPPORTED_PLATFORM: this Windows has no curl.exe or tar.exe, or is not 64-bit; Theodore needs 64-bit Windows 10 version 1803 or later.
-echo NEXT: do not retry. Register the plugin directly instead (step 2 of the install page).
+echo NEXT: do not retry. Register the plugin directly instead (step 3 of the install page).
 echo TELL THE USER: Theodore's installer needs Windows 10 version 1803 or later.
 exit /b 69
 
@@ -869,9 +1233,33 @@ set "RC=75"
 goto :finish
 
 :download_failed
+if defined PX_ENDPOINT goto :network_failed
+if "%PX_STATUS%"=="FAILED" goto :network_failed
+if "%CAUSE%"=="WEB_FILTER" goto :network_failed
+if "%CAUSE%"=="TLS_INTERCEPT" goto :network_failed
+if "%CAUSE%"=="PROXY_AUTH" goto :network_failed
 echo THEODORE SETUP_FAILED: cause NETWORK: %WHAT% could not be downloaded from %DL_BASE% (%DETAIL%).
-echo NEXT: if the download host is blocked, register the plugin directly instead (step 2 of the install page); otherwise check the connection and run the installer again.
+echo NEXT: if the download host is blocked, register the plugin directly instead (step 3 of the install page); otherwise check the connection and run the installer again.
 echo TELL THE USER: Theodore's installer could not download its files. I will try the direct route.
+set "RC=68"
+goto :finish
+
+:network_failed
+set "MESSAGE=Theodore could not reach %FETCH_HOST%. Please check the internet connection."
+set "NEXT=tell the user the message below."
+if "%CAUSE%"=="WEB_FILTER" set "MESSAGE=Your company's network is blocking Theodore's service: %FETCH_HOST% answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at %IT_URL%."
+if "%CAUSE%"=="TLS_INTERCEPT" set "MESSAGE=Your company's network inspects secure connections to %FETCH_HOST% with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at %IT_URL%."
+if "%CAUSE%"=="TLS_INTERCEPT" if defined REVOCATION_UNAVAILABLE set "MESSAGE=This computer cannot check the revocation of the certificate your company's network uses for %FETCH_HOST%, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at %IT_URL%."
+if "%CAUSE%"=="WEB_FILTER" set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
+if "%CAUSE%"=="TLS_INTERCEPT" set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
+if "%CAUSE%"=="PROXY_AUTH" set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
+if "%CAUSE%"=="PROXY_AUTH" set "MESSAGE=The network proxy did not accept this account for %FETCH_HOST% (HTTP 407)."
+call :proxy_message
+echo THEODORE SETUP_FAILED: cause %CAUSE%: %FETCH_HOST% [%DETAIL%].
+setlocal EnableDelayedExpansion
+echo NEXT: !NEXT!
+echo TELL THE USER: !MESSAGE!
+endlocal
 set "RC=68"
 goto :finish
 

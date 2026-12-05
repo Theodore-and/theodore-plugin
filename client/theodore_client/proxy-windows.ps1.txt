@@ -1,0 +1,175 @@
+# One JSON line per resolution when hosted by Python in WSL. Bootstrap callers can call Resolve-TheodoreProxy directly.
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
+$type = [Windows.Networking.Connectivity.ProxyConfiguration,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+$asTask = $asTask.MakeGenericMethod($type)
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class TheodoreWinHttp {
+    [StructLayout(LayoutKind.Sequential)] struct User {
+        public int Detect;
+        public IntPtr Pac, Proxy, Bypass;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Info {
+        public int Type;
+        public IntPtr Proxy, Bypass;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct Auto {
+        public int Flags, Detect;
+        public IntPtr Pac, Reserved;
+        public int Reserved2, Login;
+    }
+    [DllImport("winhttp", SetLastError=true)] static extern bool WinHttpGetIEProxyConfigForCurrentUser(out User config);
+    [DllImport("winhttp", SetLastError=true)] static extern bool WinHttpGetDefaultProxyConfiguration(out Info config);
+    [DllImport("winhttp", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr WinHttpOpen(string agent, int access, string proxy, string bypass, int flags);
+    [DllImport("winhttp", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool WinHttpGetProxyForUrl(IntPtr session, string url, ref Auto auto, out Info info);
+    [DllImport("winhttp")] static extern bool WinHttpCloseHandle(IntPtr handle);
+    [DllImport("winhttp")] static extern bool WinHttpSetTimeouts(IntPtr handle, int resolve, int connect, int send, int receive);
+    [DllImport("kernel32")] static extern IntPtr GlobalFree(IntPtr ptr);
+    static string Take(IntPtr ptr) {
+        try { return Marshal.PtrToStringUni(ptr); }
+        finally { if (ptr != IntPtr.Zero) GlobalFree(ptr); }
+    }
+    public static string[] Settings(bool user) {
+        if (user) {
+            User u;
+            if (WinHttpGetIEProxyConfigForCurrentUser(out u))
+                return new string[]{u.Detect.ToString(), Take(u.Pac), Take(u.Proxy), Take(u.Bypass)};
+        } else {
+            Info m;
+            if (WinHttpGetDefaultProxyConfiguration(out m))
+                return new string[]{null, null, Take(m.Proxy), Take(m.Bypass)};
+        }
+        return new string[4];
+    }
+    public static Auto AutoOptions(IntPtr pac) {
+        return new Auto {Flags = pac == IntPtr.Zero ? 1 : 2, Detect = pac == IntPtr.Zero ? 3 : 0, Pac = pac};
+    }
+    public static string[] AutoRoute(string url, string pac, int ms) {
+        IntPtr session = WinHttpOpen("Theodore", 1, null, null, 0);
+        if (session == IntPtr.Zero) return new string[]{"failed", null};
+        IntPtr pacUrl = IntPtr.Zero;
+        try {
+            if (!String.IsNullOrEmpty(pac)) pacUrl = Marshal.StringToHGlobalUni(pac);
+            WinHttpSetTimeouts(session, ms, ms, ms, ms);
+            Auto options = AutoOptions(pacUrl);
+            Info info;
+            if (!WinHttpGetProxyForUrl(session, url, ref options, out info))
+                return new string[]{Marshal.GetLastWin32Error().ToString(), null};
+            string proxies = Take(info.Proxy);
+            Take(info.Bypass);
+            return new string[]{"ok", proxies};
+        } finally {
+            if (pacUrl != IntPtr.Zero) Marshal.FreeHGlobal(pacUrl);
+            WinHttpCloseHandle(session);
+        }
+    }
+}
+'@
+
+function Convert-TheodoreProxy([string]$value) {
+    if (!$value.Contains('://')) { $value = 'http://' + $value }
+    $p = [Uri]$value
+    if ($p.Scheme -notin @('http','https','socks4','socks4a','socks5','socks5h') -or
+        $p.UserInfo -or $p.Query -or $p.Fragment -or $p.AbsolutePath -notin @('','/') -or
+        $p.Host -notmatch '^[A-Za-z0-9.\[\]:_-]+$') { throw 'Invalid proxy endpoint' }
+    $port = $p.Port
+    if ($port -lt 1) { throw 'Missing proxy port' }
+    return "$($p.Scheme)://$($p.Host):$port"
+}
+
+function Get-TheodoreStatic($servers, $bypass, [Uri]$u) {
+    foreach ($entry in ($bypass -split '[;\s]+')) {
+        if (($entry -eq '<local>' -and !$u.Host.Contains('.')) -or
+            ($entry -and ($u.Host -like $entry -or $u.Authority -like $entry))) { return $null }
+    }
+    foreach ($entry in ($servers -split '[;\s]+')) {
+        if (!$entry) { continue }
+        if ($entry -notmatch '=') { return Convert-TheodoreProxy $entry }
+        $scheme, $server = $entry -split '=', 2
+        if ($scheme -eq $u.Scheme) { return Convert-TheodoreProxy $server }
+    }
+    return $null
+}
+
+function Resolve-TheodoreProxy([Uri]$u, [string]$overridePac, [int]$ms) {
+    $config = [TheodoreWinHttp]::Settings($true)
+    $pac = $config[1]
+    if ($overridePac) { $pac = $overridePac }
+    $failed = @{failed=$true; pac=$pac}
+    try {
+        # WPAD-only uses WinHTTP directly, including the no-script result.
+        if (!$overridePac -and ($pac -or $config[2] -or $config[0] -ne '1')) {
+            $operation = [Windows.Networking.Connectivity.NetworkInformation]::GetProxyConfigurationAsync($u)
+            $task = $asTask.Invoke($null, @($operation))
+            if (!$task.Wait($ms)) { $operation.Cancel(); return $failed }
+            $result = $task.Result
+            $routes = @($result.ProxyUris | ForEach-Object { Convert-TheodoreProxy $_.AbsoluteUri })
+            if ($routes.Count) {
+                if ($result.CanConnectDirectly) { $routes += $null }
+                return @{routes=$routes; static=(!$pac -and $config[0] -ne '1')}
+            }
+            if ($config[2] -and !$pac -and $result.CanConnectDirectly) { return @{routes=@($null); static=$true} }
+            if (!$result.CanConnectDirectly -and !$pac -and $config[0] -ne '1') { return $failed }
+        }
+        if ($pac -or $config[0] -eq '1') {
+            # Distinguish an explicit PAC failure from a successful PAC DIRECT or WPAD with no script.
+            $native = [TheodoreWinHttp]::AutoRoute($u.AbsoluteUri, $pac, $ms)
+            if ($native[0] -eq 'ok') {
+                $routes = @()
+                foreach ($entry in ($native[1] -split '[;\s]+')) {
+                    if ($entry -eq 'DIRECT') { $routes += $null }
+                    elseif ($entry) { $routes += Convert-TheodoreProxy $entry }
+                }
+                if (!$routes.Count) { $routes = @($null) }
+                return @{routes=$routes; pac=$pac}
+            }
+            if ($pac -or $native[0] -ne '12180') { return $failed }
+        }
+        # WPAD with no discovered script has no per-URL policy. Refresh it on network change or expiry.
+        $machine = [TheodoreWinHttp]::Settings($false)
+        return @{routes=@((Get-TheodoreStatic $machine[2] $machine[3] $u)); static=$true}
+    } catch { return $failed }
+}
+
+if (!$env:THEODORE_PROXY_SOURCE_ONLY) {
+    while ($null -ne ($line = [Console]::ReadLine())) {
+        try {
+            $request = ConvertFrom-Json $line
+            $answer = Resolve-TheodoreProxy ([Uri]$request.url) $request.pac $request.ms
+            [Console]::WriteLine((ConvertTo-Json -Compress -Depth 4 $answer))
+        } catch { [Console]::WriteLine('{"failed":true}') }
+    }
+}
+
+function Get-TheodoreEnvProxy([Uri]$u) {
+    $value = [Environment]::GetEnvironmentVariable($u.Scheme + '_proxy')
+    if (!$value) { $value = $env:ALL_PROXY }
+    if (!$value) { throw 'No environment proxy' }
+    if (!$value.Contains('://')) { $value = 'http://' + $value }
+    $endpoint = [Uri]$value
+    if ($endpoint.Scheme -notin @('http','https') -or !$endpoint.Host -or $endpoint.Query -or $endpoint.Fragment -or
+        $endpoint.AbsolutePath -notin @('','/')) { throw 'Invalid environment proxy' }
+    return $endpoint.GetComponents([UriComponents]::SchemeAndServer, [UriFormat]::UriEscaped)
+}
+
+function Get-TheodoreRoute([Uri]$u, [int]$ms) {
+    # curl carries the applicable caller environment, including its own NO_PROXY rules.
+    $schemeProxy = [Environment]::GetEnvironmentVariable($u.Scheme + '_proxy')
+    if ($schemeProxy -or $env:ALL_PROXY) { return @{routes=@('ENV')} }
+    foreach ($item in ($env:NO_PROXY -split '[,\s]+')) {
+        $name = $item.TrimStart('.')
+        if ($name -and ($name -eq '*' -or $u.Host -eq $name -or $u.Host.EndsWith('.' + $name))) {
+            return @{routes=@($null)}
+        }
+    }
+    Resolve-TheodoreProxy $u '' $ms
+}

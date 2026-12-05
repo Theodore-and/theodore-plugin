@@ -1,0 +1,46 @@
+# URL, PAC URL and body are line-delimited stdin, entirely separate from the script text.
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+$u = [Uri][Console]::ReadLine()
+$pac = [Console]::ReadLine()
+$body = [Console]::ReadLine()
+$files = ([Console]::ReadLine() -split '\|', 3)
+$out, $head, $intent = $files
+$method, $limit = $intent -split ' ', 2
+$policy = Resolve-TheodoreProxy $u $pac 6500
+if ($policy.failed) { [Console]::WriteLine('000 5 resolution'); exit 0 }
+foreach ($selected in $policy.routes) {
+    if (!$selected) { [Console]::WriteLine('000 0 DIRECT'); exit 0 }
+    $proxyUri = [Uri]$selected
+    $options = @{
+        Uri = $u; Proxy = $proxyUri; ProxyUseDefaultCredentials = $true
+        UseBasicParsing = $true; MaximumRedirection = 0; TimeoutSec = [int]$limit
+        Method = $method
+    }
+    if ($method -eq 'POST') {
+        $options.Body = [Text.Encoding]::UTF8.GetBytes($body)
+        $options.ContentType = 'application/json'
+    }
+    if ($method -ne 'HEAD') { $options.OutFile = $out; $options.PassThru = $true }
+    try { $r = Invoke-WebRequest @options }
+    catch {
+        $r = $_.Exception.Response
+        if (!$r) {
+            if ($_.Exception.Status -in @('ProxyNameResolutionFailure', 'ConnectFailure')) { continue }
+            if ($_.Exception.Status -eq 'TrustFailure') { [Console]::WriteLine("000 60 proxy $($proxyUri.Authority)"); exit 0 }
+            [Console]::WriteLine("000 56 proxy $($proxyUri.Authority)")
+            exit 0
+        }
+        if ($method -ne 'HEAD') {
+            $file = [IO.File]::Create($out)
+            try { $r.GetResponseStream().CopyTo($file) } finally { $file.Dispose() }
+        }
+    }
+    $status = [int]$r.StatusCode
+    $lines = @("HTTP/1.1 $status")
+    foreach ($key in $r.Headers.Keys) { $lines += "${key}: $($r.Headers[$key])" }
+    [IO.File]::WriteAllLines($head, $lines)
+    [Console]::WriteLine("$status 0 proxy $($proxyUri.Authority)")
+    exit 0
+}
+[Console]::WriteLine("000 7 proxy $($proxyUri.Authority)")

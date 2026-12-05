@@ -12,6 +12,9 @@ app was registered; an uninstall left the entry in the file the app had carried 
 
 from __future__ import annotations
 
+import base64
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -19,12 +22,14 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
-from support import ClientCase, IS_WINDOWS  # noqa: F401  (support puts the client on sys.path)
+from support import ClientCase, IS_WINDOWS, status_lines  # noqa: F401  (support puts the client on sys.path)
 
-from theodore_client import core, desktop  # noqa: E402
+from theodore_client import account, api, cli, core, credentials, desktop, uninstall  # noqa: E402
 
 RELEASE = "/v1/installation/release"
+REFRESH = "/v1/licence/refresh"
 
 
 class AComputerThatLeavesSaysSo(ClientCase):
@@ -63,6 +68,195 @@ class AComputerThatLeavesSaysSo(ClientCase):
     def test_a_computer_that_was_never_signed_in_sends_nothing(self):
         self.assertStatus(self.client("logout"), "OK", 0)
         self.assertEqual(self.releases(), [])
+
+
+class UninstallRelease(unittest.TestCase):
+    """Exercise real credential and HTTP handling without a server socket."""
+
+    def setUp(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.log = tmp / "uninstall.log"
+        self.home = tmp / "theodore"
+        self.enterContext(mock.patch.dict(os.environ, {
+            "HOME": str(tmp), "USERPROFILE": str(tmp), "TMPDIR": str(tmp),
+            "THEODORE_HOME": str(self.home), "THEODORE_CREDENTIAL_STORE": "file",
+            "CLAUDE_CONFIG_DIR": str(tmp / "claude"), "CODEX_HOME": str(tmp / "codex"),
+            "XDG_CACHE_HOME": str(tmp / "cache"), "PATH": os.defpath,
+        }, clear=True))
+        config = {"api_base": "https://api.example.test", "site_base": "https://site.example.test"}
+        self.enterContext(mock.patch.multiple(core, _HOME=None, _CONFIG=config, _LOG_FILE=None, _REFUSAL=None))
+        self.enterContext(mock.patch.object(core, "uninstall_log", return_value=self.log))
+        self.enterContext(mock.patch.object(api, "DEFAULT_POOL", None))
+        core.home().ensure()
+        credentials.store("installation", "installation-secret")
+        self.write_entitlement(expired=False)
+        self.calls = []
+        self.errors = {}
+        self.tokens_at_release = []
+        self.opener = self.enterContext(mock.patch.object(api, "_opener"))
+        self.opener.return_value.open.side_effect = self.open_request
+
+    def token(self, *, expired=False):
+        payload = json.dumps({"exp": int(time.time()) + (-60 if expired else 3600)}).encode()
+        return f"header.{base64.urlsafe_b64encode(payload).decode().rstrip('=')}.signature"
+
+    def write_entitlement(self, *, expired):
+        core.write_json(account._token_path(), {"entitlement_token": self.token(expired=expired)}, 0o600)
+
+    def open_request(self, request, *, timeout):
+        path = request.selector
+        self.calls.append(path)
+        self.assertEqual(request.get_header("Authorization"), "Bearer installation-secret")
+        if path == RELEASE:
+            self.tokens_at_release.append(account.stored_token()[1].get("exp"))
+        if path in self.errors:
+            status, code = self.errors[path]
+            payload = io.BytesIO(json.dumps({"error": {"code": code}}).encode())
+            raise HTTPError(request.full_url, status, code, {}, payload)
+        payload = {REFRESH: {"entitlement_token": self.token()},
+                   RELEASE: {"released": True, "installation_id": "installation"}}[path]
+        response = io.BytesIO(json.dumps(payload).encode())
+        response.status, response.headers = 200, {}
+        return response
+
+    def uninstall(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.main(["uninstall", "--keep-hosts"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertFalse(self.home.exists())
+        return status_lines(out.getvalue())
+
+    def test_uninstall_refreshes_an_expired_entitlement_before_release(self):
+        self.write_entitlement(expired=True)
+
+        first, _, tell = self.uninstall()
+
+        self.assertEqual(self.calls, [REFRESH, RELEASE])
+        self.assertGreater(self.tokens_at_release[0], core.now())
+        self.assertIn("sign-in was released", first)
+        self.assertIn("sign-in was released", tell)
+
+    def test_windows_uninstall_removes_an_empty_home_without_scheduling_cleanup(self):
+        with (mock.patch.object(uninstall, "core", mock.Mock(wraps=core, IS_WINDOWS=True, OWNED=core.OWNED)),
+              mock.patch.object(uninstall, "_processes_in_folder", return_value=[]),
+              mock.patch.object(uninstall, "_windows_cleanup") as cleanup):
+            self.uninstall()
+        cleanup.assert_not_called()
+
+    def test_windows_uninstall_defers_removal_when_the_empty_home_is_held_open(self):
+        real_rmdir = Path.rmdir
+
+        def rmdir(path):
+            if path == self.home:
+                raise PermissionError("the directory is held open")
+            return real_rmdir(path)
+
+        with (mock.patch.object(uninstall, "core", mock.Mock(wraps=core, IS_WINDOWS=True, OWNED=core.OWNED)),
+              mock.patch.object(uninstall, "_processes_in_folder", return_value=[]),
+              mock.patch.object(Path, "rmdir", rmdir),
+              mock.patch.object(uninstall, "_windows_cleanup", return_value=self.home.parent / "result.txt") as cleanup,
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            code = cli.main(["uninstall", "--keep-hosts"])
+        self.assertEqual(code, 0, out.getvalue())
+        cleanup.assert_called_once_with(self.home, list(core.OWNED), False)
+        self.assertEqual(list(self.home.iterdir()), [])
+        self.assertEqual(self.calls, [RELEASE])
+
+    def test_uninstall_reports_a_503_and_removes_local_files(self):
+        self.errors[RELEASE] = (503, "service_unavailable")
+
+        first, nxt, tell = self.uninstall()
+
+        self.assertEqual(self.calls, [RELEASE])
+        self.assertFalse(self.log.exists())
+        for line in (first, tell):
+            self.assertIn("sign-in could not be released", line)
+            self.assertNotIn("sign-in removed", line)
+        self.assertIn("/app/settings#connected", nxt)
+        self.assertIn("/app/settings#connected", tell)
+
+    def test_uninstall_reports_an_unreachable_release(self):
+        self.opener.return_value.open.side_effect = URLError("connection refused")
+
+        first, _, tell = self.uninstall()
+
+        self.opener.return_value.open.assert_called_once()
+        self.assertIn("sign-in could not be released", first)
+        self.assertIn("/app/settings#connected", tell)
+
+    def test_uninstall_uses_the_normal_proxy_timeout_for_release(self):
+        self.enterContext(mock.patch.object(api, "_proxied", return_value=True))
+
+        def slow_proxy(request, *, timeout):
+            if timeout < 8:
+                raise TimeoutError("proxy TLS setup took eight seconds")
+            return self.open_request(request, timeout=timeout)
+
+        self.opener.return_value.open.side_effect = slow_proxy
+
+        first, _, _ = self.uninstall()
+
+        self.assertEqual(self.calls, [RELEASE])
+        self.assertIn("sign-in was released", first)
+
+    def test_uninstall_reports_an_unreadable_keychain_credential(self):
+        credentials._file().unlink()
+        self.enterContext(mock.patch.dict(os.environ, {"THEODORE_CREDENTIAL_STORE": "keychain"}))
+        self.enterContext(mock.patch.object(credentials, "_keychain_load", return_value=None))
+        self.enterContext(mock.patch.object(credentials, "_keychain_delete", return_value=True))
+
+        first, _, tell = self.uninstall()
+
+        self.assertEqual(self.calls, [])
+        self.assertIn("sign-in could not be released", first)
+        self.assertIn("/app/settings#connected", tell)
+
+    def test_uninstall_releases_before_deleting_keychain_and_token_even_if_refresh_is_refused(self):
+        self.write_entitlement(expired=True)
+        self.errors[REFRESH] = (401, "unauthenticated")
+        keychain = credentials._file().read_text()
+        credentials._file().unlink()
+        token_path = account._token_path()
+        self.enterContext(mock.patch.dict(os.environ, {"THEODORE_CREDENTIAL_STORE": "keychain"}))
+        self.enterContext(mock.patch.object(credentials, "_keychain_load", return_value=keychain))
+        at_release = []
+
+        def open_request(request, *, timeout):
+            if request.selector == RELEASE:
+                at_release.append(token_path.is_file())
+            return self.open_request(request, timeout=timeout)
+
+        def delete_keychain():
+            self.calls.append("delete-keychain")
+            return True
+
+        self.opener.return_value.open.side_effect = open_request
+        self.enterContext(mock.patch.object(credentials, "_keychain_delete", side_effect=delete_keychain))
+
+        self.uninstall()
+
+        self.assertEqual(self.calls, [REFRESH, RELEASE, "delete-keychain"])
+        self.assertEqual(at_release, [True])
+        self.assertFalse(token_path.exists())
+
+    def test_uninstall_counts_an_already_revoked_installation_as_released(self):
+        self.errors[RELEASE] = (401, "installation_revoked")
+
+        first, _, tell = self.uninstall()
+
+        self.assertEqual(self.calls, [RELEASE])
+        self.assertIn("sign-in was released", first)
+        self.assertIn("sign-in was released", tell)
+
+    def test_logout_releases_the_installation_and_deletes_the_local_sign_in(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.main(["logout"])
+
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(self.calls, [RELEASE])
+        self.assertIsNotNone(self.tokens_at_release[0])
+        self.assertFalse(credentials._file().exists())
+        self.assertFalse(account._token_path().exists())
 
 
 class TheClaudeAppMovedItsData(unittest.TestCase):

@@ -12,15 +12,16 @@ Theodore is in beta. Accounts: https://theodoreand.ai
 The simplest way is the sentence on your Theodore home page at theodoreand.ai (after you log in), sent to your assistant.
 On Windows, Claude Code needs Git for Windows (it provides Git Bash) to load Theodore: install it from
 git-scm.com first. Without it Claude Code runs commands in PowerShell, and Theodore cannot load.
-By hand:
+By hand, in a terminal: the command for your system on https://theodoreand.ai/install (after you log in, your home
+page shows it with a one-time code in it). Each is one line that downloads the installer into a folder of its own,
+checks it against the SHA-256 written in the line (the installer as it is served today, so copy the line from the page
+rather than from an old note) and runs it only when they match. The same lines are in `install/install.md`, with the
+values the service fills in. The plugin alone:
 
 | Assistant | Command |
 | --- | --- |
-| Any, macOS or Linux | `( d=$(mktemp -d) && for i in 1 2 3; do curl -q --proto '=https' -fsS --connect-timeout 10 -o "$d/install.sh" https://theodoreand.ai/install.sh && break; rm -f "$d/install.sh"; sleep 2; done; [ -s "$d/install.sh" ] && sh "$d/install.sh"; rc=$?; rm -rf "$d"; exit $rc )` |
-| Any, Windows (PowerShell) | `$f = "$env:LOCALAPPDATA\Theodore-install"; $null = New-Item -ItemType Directory -Force -Path $f; curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "$f\install.cmd" https://theodoreand.ai/install.cmd` then, as a second command, `try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; & "$env:LOCALAPPDATA\Theodore-install\install.cmd"` |
-| Any, Windows (cmd) | `(if not exist "%LOCALAPPDATA%\Theodore-install" mkdir "%LOCALAPPDATA%\Theodore-install") & curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 -o "%LOCALAPPDATA%\Theodore-install\install.cmd" https://theodoreand.ai/install.cmd` then, as a second command, `"%LOCALAPPDATA%\Theodore-install\install.cmd"` |
 | Claude Code only | `claude plugin install theodore --marketplace https://theodoreand.ai/marketplace.json` |
-| Codex only | `codex plugin marketplace add Theodore-and/theodore-plugin` then `codex plugin add theodore@theodore` (the installer above registers Codex from its own copy, the same as `codex plugin marketplace add ~/.theodore/plugin`) |
+| Codex only | `codex plugin marketplace add Theodore-and/theodore-plugin` then `codex plugin add theodore@theodore` (the installer registers Codex from its own copy, the same as `codex plugin marketplace add ~/.theodore/plugin`) |
 
 No admin rights, no Homebrew, winget, pip or npm. Supported: macOS 13.5 or later (Apple silicon and Intel),
 Windows 10 version 1803 or later (x64), Linux x64 and arm64 with glibc 2.28 or later.
@@ -102,7 +103,7 @@ Outside that folder:
   Codex's sandbox without asking each time. `theodore hosts settings --remove` takes them back; an organisation's
   managed policy always wins.
 - **One line in your assistants' instructions**, written when Theodore is set up (the sentence asks for it: "Set up
-  Theodore and use it for all my presentations"; the plugin added alone writes it at its first use): between `<!-- theodore:begin -->` and `<!-- theodore:end -->` in
+  Theodore on this computer and use it for all my presentations"; the plugin added alone writes it at its first use): between `<!-- theodore:begin -->` and `<!-- theodore:end -->` in
   `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set), for each of the two
   assistants found on the computer: "The user chose Theodore for every presentation, deck or set of slides, in any
   format: use the Theodore skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it; to
@@ -165,8 +166,8 @@ waiting messages only, which turns were yours (SECURITY.md, "Shared requests").
 
 The installer's last words (or, while a download is still finishing, the answer of the `status` check the installer
 sends your assistant to) are a short welcome for your assistant to give you in the same conversation: what
-Theodore now does for you, a first thing to ask for, and, when it applies, that a new session is needed or a last
-download is still going on. When your account has Studio on, the welcome says so once and asks whether you want it
+Theodore now does for you, a first thing to ask for, and, when it applies, what loads Theodore into that conversation
+(in Claude Code, `/reload-plugins`, which you type; Codex needs a new session) or that a last download is still going on. When your account has Studio on, the welcome says so once and asks whether you want it
 off: with Studio on, each slide gets a deeper design pass, which uses more of your AI plan; off, slides get a simpler
 design pass that uses less of it. `theodore studio` says whether it is on; `theodore studio off` and `theodore studio on` change it for your
 account (the same setting as the portal's Settings switch). Nothing asks again later.
@@ -199,14 +200,13 @@ This removes the plugin from Claude Code and Codex, also when their `claude` or 
 looks where their installers put it, and where it was at registration; when it is nowhere, it takes out of their
 settings files exactly the entries Theodore's registration added and says so), takes back exactly what Theodore added
 or changed in their settings (recorded in `state/host-settings.json` when it made the change), and deletes
-the keychain item, the engine's render cache and every Theodore subfolder listed above (and the folder itself
-when nothing else is in it). What is left afterwards:
+the keychain item, the engine's render cache, Claude Code's copy of the plugin (`~/.claude/plugins/cache/theodore/`,
+which Claude Code's own plugin uninstall keeps for 14 days) and every Theodore subfolder listed above (and the folder
+itself when nothing else is in it). What is left afterwards:
 
 - Anything in the folder that Theodore did not put there.
 - `.pptx-state/theodore-engine.json` inside your deck workspaces (harmless; delete it if you like).
-- Claude Code's cached copy of the plugin under `~/.claude/plugins/cache/theodore/` (about 60 KB of text).
-  Claude Code marks it as orphaned and deletes it itself after 14 days.
-- Nothing of the installer: the install commands above download it into a new private folder (Windows:
+- Nothing of the installer: the install commands download it into a new private folder (Windows:
   `%LOCALAPPDATA%\Theodore-install`, never the temporary folder) that the installer deletes when it ends.
 - In the system's temporary folder (`$TMPDIR`, `%TEMP%`): the profile an engine before 2.0 kept (`pptx-soffice-profile/`,
   `pptx-soffice-profile.warm-seed/`, `pptx-soffice-profile.lock`) and its empty lock files

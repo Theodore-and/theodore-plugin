@@ -181,13 +181,14 @@ class Sending(InProcess):
         waits = []
         real = api._opener
 
-        def opener(redirects=True):
-            inner = real(redirects)
+        def opener(*args):
+            inner = real(*args)
             return mock.Mock(open=lambda req, timeout: waits.append(timeout) or inner.open(req, timeout=timeout))
 
         with mock.patch.object(api, "_proxied", return_value=True), mock.patch.object(api, "_opener", side_effect=opener):
             usage.flush(force=True)
-        self.assertEqual(waits, [2.0], "not raised to the proxy minimum")
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(0 < waits[0] <= 2.0, "the transfer receives the remaining exact deadline")
 
     def test_a_ledger_that_cannot_be_renamed_loses_nothing(self):
         events = [command_event(-60), command_event(-30)]

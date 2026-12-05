@@ -145,6 +145,38 @@ print(json.dumps(out))
                                ["codex", self.expected("codex", "t-two")],
                                ["claude-desktop", ""]], "the call's own, never the service starter's session")
 
+    def test_the_services_own_calls_name_no_ledger(self):
+        """The service's upkeep (internal_call: the daily `pptx cache prune`) is nobody's work: its overlay names no
+        ledger, so the engine writes no usage line for it, while a person's call in the same service names the ledger."""
+        code = f"""
+import json, sys
+sys.path.insert(0, {str(ROOT / 'client')!r})
+from theodore_client.service import context, tools
+context.install_environ()
+class Call:
+    env = None
+out = []
+for internal in (False, True):
+    call = Call(); call.env = {{"THEODORE_HOST": "claude-code"}}
+    if internal:
+        call.internal = True
+    with context.entered(context.CallContext(env=context.overlay(call.env))):
+        out.append(tools._engine_env(call)["THEODORE_USAGE_LEDGER"])
+print(json.dumps(out))
+"""
+        env = host_env(THEODORE_HOME=str(self.home), THEODORE_SERVICE="0", CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="the-starter")
+        done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        person, upkeep = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual(person, str(usage.ledger_path()), "usage on: a person's call names the ledger")
+        self.assertEqual(upkeep, "", "the service's own call names none")
+
+    def test_internal_call_marks_its_call(self):
+        """server.internal_call is how the timers run upkeep; it is the one place a call is marked internal."""
+        source = (ROOT / "client" / "theodore_client" / "service" / "server.py").read_text(encoding="utf-8")
+        body = source.split("def internal_call", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn("call.internal = True", body)
+
 
 def rc46_line(**extra) -> dict:
     line = {"type": "command", "event_id": str(uuid.uuid4()), "ts": now_ms(-1200), "verb": "check", "deck_id": uuid.uuid4().hex,
@@ -396,8 +428,9 @@ class SharingOn(Home):
 
 
 class TheHookLine(unittest.TestCase):
-    """The line in hooks/hooks.json, as Claude Code runs it (sh; Git Bash on Windows). Off, it starts no program but
-    the shell's own test: the launcher it names here is a stand-in that records being started."""
+    """The line in hooks/hooks.json, as Claude Code runs it (sh -c; Git Bash's bash -c on Windows), with
+    CLAUDE_PLUGIN_ROOT in its environment as Claude Code gives it. Off, it starts no program and searches no PATH: the
+    launcher it names here is a stand-in, made of shell builtins only, that records being started."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="theodore-hook-"))
@@ -405,15 +438,19 @@ class TheHookLine(unittest.TestCase):
         self.root = self.tmp / "plugin"
         scripts = self.root / "skills" / "pptx" / "scripts"
         scripts.mkdir(parents=True)
+        (self.root / "hooks").mkdir()
+        for verb in ("prompt-submit", "turn-end"):
+            shutil.copyfile(PLUGIN / "hooks" / verb, self.root / "hooks" / verb)
         self.started = self.tmp / "started"
-        (scripts / "theodore").write_text(f'#!/bin/sh\necho "printed by the launcher"\nprintf "%s|" "$@" > "{self.started.as_posix()}"\n'
-                                          f'cat >> "{self.started.as_posix()}"\n')
+        record = self.started.as_posix()
+        (scripts / "theodore").write_text(f'#!/bin/sh\necho "printed by the launcher"\nprintf "%s|" "$@" > "{record}"\n'
+                                          f'while IFS= read -r l || [ -n "$l" ]; do printf "%s\\n" "$l" >> "{record}"; done\n')
         self.home = self.tmp / "home"
         self.home.mkdir()
-        hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-        self.command = hooks["UserPromptSubmit"][0]["hooks"][0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", self.root.as_posix())
+        self.hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+        self.command = self.hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
 
-    def run_hook(self, **env):
+    def run_hook(self, command=None, **env):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
         if IS_WINDOWS:
             base.update(USERPROFILE=str(self.home), SYSTEMROOT=os.environ.get("SYSTEMROOT", ""))
@@ -421,12 +458,16 @@ class TheHookLine(unittest.TestCase):
         shell = shutil.which("bash") if IS_WINDOWS else "/bin/sh"
         if not shell:
             self.skipTest("no Git Bash")
-        return subprocess.run([shell, "-c", self.command], input=json.dumps({"session_id": SESSION, "prompt": "hello"}),
-                              env=base, capture_output=True, text=True, timeout=30)
+        return subprocess.run([shell, "-c", command or self.command], input=json.dumps({"session_id": SESSION, "prompt": "hello"}),
+                              env=base, capture_output=True, text=True, timeout=60)
+
+    def share(self, folder: Path) -> None:
+        (folder / "state").mkdir(parents=True, exist_ok=True)
+        (folder / "state" / "share-conversations").write_text("")
 
     def test_off_it_starts_nothing_says_nothing_and_takes_milliseconds(self):
         done = self.run_hook()
-        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
         self.assertFalse(self.started.exists(), "no launcher, so no Python")
         times = []
         for _ in range(20):
@@ -438,22 +479,71 @@ class TheHookLine(unittest.TestCase):
         self.assertLess(times[10], 0.5)
         self.assertFalse(self.started.exists())
 
+    def test_off_it_looks_up_no_program_on_path(self):
+        """5 Dec 2026: on a Windows computer each Theodore prompt and turn-end hook ran past Claude Code's 10 s limit,
+        while a hook that only echoes took 0.5 s: what costs is a program started from the hook. With no PATH at all
+        the hook still ends cleanly, so it looked nothing up."""
+        empty = self.tmp / "no-programs"
+        empty.mkdir()
+        for event in ("UserPromptSubmit", "Stop"):
+            done = self.run_hook(self.hooks[event][0]["hooks"][0]["command"], PATH=str(empty))
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), event)
+        self.assertFalse(self.started.exists())
+
     def test_on_it_runs_prompt_submit_with_the_hooks_input_and_says_nothing(self):
-        state = self.home / ".theodore" / "state"
-        state.mkdir(parents=True)
-        (state / "share-conversations").write_text("")
+        self.share(self.home / ".theodore")
         done = self.run_hook()
         self.assertEqual((done.returncode, done.stdout), (0, ""), "the launcher's words never reach the conversation")
         recorded = self.started.read_text()
         self.assertTrue(recorded.startswith("prompt-submit|"), recorded)
         self.assertIn('"prompt": "hello"', recorded)
 
+    def test_on_the_turn_end_hook_runs_turn_end_with_no_path(self):
+        """Sharing on, the launcher is started by an absolute /bin/sh (Git Bash, macOS and Linux all have it): a slow or
+        broken PATH does not lose the message."""
+        self.share(self.home / ".theodore")
+        empty = self.tmp / "no-programs"
+        empty.mkdir()
+        done = self.run_hook(self.hooks["Stop"][0]["hooks"][0]["command"], PATH=str(empty))
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        recorded = self.started.read_text()
+        self.assertTrue(recorded.startswith("turn-end|"), recorded)
+        self.assertIn('"prompt": "hello"', recorded)
+
     def test_theodore_home_is_honoured(self):
         other = self.tmp / "elsewhere"
-        (other / "state").mkdir(parents=True)
-        (other / "state" / "share-conversations").write_text("")
+        self.share(other)
         self.run_hook(THEODORE_HOME=str(other))
         self.assertTrue(self.started.exists())
+
+    def test_the_folder_follows_the_launchers_rule(self):
+        """Git Bash: %USERPROFILE%\\.theodore or %LOCALAPPDATA%\\Theodore, never $HOME (which can be a network folder
+        there, and a test of it can hang); elsewhere ~/.theodore, whatever USERPROFILE says."""
+        profile, local = self.tmp / "profile", self.tmp / "local"
+        self.share(self.home / ".theodore")
+        done = self.run_hook(USERPROFILE=str(profile), LOCALAPPDATA=str(local))
+        self.assertEqual(self.started.exists(), not IS_WINDOWS, done.stderr)
+        if not IS_WINDOWS:
+            return
+        self.share(local / "Theodore")
+        self.run_hook(USERPROFILE=str(profile), LOCALAPPDATA=str(local))
+        self.assertTrue(self.started.exists())
+
+    @unittest.skipUnless(IS_WINDOWS, "Git Bash")
+    def test_an_unreachable_share_in_path_and_home_costs_nothing(self):
+        """The Windows computer's 10 s: a network folder that does not answer, first in PATH and as HOME (a disconnected
+        company share). The hook neither searches PATH nor tests HOME, so it ends as fast as without them."""
+        share = "\\\\10.255.255.1\\tools"
+        env = {"PATH": share + os.pathsep + os.environ.get("PATH", ""), "HOME": "\\\\10.255.255.1\\home"}
+        times = []
+        for event in ("UserPromptSubmit", "Stop", "UserPromptSubmit"):
+            begun = time.perf_counter()
+            done = self.run_hook(self.hooks[event][0]["hooks"][0]["command"], **env)
+            times.append(time.perf_counter() - begun)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), event)
+        print(f"\nhooks with an unreachable share in PATH and HOME: {', '.join(f'{t * 1000:.0f}' for t in times)} ms", file=sys.stderr)
+        self.assertLess(max(times), 3.0)
+        self.assertFalse(self.started.exists())
 
 
 if __name__ == "__main__":
@@ -596,13 +686,15 @@ class SignInCheck(Home):
     def test_a_folder_removed_while_the_refresh_waits_stays_removed(self):
         self.api.share_conversations = True
         self.api.refresh_delay = 2.0
-        import threading
-        remover = threading.Timer(0.5, shutil.rmtree, args=(self.home,))
-        remover.start()
-        self.addCleanup(remover.cancel)
+        self.api.refresh_arrived = self.remove_home        # while the refresh waits, whatever the machine's load
         self.assertEqual(account.licence_check_job(account.SIGN_IN_CHECK_JOB), 0)
-        remover.join()
         self.assertFalse(self.home.exists(), "nothing the refresh would have written (licence, job record, log, flag)")
+
+    def remove_home(self) -> None:
+        """The uninstall, run by the fake server as the refresh arrives: a timer here raced the job under load (CI
+        pool, 7 suites on 8 vCPU: the removal fell before the job's first write or on a file it held open)."""
+        if self.home.exists():
+            shutil.rmtree(self.home)
 
     def keep_removed(self, on: bool) -> None:
         self.addCleanup(setattr, core, "_KEEP_REMOVED", core._KEEP_REMOVED)
@@ -612,14 +704,10 @@ class SignInCheck(Home):
         """The folder goes after the job's guard looked (patched to see it there): only the switch can keep it away."""
         self.api.share_conversations = True
         self.api.refresh_delay = 2.0
-        import threading
-        remover = threading.Timer(0.5, shutil.rmtree, args=(self.home,))
-        remover.start()
-        self.addCleanup(remover.cancel)
+        self.api.refresh_arrived = self.remove_home        # while the refresh waits, whatever the machine's load
         out = io.StringIO()
         with mock.patch.object(account, "_state_gone", return_value=False), mock.patch.object(sys, "stdout", out):
             self.assertEqual(cli.main(["sign-in-check"]), 0)        # the job's own entry, as Job.spawn runs it
-        remover.join()
         self.assertEqual(out.getvalue(), "", "a job whose folder went says nothing")
 
     def test_a_job_keeps_a_folder_removed_between_its_look_and_its_write(self):

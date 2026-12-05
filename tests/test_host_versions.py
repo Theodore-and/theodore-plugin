@@ -4,7 +4,7 @@ Codex: which plugin commands a Codex has is read from its own help, once per ver
 that version takes one: `codex plugin add` (0.131 on), the app server's plugin/install (0.122 to 0.130, which have no
 `plugin add`), or not at all (before 0.122, which cannot read Theodore's .claude-plugin manifest), which is said and
 never a failure. The fake Codex here answers as the
-releases do (openai/codex, codex-rs/cli: the commands per version are in commands.py above CODEX_PLUGINS_ON).
+releases do (openai/codex, codex-rs/cli: the commands per version are in host_commands.py above CODEX_TAKES_THEODORE).
 
 Claude Code: found where it lives also when it is not on PATH: the Claude Code running the command (its
 CLAUDE_CODE_EXECPATH, the program of CLAUDE_PID), the Claude app's own copy (claude-code/<version>/<sha12>/), the editor
@@ -24,6 +24,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 from support import IS_WINDOWS, ClientCase  # noqa: E402
+from theodore_client import host_commands  # noqa: E402
 
 FAKE_CODEX = r'''
 import json, os, sys
@@ -295,8 +296,8 @@ class CodexByVersion(_Hosts):
         time.sleep(0.01)
         self.codex("0.172.0")                                # the person updated Codex: its program changed
         self.assertTrue(commands._codex_updated())
-        with mock.patch.object(commands.front, "refresh"), mock.patch.object(commands, "ensure_settings"), \
-                mock.patch.object(commands, "_follow_claude_app"), mock.patch.object(commands, "_late_claude_app"), \
+        with mock.patch.object(commands.front, "refresh"), mock.patch.object(host_commands, "ensure_settings"), \
+                mock.patch.object(host_commands, "_follow_claude_app"), mock.patch.object(host_commands, "_late_claude_app"), \
                 mock.patch.object(commands.faults, "queue") as filed:
             commands.ensure_hosts()
         self.assertIn("codex plugin add theodore@theodore", self.calls())
@@ -337,8 +338,8 @@ class OnlyTheodoresOwnFaultsAreFiled(_Hosts):
         marker.parent.mkdir(parents=True, exist_ok=True)
         commands.core.write_atomic(marker, "1", 0o600)
         filed: list[str] = []
-        with mock.patch.object(commands.front, "refresh"), mock.patch.object(commands, "ensure_settings"), \
-                mock.patch.object(commands, "_follow_claude_app"), \
+        with mock.patch.object(commands.front, "refresh"), mock.patch.object(host_commands, "ensure_settings"), \
+                mock.patch.object(host_commands, "_follow_claude_app"), \
                 mock.patch.object(commands.faults, "queue", side_effect=lambda summary, *a: filed.append(summary)):
             commands.ensure_hosts()
         return filed
@@ -476,8 +477,8 @@ class ClaudeOnlyInTheApp(_Hosts):
         self.assertFalse(commands._host_never_registered(), "no Claude Code anywhere")
         binary = self.app_claude()
         self.assertTrue(commands._host_never_registered())
-        with mock.patch.object(commands.front, "refresh"), mock.patch.object(commands, "ensure_settings"), \
-                mock.patch.object(commands, "_follow_claude_app"), mock.patch.object(commands.faults, "queue"):
+        with mock.patch.object(commands.front, "refresh"), mock.patch.object(host_commands, "ensure_settings"), \
+                mock.patch.object(host_commands, "_follow_claude_app"), mock.patch.object(commands.faults, "queue"):
             commands.ensure_hosts()
         self.assertIn(f"{binary} plugin install theodore --marketplace {self.api.base}/marketplace.json", self.calls())
         self.assertEqual(self.record()["claude_path"], str(binary))

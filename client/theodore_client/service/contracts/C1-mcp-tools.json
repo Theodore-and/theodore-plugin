@@ -67,7 +67,7 @@
                   "type": "string"
                 },
                 "minItems": 1,
-                "maxItems": 8
+                "maxItems": 16
               }
             ],
             "description": "one section, or a list fetched in one request (C6)"
@@ -93,7 +93,7 @@
     },
     {
       "name": "specimen",
-      "description": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with sheet one contact sheet of worked slides per slide (after a line naming its cells).",
+      "description": "Returns specimen sheets as images: one file, or a list of up to 8 (each image after its file name), or with sheet one contact sheet of worked slides per slide (after a line naming its cells).",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -109,7 +109,7 @@
                   "type": "string"
                 },
                 "minItems": 1,
-                "maxItems": 6
+                "maxItems": 8
               }
             ],
             "description": "one sheet, or a list fetched in one request (C6)"

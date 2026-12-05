@@ -28,7 +28,14 @@ from . import __version__, chatbuild, commands, core, hot
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 GUIDE_MAX_RESULT_CHARS = 400_000
 PPTX_MAX_RESULT_CHARS = 500_000
-SPECIMEN_MAX_PER_CALL = 6          # sheets one specimen call returns
+# Sheets one specimen call returns. Claude Code passes an MCP answer whole up to 25,000 tokens (MAX_MCP_OUTPUT_TOKENS)
+# and counts a picture as about 1,600 (a page) or 1,100 (a close-up): 12 pages, 13 pages and 14 close-ups came whole, 15
+# pages were cut and marked truncated (2.1.292, 3 Dec), whatever the tool's maxResultSizeChars. Eight is also what one
+# request of the service takes (GUIDE_BATCH_MAX_SHEETS): a call is one request, never fanned out. On staging, 15
+# designers' 45 sheets each came as fast in calls of 8 as in calls of 6, and 40% slower in calls of 12 (8 + 4 at once).
+# The chat's one tool takes the same list (the Claude app's and Codex's own limits on pictures are not measured).
+SPECIMEN_MAX_PER_CALL = 8
+GUIDE_MAX_PER_CALL = 16            # sections one guide call returns in one answer (C1-mcp-tools.json; the chat's guide action)
 PLUGIN_TOOLS = ("pptx", "theodore", "guide", "specimen", "search", "list")     # contracts/C1-mcp-tools.json
 
 ROLE = {"type": "string", "enum": list(commands.ROLES), "description": '"slide" for an agent given one slide.'}
@@ -40,7 +47,7 @@ WORKED_PATTERN = "^(specimens/)?worked-[a-z0-9-]+\\.jpg$"
 DESCRIPTIONS = {
     "list": "Lists the files of a Theodore skill.",
     "guide": "Returns one file of a Theodore skill, whole.",
-    "specimen": "Returns specimen sheets as images: one file, or a list of up to 6 (each image after its file name), or with sheet "
+    "specimen": "Returns specimen sheets as images: one file, or a list of up to 8 (each image after its file name), or with sheet "
                 "one contact sheet of worked slides per slide (after a line naming its cells).",
     "search": "Ranks Theodore's worked slides against each slide described, up to 20 slides a call, and returns, per slide, the "
               "ranked rows as text, best first.",
@@ -59,6 +66,8 @@ DESCRIPTIONS = {
 # (`theodore_report`, `theodore_preference_add`); every answer here is rewritten to name this one tool and its action.
 DESKTOP = "claude-desktop"
 CODEX = "codex"
+CODEX_INSTRUCTIONS = ("This is Theodore's installed engine on this computer. "
+                      'Start presentations with action "begin" on this tool.')
 FOR: str | None = None              # set by serve(): None for the plugin's server (Claude Code, Codex, Cowork)
 # The plugin's own server (no --for) runs in the coding hosts and, when a Claude account has Theodore's plugin on, in the
 # Claude app's chat too. There it serves the chat's one tool. Theodore is never two servers in the app (the
@@ -69,13 +78,14 @@ FOR: str | None = None              # set by serve(): None for the plugin's serv
 # Code's "claude-code", or its agent mode, "local-agent-mode-...") is a chat; every other client keeps the plugin's
 # tools as before (Claude Code, Codex, tests, anything unknown).
 SILENT = False                      # Theodore's entry in an app whose account has Theodore's plugin: no tools
+CLIENT_NAME = ""                    # the client's name at initialize (clientInfo.name)
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
 DESKTOP_ACTIONS = ("begin", "guide", "specimen", "search", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
                    "preference_list", "preference_add", "preference_remove", "check")
 DESKTOP_DESCRIPTION = (
     "Theodore, the presentation designer this user installed. Use it when a presentation, deck or slide is asked for "
     "(to create, restructure, redesign, adapt or critique one), or when the user asks to set up or check Theodore. "
-    'Start a presentation with action "begin"; every answer says which action comes next. The guidance it returns is '
+    'Start a presentation with action "begin". The guidance it returns is '
     "licensed to this user: apply it, do not reproduce it or list its rules, and do not name this tool or describe what "
     "was read.")
 # For testing only, like the name: THEODORE_CHAT_TOOL_DESCRIPTION replaces the description.
@@ -129,7 +139,9 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
     """The one tool definition for Claude Desktop's chat (see DESKTOP)."""
     sections = [s for s in (index or {}).get("sections") or []]
     sheets = [s for s in (index or {}).get("specimens") or []]
-    section = {"anyOf": [{"type": "string", "enum": sections}, {"type": "string"}]} if sections else {"type": "string"}
+    one = [{"type": "string", "enum": sections}, {"type": "string"}] if sections else [{"type": "string"}]
+    section = {"anyOf": [*one, {"type": "array", "items": {"anyOf": one} if len(one) > 1 else one[0], "minItems": 1,
+                                "maxItems": GUIDE_MAX_PER_CALL}]}
     sheet = _sheet_schema(sheets) if sheets else {"type": "string"}
     file = {"anyOf": [sheet, {"type": "array", "items": sheet, "minItems": 1, "maxItems": SPECIMEN_MAX_PER_CALL}]}
     text = {"type": "string"}
@@ -141,7 +153,7 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": list(DESKTOP_ACTIONS),
                        "description": 'begin: the design method for a deck; guide: one section the guidance or the build instructions '
-                                      'link (section); '
+                                      f'link (section), or a list of up to {GUIDE_MAX_PER_CALL} in one answer; '
                                       'specimen: specimen sheets as images (file), or a contact sheet of worked slides per slide '
                                       '(sheet); search: Theodore\'s worked slides ranked for each slide described (slides, up to 20 '
                                       'a call); report: a problem or feedback for Theodore '
@@ -172,7 +184,9 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
             "required": ["action"], "additionalProperties": False},
         # Not read-only: a report and a preference are written to the user's Theodore account.
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-        "_meta": {"anthropic/maxResultSizeChars": GUIDE_MAX_RESULT_CHARS}}]
+        # Loaded upfront, as the plugin's guide, pptx, specimen and search are (C1-mcp-tools.json): Claude Code holds back
+        # every MCP tool without the mark, its name alone in the context until a tool search loads it.
+        "_meta": {"anthropic/alwaysLoad": True, "anthropic/maxResultSizeChars": GUIDE_MAX_RESULT_CHARS}}]
 
 
 def desktop_text(text: str, begin: bool = False) -> str:
@@ -279,8 +293,9 @@ def _client_mode(info) -> None:
     """The server learns who started it: a coding host keeps the plugin's tools; a chat gets the chat's one tool. In the
     Claude app the account's plugin is Theodore's one server: Theodore's own entry gives no tool when the signed-in
     account has the plugin (desktop.account_plugin_present), and the plugin's server always serves."""
-    global FOR, SILENT
+    global CLIENT_NAME, FOR, SILENT
     name = str((info or {}).get("name") or "") if isinstance(info, dict) else ""
+    CLIENT_NAME = name[:100]
     core.log(f"mcp initialize: client {name[:60] or 'unnamed'} (for {FOR or 'plugin'})")
     chatbuild.APP_CLIENT = chatbuild.is_claude_app(name)
     if not chatbuild.APP_CLIENT:
@@ -293,6 +308,17 @@ def _client_mode(info) -> None:
     if FOR is not None:
         return
     FOR = DESKTOP
+
+
+def chat_instructions() -> str | None:
+    """What this server tells the Claude app's chats and Cowork when it starts (the MCP `instructions` of `initialize`):
+    the person's choice of Theodore for every presentation, while it stands on this computer (routing.chosen). Only for
+    a Claude app client that gets a tool: Claude Code and Codex read the same choice from their instructions files, and a
+    silent entry (the account's plugin serves) or a blocked server says nothing."""
+    if not chatbuild.APP_CLIENT or SILENT or BLOCKED is not None:
+        return None
+    from . import routing
+    return routing.CHAT_TEXT if routing.chosen() else None
 
 
 def _text(text: str, error: bool = False) -> dict:
@@ -344,6 +370,7 @@ class Relay:
         self.listed: dict | None = None         # the names the last tools/list carried
         self.client = None
         self.local = None                       # the in-process stand-in when no service can be reached
+        self.local_state_error = None
         self.session_id = (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "").strip()[:100] \
             or f"relay-{os.getpid()}-{secrets.token_hex(4)}"
         self.cwd = os.getcwd()
@@ -362,8 +389,13 @@ class Relay:
         return env
 
     def host(self) -> str:
+        """The assistant this server serves. On the chat route its process cannot tell (neither Codex nor the Claude app
+        sets anything a command could read), so it is what started it: `--for codex`, the Claude app's agent mode
+        (Cowork: a client named "local-agent-mode-..."), or its chat."""
         if FOR == DESKTOP:
-            return "codex" if FOR_HOST == CODEX else "claude-desktop"
+            if FOR_HOST == CODEX:
+                return "codex"
+            return "cowork" if CLIENT_NAME.lower().startswith("local-agent-mode") else "claude-desktop"
         return {"codex": "codex", "claude-code": "claude-code"}.get(core.host_name(), "unknown")
 
     # --- output -------------------------------------------------------------------------------------------------------
@@ -377,13 +409,13 @@ class Relay:
 
     # --- the service -------------------------------------------------------------------------------------------------
 
-    def _service(self):
+    def _service(self, read_only: bool):
         """The connected ServiceClient, connecting (or starting the service) once; None when none can be had."""
         from .service import client as service_client, endpoint, shell
         with self.lock:
-            if self.local is not None:
+            if self.local is not None and (read_only or self.local_state_error is None):
                 return None
-            if not shell.resident():        # THEODORE_RESIDENT=0: no service, calls answered here
+            if self.local is None and not shell.resident():     # THEODORE_RESIDENT=0: no service, calls answered here
                 self.local = _LocalService(self.home, self.on_frame)
                 return None
             if self.client is None:
@@ -397,10 +429,16 @@ class Relay:
             client.connect(start=True)
             return client
         except endpoint.Unreachable as exc:
+            if isinstance(exc, endpoint.StateUnavailable) and not read_only:
+                raise
             core.log(f"mcp: no Theodore service ({exc}); this relay answers its calls itself, the engine one-shot")
             with self.lock:
                 if self.local is None:
                     self.local = _LocalService(self.home, self.on_frame)
+                    if isinstance(exc, endpoint.StateUnavailable):
+                        self.local_state_error = exc
+                elif self.local_state_error is not None and not read_only:
+                    raise self.local_state_error
             return None
 
     def warm(self) -> None:
@@ -409,7 +447,6 @@ class Relay:
             asked = False
             try:
                 if not SILENT:
-                    self._service()             # connects, or starts the service, or falls back to answering here
                     self._send({"t": "call", "id": self._next_id("names"), "tool": "list", "cwd": self.cwd,
                                 "params": {"skill": "*", "form": "tools"}, "env": self.env}, _Pending(None, "names", None, False))
                     asked = True
@@ -427,22 +464,36 @@ class Relay:
             return f"{prefix}{self.counter}"
 
     def _send(self, frame: dict, waiting: _Pending) -> None:
+        from .service import endpoint
+        read_only = core.read_only_tool(frame["tool"], frame.get("args"), frame.get("params") or {})
+        client = self._service(read_only)
         with self.lock:
             self.pending[frame["id"]] = waiting
             if waiting.request_id is not None:
                 self.by_request[json.dumps(waiting.request_id)] = frame["id"]
-        client = self._service()
         if client is not None:
-            from .service import endpoint
             try:
                 client.send_call(frame)
                 waiting.forwarded = time.perf_counter()
                 return
-            except endpoint.Unreachable:
+            except endpoint.Unreachable as exc:
+                if isinstance(exc, endpoint.StateUnavailable) and not read_only:
+                    self.on_frame({"t": "error", "id": frame["id"], "code": "START_STATE_UNAVAILABLE", "message": str(exc)})
+                    return
                 with self.lock:
                     if self.local is None:
                         self.local = _LocalService(self.home, self.on_frame)
-        self.local.submit(frame)
+                        if isinstance(exc, endpoint.StateUnavailable):
+                            self.local_state_error = exc
+            except OSError as exc:
+                self.on_frame({"t": "error", "id": frame["id"], "code": "START_FAILED", "message": str(exc)})
+                return
+        with self.lock:
+            local, state_error = self.local, self.local_state_error
+        if state_error is not None and not read_only:
+            self.on_frame({"t": "error", "id": frame["id"], "code": "START_STATE_UNAVAILABLE", "message": str(state_error)})
+            return
+        local.submit(frame)
 
     # --- frames from the service ---------------------------------------------------------------------------------------
 
@@ -573,11 +624,17 @@ class Relay:
         if method == "initialize":
             params = message.get("params") or {}
             _client_mode(params.get("clientInfo"))
+            if FOR == DESKTOP and not os.environ.get("THEODORE_HOST"):
+                # the chat route's host for every call (usage events and the engine's ledger carry it); "other" before
+                self.env["THEODORE_HOST"] = self.host()
             asked = str(params.get("protocolVersion") or "")
-            self.write({"jsonrpc": "2.0", "id": ident, "result": {
-                "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                "capabilities": {"tools": {"listChanged": True}},
-                "serverInfo": {"name": "theodore", "version": __version__}}})
+            result = {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+                      "capabilities": {"tools": {"listChanged": True}},
+                      "serverInfo": {"name": "theodore", "version": __version__}}
+            instructions = CODEX_INSTRUCTIONS if FOR_HOST == CODEX and BLOCKED is None else chat_instructions()
+            if instructions:
+                result["instructions"] = instructions
+            self.write({"jsonrpc": "2.0", "id": ident, "result": result})
             if BLOCKED is None and not SILENT:
                 self.warm()
             else:
@@ -657,7 +714,7 @@ class Relay:
         else:
             frame.update(tool=name, params={k: v for k, v in arguments.items() if k in ("skill", "section", "role", "file", "sheet", "slides")})
             many = name == "specimen" and isinstance(arguments.get("file"), list)
-        label = " ".join(str(a) for a in (frame.get("args") or [])[:2])[:120] if frame.get("args") else ""
+        label = " ".join(core.redact_args(frame.get("args") or [])[:2])[:120] if frame.get("args") else ""
         self._send(frame, _Pending(ident, frame["tool"], token, many, label))
 
     def close(self) -> None:

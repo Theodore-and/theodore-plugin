@@ -11,8 +11,8 @@ installer's are in `install/`.
   (`hooks/hooks.json`): one runs the launcher's `session-start` when Claude Code compacts or resumes a conversation
   (see "The session note" below); the other two run at each message you send and at the end of each of Claude's
   replies, and start the launcher's `prompt-submit` and `turn-end` only when you chose to share your requests (see
-  "Shared requests" below). Otherwise they only check, in the shell, that the file `state/share-conversations` is
-  absent, and end. A fourth runs before a call to one of Theodore's own tools (its server's guide, specimen, search,
+  "Shared requests" below). Otherwise they only check, in the hook's own shell (`hooks/prompt-submit`, `hooks/turn-end`), that the file
+  `state/share-conversations` is absent, and end. A fourth runs before a call to one of Theodore's own tools (its server's guide, specimen, search,
   list, pptx and theodore; never Bash, file edits or another server's tools) and prints that the call is allowed, so
   that they do not ask for permission again in a later turn; it starts no program, and your own deny or ask rules for
   them still apply. There is no background service and no scheduled task. Background downloads started
@@ -52,7 +52,9 @@ installer's are in `install/`.
 | Studio | Reads your account's Studio setting at the end of set-up (to ask about it once), and `theodore studio on` or `off` changes it, as the portal's Settings switch does | at set-up, and when used |
 
 Hosts: `api.theodoreand.ai` (API), `dl.theodoreand.ai` (downloads), `theodoreand.ai` (installer and sign-in
-pages). Each of these names resolves to several addresses; the client races them (the next one starts a quarter of a
+pages). Companies that allow only listed sites can use the network guidance in
+[Theodore's administrator instructions](https://github.com/Theodore-and/theodore-plugin/blob/main/docs/IT-ADMINS.md).
+Each of these names resolves to several addresses; the client races them (the next one starts a quarter of a
 second after the one before) and keeps the one that answered in `state/addresses.json` (the address and when, nothing
 else) for up to 7 days, so that a network where one address does not answer costs that delay once, not at every
 command. Theodore's own renderer draws the slides, and PowerPoint, where it is installed on Windows, what it cannot
@@ -75,7 +77,7 @@ since the app's update of November 2026, and an entry written to the app's forme
 command), and writes one line between
 `<!-- theodore:begin -->` and `<!-- theodore:end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`
 (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set), for each of the two assistants found, because the sentence that
-starts it asks for that ("Set up Theodore and use it for all my presentations"): "The user chose Theodore for every
+starts it asks for that ("Set up Theodore on this computer and use it for all my presentations"): "The user chose Theodore for every
 presentation, deck or set of slides, in any format: use the Theodore skills (theodore:deck-design, theodore:pptx),
 unless the user names another tool for it; to uninstall Theodore, run theodore uninstall." It prints the line it
 wrote, changes nothing else in the file, and the uninstall takes back exactly that block; a line you deleted is written
@@ -248,13 +250,15 @@ changed since the client last learned it, the service refuses the report, stores
 
 ## What protects the downloads
 
-- The installer is the root of trust. The install commands fetch it over HTTPS from theodoreand.ai and run it:
-  as with any bootstrap command, what protects that first step is TLS to our domain. The installer prints its own
-  SHA-256 and the same value is published at https://theodoreand.ai/install, so anyone can compare before running it
-  (download the file, check, then run). The commands download it into a private folder, never one in a shared
+- The installer is the root of trust. Each install command is one line that fetches it over HTTPS from
+  theodoreand.ai, checks it against the SHA-256 written in the line and runs it only when they match (otherwise it
+  runs nothing and says so; the file it refused stays, never run, in the line's own download folder). The service writes that value when it serves the line (on the home
+  page's set-up sentence, in install.md and on https://theodoreand.ai/install, the same values as
+  https://theodoreand.ai/install.sha256), from the very file it serves, so the line runs exactly the installer that was
+  published when it was copied; as with any bootstrap command, what protects the line itself is TLS to our domain. The
+  installer also prints its own SHA-256. The commands download it into a private folder, never one in a shared
   temporary folder: a new one from `mktemp -d` on macOS and Linux, `%LOCALAPPDATA%\Theodore-install` in the user's
-  own profile on Windows, where the download and the run are two separate commands. The folder goes when the
-  installer ends.
+  own profile on Windows. The installer removes that folder when it ends (the line itself removes nothing).
 - The installer carries, stamped in at release, the SHA-256 of Theodore's Python (an unmodified
   python-build-standalone archive) and of the client, and the Ed25519 public keys. It downloads Python and the
   client first and checks each against its SHA-256 with the system's own tool (`shasum`/`sha256sum`,
@@ -283,7 +287,9 @@ changed since the client last learned it, the service refuses the report, stores
   user's `.curlrc` and `.wgetrc`), not the client's runtime, engine, client and asset-pack downloads. API calls follow a redirect only on the same origin over HTTPS; a transfer that stalls is abandoned, and none
   lasts more than 30 minutes. The installation credential is sent only to the API host over HTTPS, never to the download host.
 - TLS uses the operating system's certificate store, so a company's inspecting proxy works when its root
-  certificate is installed on the computer, and fails closed (`TLS_INTERCEPT`) when it is not.
+  certificate is installed on the computer, and fails closed (`TLS_INTERCEPT`) when it is not. Windows bootstrap
+  retries once with curl's best-effort revocation check when Schannel reports missing or offline revocation information.
+  Certificate verification remains required.
 - Theodore's own hosts resolve to several addresses; without a proxy, the client and the installers try each in turn
   when one does not connect or finish the TLS handshake (a few seconds each). The name sent in the handshake and the
   name the certificate is checked against stay the host's name, never the address; a certificate that fails the check
@@ -295,10 +301,10 @@ changed since the client last learned it, the service refuses the report, stores
 
 `theodore uninstall` (see README.md) tells the service that this computer is leaving your account (so it no longer
 counts as one of the account's computers), removes Theodore's folders, the keychain item, the render cache and the
-plugin registrations, and names anything it could not remove (it then ends with `RETRY`, not `OK`). What it did is
-written beside Theodore's folder, never inside it (`~/.theodore-uninstall.log`; Windows:
-`%USERPROFILE%\.theodore-uninstall.log`), so it can still be read once the folder is gone; it holds paths and
-outcomes, no credential, and can be deleted at any time. It first stops Theodore's own running
+plugin registrations with Claude Code's copy of the plugin, and names anything it could not remove (it then ends with
+`RETRY`, not `OK`). While it runs, what it does is written to a new private file in the system's temporary folder
+(`theodore-uninstall-*.log`), never inside Theodore's folder; the file is deleted when everything was removed, and kept
+and named in the answer when something was left. It holds paths and outcomes, no credential. It first stops Theodore's own running
 processes (background downloads, the tool server), each found by the file Theodore wrote for it. On Windows the folders
 go after the client has exited: a cleanup removes them, retrying for up to two minutes while Windows releases the last
 files, and writes its result to a file in the temporary folder that the status names; running the installer with

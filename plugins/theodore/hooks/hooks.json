@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore\" session-start; exit 0",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
@@ -18,7 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'for d in \"${THEODORE_HOME:-}\" \"${USERPROFILE:-}/.theodore\" \"${HOME:-}/.theodore\" \"${LOCALAPPDATA:-}/Theodore\"; do [ -f \"$d/state/share-conversations\" ] && exec sh \"$0\" prompt-submit >/dev/null 2>&1; done; exit 0' \"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore\"; exit 0",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/prompt-submit\"; exit 0",
+            "shell": "bash",
             "timeout": 10
           }
         ]
@@ -29,7 +30,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'for d in \"${THEODORE_HOME:-}\" \"${USERPROFILE:-}/.theodore\" \"${HOME:-}/.theodore\" \"${LOCALAPPDATA:-}/Theodore\"; do [ -f \"$d/state/share-conversations\" ] && exec sh \"$0\" turn-end >/dev/null 2>&1; done; exit 0' \"${CLAUDE_PLUGIN_ROOT}/skills/pptx/scripts/theodore\"; exit 0",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/turn-end\"; exit 0",
+            "shell": "bash",
             "timeout": 10
           }
         ]

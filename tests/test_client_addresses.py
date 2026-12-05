@@ -290,6 +290,24 @@ print(json.dumps(out))
             self.assertEqual(self.get()[:2], (200, b"ok"))
         self.assertEqual(names, [(self.HOST, True, ssl.CERT_REQUIRED)])
 
+    def test_system_proxy_ordered_failover_skips_origin_dns(self):
+        from theodore_client import proxy
+        first = self.socket.socket()
+        first.bind(("127.0.0.1", 0))
+        self.addCleanup(first.close)
+        second, endpoint, seen = _start_proxy(refuse=True)
+        self.addCleanup(second.server_close)
+        self.addCleanup(second.shutdown)
+        url = "https://theodore.invalid/document"
+        route = proxy.Route((f"http://127.0.0.1:{first.getsockname()[1]}", endpoint, None))
+        with mock.patch.object(proxy, "route_for", return_value=route), \
+                mock.patch.object(self.api.core, "cloud_sandbox", return_value=False), \
+                mock.patch.object(self.api, "_connect_any", side_effect=AssertionError("origin DNS")), \
+                self.assertRaises(self.api.NetworkError) as caught:
+            self.api.request("GET", url, timeout=2, exact_timeout=True)
+        self.assertEqual(caught.exception.cause, "WEB_FILTER", caught.exception.detail)
+        self.assertEqual(seen, ["CONNECT theodore.invalid:443"])
+
     def test_with_a_proxy_the_proxy_chooses_the_address(self):
         proxy, url, seen = _start_proxy(refuse=True)
         self.addCleanup(proxy.shutdown)

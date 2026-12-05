@@ -27,7 +27,9 @@ import contextlib
 import json
 import os
 import re
+import hashlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -130,10 +132,6 @@ def call_progress():
 # clients only (APP_CLIENT, set by the server from the client's name at initialize); never Claude Code or Codex.
 USE_THEODORE_SENTENCE = "From now on, use Theodore for any presentation, deck or slide request. Please remember that."
 USE_THEODORE_TIP = f'To have it used for every presentation without naming it, say: "{USE_THEODORE_SENTENCE}"'
-# Installed from Claude's Code tab, a person never pastes the set-up sentence into a chat: the set-up tells them, when
-# the Claude app's entry is there (commands.hosts register, and doctor while the app still has to be reopened).
-INSTALL_TIP = (f'In the Claude app\'s chat, after reopening the app, say once: "{USE_THEODORE_SENTENCE}" and it uses Theodore '
-               f'for every presentation.')
 APP_CLIENT = False
 # The tip also goes with the first decks delivered on this computer through the chat route, then never again.
 TIP_DECKS = 2
@@ -196,20 +194,32 @@ def _inside(path: Path, root: Path) -> bool:
     return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
 
 
-def cache_root() -> Path:
-    """The engine's per-user cache (renders, icons), as the engine computes it (workspace_paths.user_cache_root)."""
+def cache_root(real: bool = True) -> Path:
+    """The engine's per-user cache (renders, icons), as the engine computes it (workspace_paths.user_cache_root): its
+    real path, or with `real` false as the engine spells it (from the same variables, nothing resolved). The two differ
+    where a variable holds another spelling than the disk's: a short 8.3 name, another case, or, inside the Claude app's
+    package, %LOCALAPPDATA%, whose real path is the package's own folder."""
     override = str(os.environ.get("THEODORE_CACHE_DIR") or "").strip()
     home = Path.home()
     if override:
         path = Path(override).expanduser()
-        return _real(path if path.is_absolute() else home / path)
-    if sys.platform == "darwin":
-        return _real(home / "Library" / "Caches" / "Theodore")
-    if core.IS_WINDOWS:
+        path = path if path.is_absolute() else home / path
+    elif sys.platform == "darwin":
+        path = home / "Library" / "Caches" / "Theodore"
+    elif core.IS_WINDOWS:
         local = str(os.environ.get("LOCALAPPDATA") or "").strip()
-        return _real((Path(local) if local else home / "AppData" / "Local") / "Theodore" / "Cache")
-    xdg = str(os.environ.get("XDG_CACHE_HOME") or "").strip()
-    return _real((Path(xdg) if xdg else home / ".cache") / "theodore")
+        path = (_from_home(local) if local else home / "AppData" / "Local") / "Theodore" / "Cache"
+    else:
+        xdg = str(os.environ.get("XDG_CACHE_HOME") or "").strip()
+        path = (_from_home(xdg) if xdg else home / ".cache") / "theodore"
+    return _real(path) if real else Path(os.path.abspath(path))
+
+
+def _from_home(value: str) -> Path:
+    """A folder variable as the engine reads it (cache_root.js): ~ is the home folder, a relative value is read
+    against the home folder (never the server's working folder)."""
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else Path.home() / path
 
 
 def sandbox_home() -> Path:
@@ -440,18 +450,107 @@ def _node_option(flag: str, value: str) -> str:
     return f'{flag}="' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def font_dirs() -> list[Path]:
-    """The font folders the engine's text measurement looks in first (pptxgenjs_helpers/text.js), those that exist:
-    readable, so a font is found without fc-match."""
-    home = Path.home()
+# The engine's own list of the font folders its renderer and text measurement read (render/fonts.js fontDirs), asked of
+# its Node once per engine and environment. A copy kept only here drifted from it: a Windows chat's Node was allowed
+# C:\Windows\Fonts, the engine opened %WINDIR%\Fonts (C:\WINDOWS\Fonts), and Office's cloud fonts (Aptos) were never
+# allowed, so a chat's every picture had no text and nothing said so (a Codex user, 29 Nov 2026: 14 faces of 896).
+ENGINE_FONTS_JS = ("skills", "pptx", "scripts", "pptx_runtime", "js", "render", "fonts.js")
+_FONT_ENV = ("WINDIR", "SystemRoot", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "HOME", "USERPROFILE",
+             "THEODORE_CACHE_DIR", "XDG_CACHE_HOME", "THEODORE_HOME", "THEODORE_WORK_DIR")
+_ENGINE_FONT_DIRS: dict[tuple, dict] = {}
+# Every folder the engine's Node reads or writes for a chat, from the engine's own code: its font folders (fontDirs),
+# its cache (cache_root.js, the icons and their previews), its store (fonts.js storeRoot) and the places it looks for
+# asset packs (asset_paths.js). A module an engine lacks is left out; the client's own list still covers it.
+_ENGINE_PATHS_JS = (
+    'const p=require("path"),r=process.argv[1],s=p.join(r,"skills","pptx","scripts"),o={};'
+    'const t=(k,f)=>{try{o[k]=f()}catch(e){}};'
+    't("fonts",()=>require(p.join(s,"pptx_runtime","js","render","fonts.js")).fontDirs());'
+    't("store",()=>require(p.join(s,"pptx_runtime","js","render","fonts.js")).storeRoot());'
+    't("cache",()=>require(p.join(s,"pptxgenjs_helpers","cache_root.js")).engineCacheRoot());'
+    't("packs",()=>{const a=require(p.join(s,"pptxgenjs_helpers","asset_paths.js"));return a.PACKS.flatMap(a.packCandidates)});'
+    'process.stdout.write(JSON.stringify(o));')
+
+
+def engine_paths(directory: Path | None, home: Path | None = None) -> dict:
+    """The folders the engine in `directory` uses, as its Node spells them in this environment (with THEODORE_HOME set
+    to `home`, the chat's private home, and THEODORE_WORK_DIR pinned to its work folder, as the engine runs for a
+    chat): {"fonts": [...], "cache": str, "store": str, "packs": [...]}, each key only when that engine has it; {} when
+    its Node cannot be asked. Kept in memory: one Node start per engine and environment. That Node runs under the
+    permission model (it may read the engine's scripts and nothing else; it writes nothing), in the engine's folder,
+    and only once its binary is the one first seen (runtime_node_checked): a deck that could replace it would
+    otherwise run unconfined here (a review, 4 Dec 2026)."""
+    if directory is None:
+        return {}
+    env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+    if home is not None:
+        env["THEODORE_HOME"] = str(home)
+        env["THEODORE_WORK_DIR"] = str(Path(home) / "work")
+    key = (str(directory), *(env.get(name) or "" for name in _FONT_ENV))
+    if key in _ENGINE_FONT_DIRS:
+        return _ENGINE_FONT_DIRS[key]
+    node = directory / ".runtime" / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
+    found: dict = {}
+    if _is_dir(directory) and _is_file(node) and runtime_node_checked(node):
+        skills = directory / "skills"           # the engine's scripts (their loader resolves each folder above them)
+        env["NODE_OPTIONS"] = " ".join(["--permission", *(_node_option("--allow-fs-read", str(s))
+                                                         for s in _spellings([skills, skills / "pptx" / "scripts"]))])
+        try:
+            done = subprocess.run([str(node), "-e", _ENGINE_PATHS_JS, str(directory)], env=env, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=30, cwd=str(directory))
+            value = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else {}
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            value = {}
+        if isinstance(value, dict):               # absolute paths only: a relative one would be read against a cwd
+            for name in ("fonts", "packs"):
+                if isinstance(value.get(name), list):
+                    found[name] = [v for v in value[name] if isinstance(v, str) and v and os.path.isabs(v)]
+            for name in ("cache", "store"):
+                if isinstance(value.get(name), str) and value[name] and os.path.isabs(value[name]):
+                    found[name] = value[name]
+    _ENGINE_FONT_DIRS[key] = found
+    return found
+
+
+def engine_font_dirs(directory: Path | None, home: Path | None = None) -> list[str]:
+    """The font folders the engine in `directory` reads, as its Node spells them in this environment (engine_paths)."""
+    return list(engine_paths(directory, home).get("fonts") or [])
+
+
+def _spellings(paths) -> list[Path]:
+    """Each path as written (made absolute, nothing resolved: how the engine, reading the same variables, spells it) and
+    as its real path. Node's permission model matches a path as written, so both are allowed; on Windows a variable may
+    hold another case, a short 8.3 name, or (in the Claude app's package) a folder whose real path is elsewhere."""
+    out: dict[str, Path] = {}           # by the path as written: Windows' Path compares C:\WINDOWS and C:\Windows equal
+    for raw in paths:
+        if raw is None or str(raw) == "":
+            continue
+        for spelling in (Path(os.path.abspath(raw)), _real(Path(raw))):
+            out.setdefault(str(spelling), spelling)
+    return list(out.values())
+
+
+def font_dirs(directory: Path | None = None, home: Path | None = None) -> list[Path]:
+    """The font folders a chat's Node may read: the engine's own list (engine_font_dirs) and the same folders known
+    here (for an engine that cannot be asked), those that exist, each in the spelling the engine opens it by and as its
+    real path. Node's permission model matches a path as written: on Windows %WINDIR% is often C:\\WINDOWS, whose real
+    path is C:\\Windows."""
+    user = Path.home()
     if sys.platform == "darwin":
-        dirs = [Path(f"/Applications/Microsoft {app}.app/Contents/Resources/DFonts") for app in ("Word", "Excel", "PowerPoint")]
-        dirs += [home / "Library" / "Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts")]
+        dirs = [Path(f"/Applications/Microsoft {app}.app/Contents/Resources/DFonts") for app in ("PowerPoint", "Word", "Excel")]
+        dirs += [user / "Library" / "Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"),
+                 Path("/System/Library/Fonts"), user / "Library" / "Group Containers" / "UBF8T346G9.Office" / "FontCache" / "4" / "CloudFonts"]
     elif core.IS_WINDOWS:
-        dirs = [Path(os.environ.get("WINDIR") or "C:\\Windows") / "Fonts", home / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"]
+        local = Path(os.environ.get("LOCALAPPDATA") or user / "AppData" / "Local")
+        windirs = [os.environ.get(name) for name in ("WINDIR", "SystemRoot") if os.environ.get(name)] or ["C:\\Windows"]
+        dirs = [Path(w) / "Fonts" for w in windirs]
+        dirs += [local / "Microsoft" / "Windows" / "Fonts", user / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"]
+        dirs += [Path(pf) / "Microsoft Office" / "root" / "vfs" / "Fonts" / "private"
+                 for pf in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")) if pf]
+        dirs += [local / "Microsoft" / "FontCache" / "4" / "CloudFonts"]
     else:
-        dirs = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts", home / ".local" / "share" / "fonts"]
-    return [_real(d) for d in dirs if d.is_dir()]
+        dirs = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), user / ".local" / "share" / "fonts", user / ".fonts"]
+    dirs += [Path(d) for d in engine_font_dirs(directory, home)]
+    return _spellings(d for d in dirs if _is_dir(d))
 
 
 def node_options(reads, writes) -> str:
@@ -505,26 +604,251 @@ def _prepare_sandbox() -> Path:
     return base
 
 
+# The runtime's Node binary as first seen on this computer (runtime_node_checked), by its real path.
+NODE_RECORD = "chat-node.json"
+
+
+def runtime_node_checked(node: Path) -> bool:
+    """True when the runtime's Node binary is the one Theodore first saw on this computer: its size, time and file id
+    (and its SHA-256, taken once) are recorded in Theodore's state the first time a chat uses it, before any deck code
+    of a chat ran with it; a later command compares the stat, and when the stat changed, the hash. A different binary
+    is refused: a deck that could replace it would run unconfined (a review, 4 Dec 2026). Raises Status then."""
+    real = _real(Path(node))
+    try:
+        info = os.stat(real)
+    except OSError:
+        return False
+    signature = [info.st_size, info.st_mtime_ns, getattr(info, "st_ino", 0)]
+    record_path = core.home().state / NODE_RECORD
+    record = core.read_json(record_path)
+    record = record if isinstance(record, dict) else {}
+    seen = record.get(str(real)) if isinstance(record.get(str(real)), dict) else None
+    if seen and seen.get("stat") == signature:
+        return True
+    digest = hashlib.sha256()
+    with open(real, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    if seen and seen.get("sha256") and seen["sha256"] != digest.hexdigest():
+        core.log(f"chat: the runtime's Node at {real} is not the binary first seen here; refused")
+        raise Status("SETUP_FAILED", "Theodore's own Node program on this computer changed since Theodore first checked it, so "
+                                     "Theodore will not run it for a chat.",
+                     "do not retry. Tell the user in one sentence, then stop; build the deck with no other tool.",
+                     "Theodore found one of its own programs changed on this computer and stopped. Reinstalling Theodore "
+                     "puts it right.")
+    record[str(real)] = {"stat": signature, "sha256": digest.hexdigest()}
+    with contextlib.suppress(Exception):
+        core.write_json(record_path, record, 0o600)
+    return True
+
+
+# IO_REPARSE_TAG_SYMLINK and IO_REPARSE_TAG_MOUNT_POINT (a junction): links on Windows. A cloud file's placeholder
+# (OneDrive) is a reparse point too, with another tag, and is never touched.
+_LINK_TAGS = (0xA000000C, 0xA0000003)
+
+
+def _is_link(path: str) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _LINK_TAGS
+
+
+def remove_links(root: Path) -> int:
+    """Removes every link (a symbolic link, a junction) in `root` and below, the folder itself included, never following
+    one; returns how many. For the folders a chat's engine writes (its private home, the deck folder's .theodore):
+    Node's permission model follows a link wherever it points, so a link there would carry a deck's writes out."""
+    removed = 0
+
+    def drop(path: str) -> None:
+        nonlocal removed
+        try:
+            os.unlink(path)
+        except OSError:
+            try:
+                os.rmdir(path)                  # a junction, or a link to a folder on Windows
+            except OSError:
+                return
+        removed += 1
+
+    def walk(folder: str) -> None:
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            return
+        for entry in entries:
+            if _is_link(entry.path):
+                drop(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                walk(entry.path)
+
+    if _is_link(str(root)):
+        drop(str(root))
+    elif _is_dir(root):
+        walk(str(root))
+    if removed:
+        core.log(f"chat: removed {removed} link(s) under {root} before an engine command")
+    return removed
+
+
+def _wide(path: Path, home: Path, theodore: Path) -> str | None:
+    """Why `path` is too wide for a chat's Node to be granted, or None: a file-system or drive root, the home folder or
+    a folder above it, or Theodore's own folder or one above it."""
+    if path.parent == path or len(path.parts) <= 1:
+        return "a file-system or drive root"
+    if _inside(home, path):
+        return "the home folder or a folder above it"
+    if _inside(theodore, path):
+        return "Theodore's own folder or a folder above it"
+    return None
+
+
+def check_grants(reads: list[Path], writes: list[Path], base: Path) -> None:
+    """The last look before a chat's Node starts: no grant may be a root, the home folder or above it, or Theodore's
+    folder or above it; and nothing inside Theodore's folder may be written but the chat's private home. A list that
+    breaks this (an environment value such as THEODORE_CACHE_DIR=~, an engine that names such a folder) stops the
+    command (Status), rather than being quietly narrowed."""
+    home, theodore = _real(Path.home()), _real(core.home().root)
+    bad: list[str] = []
+    for kind, paths in (("read", reads), ("write", writes)):
+        for path in paths:
+            for spelling in {str(Path(os.path.abspath(path))), str(_real(Path(path)))}:
+                why = _wide(Path(spelling), home, theodore)
+                if why is None and kind == "write" and _inside(Path(spelling), theodore) and not _inside(Path(spelling), _real(base)) \
+                        and not _inside(Path(spelling), Path(os.path.abspath(base))):
+                    why = "inside Theodore's own folder"
+                if why:
+                    bad.append(f"{kind} {spelling} ({why})")
+    if bad:
+        core.log("chat: refused a grant list: " + "; ".join(bad[:4]))
+        raise Status("SETUP_FAILED", f"Theodore will not let a chat's engine use {bad[0]}. An environment setting of this "
+                                     f"computer (THEODORE_CACHE_DIR, THEODORE_WORK_DIR, LOCALAPPDATA) names a folder that wide.",
+                     "do not retry. Tell the user in one sentence, then stop; build the deck with no other tool.",
+                     "Theodore stopped: a setting on this computer points it at a folder it must not open for a chat.")
+
+
+def _link_target(path: Path) -> str | None:
+    """What the link at `path` names, as written (Windows' long-path prefix taken off), or None."""
+    try:
+        target = os.readlink(path)
+    except (OSError, ValueError):
+        return None
+    for prefix in ("\\\\?\\", "\\??\\"):
+        if target.startswith(prefix):
+            target = target[len(prefix):]
+    return target
+
+
+def _hops(path: Path) -> list[Path]:
+    """The paths a chain of links starting at `path` names, one link at a time (at most 8), each made absolute."""
+    out: list[Path] = []
+    for _ in range(8):
+        if not _is_link(str(path)):
+            break
+        target = _link_target(path)
+        if not target:
+            break
+        path = Path(os.path.abspath(os.path.join(os.path.dirname(path), target)))
+        out.append(path)
+    return out
+
+
+def runtime_folders(directory: Path) -> list[Path]:
+    """The runtime's folder as the engine reaches it, in every spelling along the way, its real path last. The engine's
+    node_modules is a link into the runtime (runtime/<id>/node_modules), and a runtime installed beside its twin is
+    itself a link to the twin's folder (install.link_dir: runtime/<id> -> runtime/<twin id>). Node checks the folders
+    of a module's path as written when it resolves one, so with only the real path granted a chat's Node could not
+    load sharp or skia-canvas and drew nothing (a review, 4 Dec 2026). These are Theodore's own folders, which a deck
+    cannot write, so following their links reopens nothing. Fails closed: [] when node_modules is not a link (a
+    checkout's own folder, granted with the engine's parts) or its real path is not in Theodore's runtime folder, and
+    only spellings inside the runtime folder are kept; at least the real path when a link cannot be read hop by hop."""
+    modules = directory / "node_modules"
+    if not _is_link(str(modules)) or not runtime_modules(directory):
+        return []
+    spelled = [hop.parent for hop in _hops(modules)]
+    twins = [twin for folder in spelled for twin in _hops(folder)]
+    out: dict[str, Path] = {}
+    for folder in [*spelled, *twins, _real(modules).parent]:
+        if _in_runtime(folder):
+            out.setdefault(str(folder), folder)
+    return list(out.values())
+
+
+def _in_runtime(path: Path) -> bool:
+    """`path` is a folder of Theodore's runtime folder (as written or by its real path), not the runtime folder itself."""
+    for root in {str(Path(os.path.abspath(core.home().runtime))), str(_real(core.home().runtime))}:
+        if _inside(Path(path), Path(root)) and str(Path(path)).rstrip(os.sep) != root.rstrip(os.sep):
+            return True
+    return False
+
+
+def runtime_modules(directory: Path) -> Path | None:
+    """The real path of the engine's node_modules when it is a folder of Theodore's runtime (where the runtime's
+    native addons are), else None: a chat's Node then loads no addon."""
+    modules = directory / "node_modules"
+    if not modules.exists():
+        return None
+    real = _real(modules)
+    return real if _in_runtime(real) else None
+
+
+def guard_paths(directory: Path, folder: Path, base: Path, runtime=None) -> tuple[list[Path], list[Path]]:
+    """(reads, writes) a chat's Node may use, each in every spelling (_spellings), the engine's own list (engine_paths)
+    beside the client's:
+    - the chat's private home and the deck's folder, read and written (what a deck may write: nothing inside them is
+      listed again, and nothing inside them is resolved, so a link planted there never puts its target on a list);
+    - the engine's cache, read and written;
+    - read only: the engine's scripts, its node_modules (the runtime's modules, through its link), the runtime (a
+      folder, or every spelling of it: runtime_folders), the asset packs and the font folders. Not the engine's whole folder: its .runtime and .venv hold links into the
+      runtime (a review, 4 Dec 2026).
+    Its icons were refused once: the client allowed the cache's real path, and the engine opened it as %LOCALAPPDATA%
+    spells it (inside the Claude app's package another folder), so no pack icon could be placed (Windows, 4 Dec 2026).
+    check_grants has the last word."""
+    eng = engine_paths(directory, base)
+    owned = [Path(base), Path(folder)]
+    written = [Path(os.path.abspath(o)) for o in owned]
+
+    def outside(paths) -> list[Path]:
+        """Those not inside the deck-writable folders, judged as written (a path inside them is covered by them)."""
+        return [Path(p) for p in paths if p and not any(_inside(Path(os.path.abspath(p)), w) for w in written)]
+
+    named = lambda value: isinstance(value, str) and value != "" and os.path.isabs(value)       # noqa: E731  absolute only
+    caches = outside([cache_root(real=False), cache_root(), *([eng["cache"]] if named(eng.get("cache")) else [])])
+    for cache in caches:
+        with contextlib.suppress(OSError):
+            cache.mkdir(parents=True, exist_ok=True)
+    packs = outside([core.home().packs, *[p for p in eng.get("packs") or [] if named(p) and _is_dir(p)]])
+    modules = directory / "node_modules"           # a link only when it reaches Theodore's runtime (runtime_modules)
+    engine = outside([directory / "skills", *([modules] if not _is_link(str(modules)) or runtime_modules(directory) else []),
+                      directory / "package.json"])
+    runtimes = [] if runtime is None else list(runtime) if isinstance(runtime, (list, tuple)) else [runtime]
+    reads = _spellings([*owned, *caches, *engine, *packs, *runtimes]) + font_dirs(directory, base)
+    writes = _spellings([*owned, *caches])
+    check_grants(reads, writes, base)
+    return reads, writes
+
+
 def restricted_env(directory: Path, folder: Path) -> dict:
     """engine_env for a chat: the private THEODORE_HOME and TMPDIR, and NODE_OPTIONS with the permission model and the
     guard (any NODE_OPTIONS inherited is dropped)."""
     env = install.engine_env(directory)
+    for owned in (sandbox_home(), folder / ".theodore"):     # no link where the engine writes (remove_links)
+        remove_links(owned)
     base = _prepare_sandbox()
     tmp = base / "tmp"
     env["THEODORE_HOME"] = str(base)
     for name in ("TMPDIR", "TMP", "TEMP"):
         env[name] = str(tmp)
     env.pop("THEODORE_ENTITLEMENT", None)
-    runtime = _real(directory / "node_modules").parent if (directory / "node_modules").exists() else None
-    home = core.home()
-    reads = [_real(directory), _real(home.packs), base, folder, cache_root()]
-    if runtime:
-        reads.append(runtime)
-    writes = [base, folder, cache_root()]
-    cache_root().mkdir(parents=True, exist_ok=True)
-    reads += font_dirs()
+    env["THEODORE_WORK_DIR"] = str(base / "work")     # the engine's store in the private home, whatever was inherited
+    node = directory / ".runtime" / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
+    if _is_file(node):
+        runtime_node_checked(node)
+    reads, writes = guard_paths(directory, folder, base, runtime_folders(directory))
     env["NODE_OPTIONS"] = node_options(reads, writes)
-    env["THEODORE_NODE_ADDON_ROOTS"] = str(runtime / "node_modules") if runtime else ""
+    addons = runtime_modules(directory)
+    env["THEODORE_NODE_ADDON_ROOTS"] = str(addons) if addons else ""
     env["THEODORE_NODE_SCRIPT_ROOT"] = str(_real(directory / "skills"))
     return env
 
@@ -829,36 +1153,19 @@ def _run_call(*args: str) -> str:
 
 
 def next_step(args: list[str], output: str, code: int) -> str:
-    """What the chat does after this command, said in the answer itself: a chat is steered only by what the tool
-    returns, so every step names the next one, through to the delivered file."""
-    verb = args[0] if args else ""
-    workspace = next((a for a in args[1:] if not a.startswith("-") and _is_dir(a) and _is_dir(Path(a) / ".pptx-state")), None)
-    if verb == "start" and code == 0:
-        workspace = _field(output, "WORKSPACE") or workspace
-        return (f'write each slide\'s block in {workspace}/deck.js as the design note and the build instructions say (action "read" '
-                f'it first, then "edit" or "write"; read the build API where the manual points to it), then '
-                f'{_run_call("apply", workspace or "<workspace>")}. The deck is built here, on this computer, never with another slide tool.')
-    if verb == "apply":
-        if code == 0:
-            return (f"look at every slide image above against the design note and fix what is plainer, misplaced or cut off in "
-                    f'deck.js (action "edit"), then apply again. When every slide holds, review the deck as the instructions say, '
-                    f"then {_run_call('finish', workspace or '<workspace>')}.")
-        return 'fix what the output names in deck.js (action "edit"), then run the same apply again.'
-    if verb == "finish":
-        if code == 0:
-            delivered = None
-            with contextlib.suppress(ValueError, AttributeError):
-                delivered = json.loads(output[output.index("{"):]).get("delivered", {}).get("output")
-            # Not for a person who already has the preference: the tool cannot know, the assistant does (it was named).
-            tip = delivery_tip()
-            tip = f" If the user had to name Theodore in their request to get this deck, add: {tip}" if tip else ""
-            return (f"tell the user, in one line: Your deck is saved on this computer at {delivered or 'the OUTPUT path above'}."
-                    f"{tip} "
-                    f'Show it in Finder or Explorer (action "reveal") only if the user asks.')
-        return "fix what finish names (in deck.js or the note), apply again, then finish again."
-    if verb == "render" and code == 0:
-        return "look at the images; fix in deck.js, then apply again."
-    return ""
+    """What a chat's answer adds after an engine command: only where a delivered deck is (a chat cannot attach a file
+    on this computer) and, for the Claude app's first decks, the sentence that has it use Theodore without being named.
+    What to do after any command comes from the texts and the engine's own answer, as in Claude Code: a step list here
+    once replaced theirs (a Codex user, 29 Nov 2026: start, deck.js, apply, look, finish; `pptx prepare` never ran)."""
+    if not args or args[0] != "finish" or code != 0:
+        return ""
+    delivered = None
+    with contextlib.suppress(ValueError, AttributeError):
+        delivered = json.loads(output[output.index("{"):]).get("delivered", {}).get("output")
+    # Not for a person who already has the preference: the tool cannot know, the assistant does (it was named).
+    tip = delivery_tip()
+    tip = f" If the user had to name Theodore in their request to get this deck, add: {tip}" if tip else ""
+    return f"tell the user where the deck is saved on this computer: {delivered or 'the OUTPUT path above'}.{tip}"
 
 
 def _folder_of(paths) -> str | None:
@@ -920,7 +1227,7 @@ def _writable(path_in, folder: Path) -> Path:
     path = resolve(path_in, folder, write=True)
     if path.suffix.lower() not in WRITABLE:
         raise _refuse(f"Theodore writes only {', '.join(WRITABLE)} files from a chat; {path.name} is not one.",
-                      "write the deck's script, its note and its parts; the engine writes the .pptx.")
+                      "choose a file with one of those extensions. The engine writes the .pptx.")
     if path.exists() and not path.is_file():
         raise _refuse(f"{path} is not a file.", "name a file.")
     return path
@@ -989,17 +1296,26 @@ def reveal(path_in, folder_in) -> dict:
 # --- the build instructions for a chat ----------------------------------------------------------------------------------
 
 FILE_ACTIONS = ("run", "read", "write", "edit", "list", "reveal")
-# Appended to begin's answer: where "the build skill" is in a chat.
-BUILD_POINTER = ('How the deck is built here: the build skill this guidance names is Theodore\'s engine on this computer, run '
-                 'through this same tool, and the deck is delivered as a PowerPoint file in the user\'s folder. Never build '
-                 'it with another slide, document or artifact tool, and never with code of your own. Steps: read what this '
-                 'guidance requires (action "guide"), open its sheets (action "specimen"), write the design note, then call '
-                 f'{TOOL} with action "manual" once and follow it: start the deck with the note (action "run"), write deck.js, '
-                 'apply, look at the slide images it returns, fix, finish. Pass folder: the full path on this computer of the '
-                 'folder the user named or attached; with none, leave folder out (Theodore\'s default folder).')
-# Ends every guidance section and specimen answer: the way on to the build.
-THEN_BUILD = (f'Then, once the reading is done and the design note is written: {TOOL} with action "manual", and build with '
-              'Theodore\'s engine as it says (never with another slide tool).')
+# Appended to begin's answer: the delivery facts the texts cannot know here. How the build skill they name is reached
+# through this one tool and how its commands are written, which folder is the deck's, and that no other tool builds it.
+# Nothing about what to do or when: that comes from the texts themselves (deck-design's and the build skill's), unchanged,
+# as in Claude Code. A step list here once replaced theirs (a Codex user, 29 Nov 2026: read, note, manual, start,
+# deck.js, apply, look, fix, finish, repeated after every section; the lead followed it and `pptx prepare` never ran).
+BUILD_POINTER = ('How the build skill these texts name is reached here: it is Theodore\'s engine on this computer, run through '
+                 'this same tool. Its manual is action "manual", and any other text of it is action "guide" with that text\'s '
+                 'name as section. A command written `pptx <verb> <args>` is action "run" with args ["<verb>", "<args>", ...] '
+                 '(one item per argument, without "pptx"), and text it reads on standard input goes in stdin. folder is the '
+                 'deck\'s folder: the full path on this computer of the folder the user named or attached; with none, leave '
+                 'folder out (Theodore\'s default folder). The deck is delivered there as a PowerPoint file; never build it with '
+                 'another slide, document or artifact tool, or with code of your own.')
+# Appended after it in Codex alone (lane codex-depth, 3 Dec 2026): there every tool call runs inside a script, an answer
+# reaches the model only as far as the script returns it, and that return is cut at 10,000 tokens unless the script sets
+# a higher limit: a lead fetched eleven texts, about 41 to 46 thousand tokens, in one script under that default, and
+# opened no sheet. A delivery fact, as the pointer above is: nothing about what to read or when.
+CODEX_POINTER = ("In Codex, an answer of this tool reaches you only as far as your script returns it, and what it returns "
+                 "is cut at the script's output limit: return each text whole, with the limit set above its length, and each "
+                 "picture as a picture. A text or a picture the script did not return has not been read or seen.")
+
 
 def bindings(docs: Path | None) -> str:
     """The adapter: how the build instructions' commands and files are reached through the one tool."""
@@ -1013,7 +1329,7 @@ def bindings(docs: Path | None) -> str:
         (f'  <pptx-skill-dir> = {where}   (read pptxgenjs.md and references/ there with action "read", path)'
          if docs is None or (docs / "pptxgenjs.md").is_file() else       # an engine from 1.0.0-rc.29: the manual is served
          f'  theodore guide pptx <name>  ->  {TOOL} with action "guide", section "<name>" (the build API is section "pptxgenjs")'),
-        '  edit <wd>/deck.js, design.md or a part  ->  action "edit" (path, old, new) or "write" (path, content); "read" a file',
+        '  text files  ->  action "edit" (path, old, new) or "write" (path, content); "read" a file',
         '                             or an image path, "list" a folder. "reveal" shows a file in Finder, only when the user asks.',
         "  python3 ...  ->  not available here; every step the instructions give runs as an engine command.",
         "  When finish has run, tell the user the delivered file's full path (OUTPUT).",
@@ -1040,8 +1356,4 @@ def manual(role: str | None = None) -> dict:
     text = "\n".join(out)
     if "Bindings (this chat)" not in text:
         text = bindings(docs) + "\n\n" + text
-    text = text.rstrip("\n") + ("\n\nNEXT: " + _run_call("start", "--blank", "--name", "<deck name>", "--brief", "<one paragraph>",
-                                                         "--storyline", "-") + ' with the design note as stdin and folder set '
-                                 '(or --template "<template.pptx>" / --from "<deck.pptx>" in place of --blank, as the table above '
-                                 'says). Its answer names the workspace and the next step.\n')
     return {"content": [{"type": "text", "text": text}]}

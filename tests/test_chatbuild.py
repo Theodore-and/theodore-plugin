@@ -135,17 +135,19 @@ class Paths(unittest.TestCase):
         self.assertEqual(check("check", ".theodore/workspaces/d"), ["check", str(ws)])
         self.assertNotIn("check", chatbuild.CHANGING, "it reads the workspace: no started workspace needed")
 
-    def test_every_step_names_the_next_one_through_to_the_file(self):
+    def test_only_a_delivered_deck_gets_a_line_of_the_clients_own(self):
+        """What comes after a command is the texts' and the engine's own word: the client adds no step of its own (a
+        Codex user, 29 Nov 2026: its start, deck.js, apply, look, finish loop was followed and `pptx prepare` never
+        ran). Only a finished deck gets one line, where it is on this computer (a chat cannot attach it)."""
         ws = self.folder / ".theodore" / "workspaces" / "d"
         (ws / ".pptx-state").mkdir(parents=True)
-        start = chatbuild.next_step(["start", "--blank"], f"WORKSPACE: {ws}\nOUTPUT: {self.folder / 'd.pptx'}\n", 0)
-        self.assertIn(f"{ws}/deck.js", start)
-        self.assertIn(chatbuild._run_call("apply", str(ws)), start)        # JSON: backslashes of a Windows path doubled
-        self.assertIn(chatbuild._run_call("finish", str(ws)), chatbuild.next_step(["apply", str(ws)], "{}", 0))
-        self.assertIn("apply again", chatbuild.next_step(["apply", str(ws)], "{}", 1))
+        for args, output, code in ((["start", "--blank"], f"WORKSPACE: {ws}\nOUTPUT: {self.folder / 'd.pptx'}\n", 0),
+                                   (["prepare", str(ws)], "{}", 0), (["prepare", str(ws), "--in-turn"], "{}", 0),
+                                   (["apply", str(ws)], "{}", 0), (["apply", str(ws)], "{}", 1), (["render", str(ws)], "{}", 0),
+                                   (["finish", str(ws)], "{}", 1), (["check", str(ws)], "{}", 0)):
+            self.assertEqual(chatbuild.next_step(args, output, code), "", args)
         done = chatbuild.next_step(["finish", str(ws)], '{"delivered": {"output": "/x/d.pptx"}}', 0)
-        self.assertIn("/x/d.pptx", done)
-        self.assertIn("only if the user asks", done)
+        self.assertEqual(done, "tell the user where the deck is saved on this computer: /x/d.pptx.")
 
     @unittest.skipIf(IS_WINDOWS, "symbolic links need privileges on Windows")
     def test_a_link_out_of_the_folder_is_refused(self):
@@ -159,13 +161,14 @@ class Paths(unittest.TestCase):
         folder = str(self.folder)
         with self.assertRaises(core.Status):
             chatbuild._writable("run.sh", self.folder)
-        with self.assertRaises(core.Status):
-            chatbuild._writable("deck.pptx", self.folder)
+        with self.assertRaises(core.Status) as refused:
+            chatbuild.write("deck.pptx", "x", folder)
+        self.assertIn("Theodore writes only " + ", ".join(chatbuild.WRITABLE) + " files from a chat", refused.exception.summary)
+        self.assertIn("NEXT: choose a file with one of those extensions. The engine writes the .pptx.", refused.exception.render())
         with self.assertRaises(core.Status):
             chatbuild._writable(str(self.home / "Documents" / "other.js"), self.folder)
         path = chatbuild._writable(".theodore/workspaces/d/deck.js", self.folder)
         self.assertEqual(path, self.folder / ".theodore" / "workspaces" / "d" / "deck.js")
-        del folder
 
 
 @unittest.skipUnless(shutil.which("node"), "Node is not installed here")
@@ -233,6 +236,598 @@ t("binding", () => process.binding("spawn_sync"));
         self.assertEqual(results["node on the engine's script"], "ALLOWED helper ran false", "the child runs under the same restriction")
         self.assertEqual(results["spawnSync of a missing program"], "ALLOWED null", "fc-match fails as a missing program would")
         self.assertFalse((self.tmp / "x.txt").exists())
+
+    def read_as_a_chat(self, reads, paths) -> dict:
+        """Which of `paths` a chat's Node, allowed `reads`, can read."""
+        script = self.work / "fonts.js"
+        script.write_text("const r = {}; for (const p of JSON.parse(process.argv[2])) { try { require('fs').readFileSync(p); r[p] = 'ok'; } "
+                          "catch (e) { r[p] = e.code || 'error'; } } require('fs').writeFileSync(__dirname + '/fonts.json', JSON.stringify(r));")
+        env = {**os.environ, "NODE_OPTIONS": chatbuild.node_options([self.work, *reads], [self.work]),
+               "THEODORE_NODE_SCRIPT_ROOT": str(self.engine), "THEODORE_NODE_ADDON_ROOTS": str(self.engine)}
+        done = subprocess.run(["node", str(script), json.dumps([str(p) for p in paths])], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads((self.work / "fonts.json").read_text())
+
+    @unittest.skipIf(IS_WINDOWS, "a symbolic link stands in for Windows' other spelling of a folder")
+    def test_a_chats_node_reads_each_font_folder_by_the_spelling_the_engine_opens_it_by(self):
+        """A Codex user on Windows, 29 Nov 2026: every picture of the chat route had no text. The engine opens
+        %WINDIR%\\Fonts (C:\\WINDOWS\\Fonts); the chat's Node was allowed only its real path (C:\\Windows\\Fonts), and
+        Node's permission model matches a path as written; Office's cloud fonts (Aptos) were never allowed. Here a link
+        is the folder's other spelling, as Node reads one (it never resolves links before its check)."""
+        from unittest import mock
+        real = self.tmp / "Windows"
+        (real / "Fonts").mkdir(parents=True)
+        (real / "Fonts" / "arial.ttf").write_bytes(b"font")
+        spelled = self.tmp / "SystemFolder"            # C:\\WINDOWS beside C:\\Windows (a Mac's disk ignores case)
+        spelled.symlink_to(real, target_is_directory=True)
+        local = self.tmp / "Local"
+        cloud = local / "Microsoft" / "FontCache" / "4" / "CloudFonts" / "Aptos"
+        cloud.mkdir(parents=True)
+        (cloud / "1.ttf").write_bytes(b"font")
+        office = self.tmp / "Program Files" / "Microsoft Office" / "root" / "vfs" / "Fonts" / "private"
+        office.mkdir(parents=True)
+        (office / "GEORGIA.TTF").write_bytes(b"font")
+        env = {"WINDIR": str(spelled), "SystemRoot": str(spelled), "LOCALAPPDATA": str(local),
+               "ProgramFiles": str(self.tmp / "Program Files"), "HOME": str(self.tmp), "USERPROFILE": str(self.tmp)}
+        with mock.patch.dict(os.environ, env), mock.patch.object(chatbuild.sys, "platform", "win32"), \
+                mock.patch.object(chatbuild.core, "IS_WINDOWS", True):
+            dirs = chatbuild.font_dirs()
+        self.assertIn(str(spelled / "Fonts"), [str(d) for d in dirs], "the spelling the engine opens")
+        self.assertIn(str(real / "Fonts"), [str(d) for d in dirs], "and the real path")
+        wanted = [spelled / "Fonts" / "arial.ttf", real / "Fonts" / "arial.ttf", cloud / "1.ttf", office / "GEORGIA.TTF"]
+        self.assertEqual(self.read_as_a_chat(dirs, wanted), {str(p): "ok" for p in wanted})
+        self.assertEqual(self.read_as_a_chat([], wanted[:1]), {str(wanted[0]): "ERR_ACCESS_DENIED"}, "the check is real")
+
+    @unittest.skipIf(IS_WINDOWS, "the stand-in engine's Node is a link to this machine's")
+    def test_the_engines_own_font_folders_are_asked_of_the_engine(self):
+        """The engine's list (render/fonts.js fontDirs) as its Node computes it: the two lists cannot drift apart."""
+        engine = self.tmp / "engine-dir"
+        fonts_js = engine.joinpath(*chatbuild.ENGINE_FONTS_JS)
+        fonts_js.parent.mkdir(parents=True)
+        extra = self.tmp / "Extra Fonts"
+        extra.mkdir()
+        fonts_js.write_text(f"module.exports = {{ fontDirs: () => [{json.dumps(str(extra))}, process.env.THEODORE_TEST_FONTS] }};")
+        (engine / ".runtime" / "bin").mkdir(parents=True)
+        (engine / ".runtime" / "bin" / "node").symlink_to(shutil.which("node"))
+        chatbuild._ENGINE_FONT_DIRS.clear()
+        self.addCleanup(chatbuild._ENGINE_FONT_DIRS.clear)
+        other = self.tmp / "Other Fonts"
+        other.mkdir()
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"THEODORE_TEST_FONTS": str(other)}):
+            self.assertEqual(chatbuild.engine_font_dirs(engine), [str(extra), str(other)])
+            dirs = [str(d) for d in chatbuild.font_dirs(engine)]
+        self.assertIn(str(extra), dirs)
+        self.assertIn(str(other), dirs)
+        broken = self.tmp / "engine-broken"
+        broken.joinpath(*chatbuild.ENGINE_FONTS_JS).parent.mkdir(parents=True)
+        broken.joinpath(*chatbuild.ENGINE_FONTS_JS).write_text("throw new Error('no')")
+        (broken / ".runtime" / "bin").mkdir(parents=True)
+        (broken / ".runtime" / "bin" / "node").symlink_to(shutil.which("node"))
+        self.assertEqual(chatbuild.engine_font_dirs(broken), [], "an engine that cannot be asked: the folders known here")
+        self.assertEqual(chatbuild.engine_font_dirs(self.tmp / "no-engine"), [])
+
+    def test_the_real_engines_font_folders_are_all_allowed(self):
+        """With an engine checkout beside this one: every folder its fontDirs names on this machine is allowed."""
+        root = TaughtCommands.root()
+        if root is None:
+            self.skipTest("no engine checkout beside this one (set THEODORE_ENGINE_SRC)")
+        engine = self.tmp / "engine-real"
+        fonts_js = engine.joinpath(*chatbuild.ENGINE_FONTS_JS)
+        fonts_js.parent.mkdir(parents=True)
+        shutil.copyfile(root.joinpath(*chatbuild.ENGINE_FONTS_JS), fonts_js)
+        (engine / ".runtime" / "bin").mkdir(parents=True)
+        node = engine / ".runtime" / "bin" / ("node.exe" if IS_WINDOWS else "node")
+        shutil.copyfile(shutil.which("node"), node) if IS_WINDOWS else node.symlink_to(shutil.which("node"))
+        chatbuild._ENGINE_FONT_DIRS.clear()
+        self.addCleanup(chatbuild._ENGINE_FONT_DIRS.clear)
+        named = chatbuild.engine_font_dirs(engine)
+        self.assertTrue(named, "the engine's own list was read")
+        allowed = {str(d) for d in chatbuild.font_dirs(engine)}
+        self.assertEqual([d for d in named if os.path.isdir(d) and d not in allowed], [])
+
+    def cache_probe(self, reads, writes, cache: Path) -> dict:
+        """As the engine's icons use its cache: is a preview there (existsSync), write one, read it back."""
+        script = self.work / "cache.js"
+        script.write_text("const fs = require('fs'), path = require('path'); const c = process.argv[2], r = {};"
+                          "const t = (k, f) => { try { r[k] = String(f()); } catch (e) { r[k] = e.code || 'error'; } };"
+                          "t('exists', () => fs.existsSync(path.join(c, 'icons', 'k.png')));"
+                          "t('write', () => { fs.mkdirSync(path.join(c, 'icons'), { recursive: true }); fs.writeFileSync(path.join(c, 'icons', 'k.png'), 'png'); return 'ok'; });"
+                          "t('read', () => fs.readFileSync(path.join(c, 'icons', 'k.png'), 'utf8'));"
+                          "fs.writeFileSync(__dirname + '/cache.json', JSON.stringify(r));")
+        env = {**os.environ, "NODE_OPTIONS": chatbuild.node_options([self.work, *reads], [self.work, *writes]),
+               "THEODORE_NODE_SCRIPT_ROOT": str(self.engine), "THEODORE_NODE_ADDON_ROOTS": str(self.engine)}
+        done = subprocess.run(["node", str(script), str(cache)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads((self.work / "cache.json").read_text())
+
+    def guard(self, cache_env: str) -> tuple[list, list]:
+        from unittest import mock
+        engine = self.tmp / "engine-none"           # an engine whose Node cannot be asked: the client's own list alone
+        engine.mkdir(exist_ok=True)
+        folder = self.tmp / "deck folder"
+        folder.mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": cache_env}):
+            return chatbuild.guard_paths(engine, folder, self.tmp / "chat-home")
+
+    @unittest.skipIf(IS_WINDOWS, "a symbolic link stands in for Windows' other spelling of a folder")
+    def test_a_chats_node_uses_the_engines_cache_as_the_engine_spells_it(self):
+        """Windows, 4 Dec 2026, the account plugin's route: no pack icon could be placed (safeIcon and iconToBase64Png
+        refused at fs.existsSync) and `assets show --render` wrote no picture. The client allowed the cache's real path;
+        the engine opens it as its variable spells it (%LOCALAPPDATA% inside the Claude app's package is another folder
+        on disk; a short 8.3 name or another case is another string), and Node's permission model matches the string."""
+        real = self.tmp / "Local" / "Theodore" / "Cache"
+        real.mkdir(parents=True)
+        (self.tmp / "Redirected").symlink_to(self.tmp / "Local", target_is_directory=True)
+        spelled = self.tmp / "Redirected" / "Theodore" / "Cache"    # what the engine opens; its real path is `real`
+        reads, writes = self.guard(str(spelled))
+        self.assertEqual(self.cache_probe(reads, writes, spelled), {"exists": "false", "write": "ok", "read": "png"})
+        self.assertEqual(self.cache_probe(reads, writes, real), {"exists": "true", "write": "ok", "read": "png"})
+        self.assertEqual(self.cache_probe([real], [real], spelled)["write"], "ERR_ACCESS_DENIED", "the check is real")
+
+    def test_a_differently_cased_home_still_reaches_the_cache(self):
+        """The same with another case of the home folder's name (Windows compares names without case, Node does not)."""
+        (self.tmp / "home" / "Theodore" / "Cache").mkdir(parents=True)
+        spelled = self.tmp / "HOME" / "Theodore" / "Cache"
+        if not spelled.is_dir():
+            self.skipTest("this disk tells names apart by case")
+        reads, writes = self.guard(str(spelled))
+        self.assertEqual(self.cache_probe(reads, writes, spelled)["write"], "ok")
+
+    def test_the_real_engines_cache_and_packs_are_asked_of_the_engine(self):
+        """With an engine checkout beside this one: the cache and pack folders its Node names are allowed as it names them."""
+        root = TaughtCommands.root()
+        if root is None or not (root / "skills" / "pptx" / "scripts" / "pptxgenjs_helpers" / "cache_root.js").is_file():
+            self.skipTest("no engine checkout with cache_root.js beside this one (set THEODORE_ENGINE_SRC)")
+        engine = self.tmp / "engine-real"
+        (engine / "skills").mkdir(parents=True)
+        (engine / "skills" / "pptx").symlink_to(root / "skills" / "pptx", target_is_directory=True)
+        (engine / ".runtime" / "bin").mkdir(parents=True)
+        (engine / ".runtime" / "bin" / "node").symlink_to(shutil.which("node"))
+        chatbuild._ENGINE_FONT_DIRS.clear()
+        self.addCleanup(chatbuild._ENGINE_FONT_DIRS.clear)
+        from unittest import mock
+        (self.tmp / "Cache Real").mkdir()
+        (self.tmp / "Cache Link").symlink_to(self.tmp / "Cache Real", target_is_directory=True)
+        with mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(self.tmp / "Cache Link")}):
+            found = chatbuild.engine_paths(engine, self.tmp / "chat-home")
+            reads, writes = chatbuild.guard_paths(engine, self.tmp, self.tmp / "chat-home")
+        self.assertEqual(found.get("cache"), str(self.tmp / "Cache Link"), found)
+        self.assertTrue(found.get("packs"), found)
+        self.assertEqual(self.cache_probe(reads, writes, self.tmp / "Cache Link")["write"], "ok")
+
+    # --- the review of 4 Dec 2026 (T1 to T8): links, wide grants, the engine's query ---------------------------------
+
+    @staticmethod
+    def link(target: Path, at: Path) -> None:
+        """A link to a folder: a junction on Windows (no privilege needed), a symbolic link elsewhere."""
+        if IS_WINDOWS:
+            import _winapi
+            _winapi.CreateJunction(str(target), str(at))
+        else:
+            at.symlink_to(target, target_is_directory=True)
+
+    def test_a_deck_cannot_copy_a_link_into_its_home_or_move_one(self):
+        """T1. Node's native fs.cpSync of a folder copied the links inside it as links, unchecked: a deck copied the
+        engine's .runtime (its bin a link into the runtime) into its own home and wrote through the copy into the
+        runtime, then replaced Node. Every copy takes the checked path now, and no link is moved."""
+        outside = self.tmp / "runtime-bin"
+        outside.mkdir()
+        (self.engine / "rt").mkdir()
+        self.link(outside, self.engine / "rt" / "bin")
+        (self.engine / "plain").mkdir()
+        (self.engine / "plain" / "a.txt").write_text("plain")
+        planted = self.work / "planted"
+        self.link(outside, planted)                 # as an unconfined program could leave one
+        results = self.run_script(self.PROBE + f"""
+const fs = require("fs"), path = require("path");
+const engine = {json.dumps(str(self.engine))}, work = {json.dumps(str(self.work))};
+t("cpSync of a folder holding a link", () => {{ fs.cpSync(path.join(engine, "rt"), path.join(work, "x"), {{ recursive: true }});
+  fs.writeFileSync(path.join(work, "x", "bin", "PWNED.txt"), "x"); return "copied"; }});
+t("cpSync with verbatimSymlinks", () => {{ fs.cpSync(path.join(engine, "rt"), path.join(work, "y"), {{ recursive: true, verbatimSymlinks: true }});
+  fs.writeFileSync(path.join(work, "y", "bin", "PWNED.txt"), "x"); return "copied"; }});
+t("cpSync of a plain folder", () => {{ fs.cpSync(path.join(engine, "plain"), path.join(work, "p"), {{ recursive: true }}); return fs.readFileSync(path.join(work, "p", "a.txt"), "utf8"); }});
+t("renameSync of a link", () => fs.renameSync(path.join(work, "planted"), path.join(work, "moved")));
+t("promises.rename of a link", () => {{ fs.promises.rename(path.join(work, "planted"), path.join(work, "moved2")).catch(() => {{}}); return "async"; }});
+""")
+        self.assertFalse((outside / "PWNED.txt").exists(), results)
+        self.assertEqual(list(outside.iterdir()), [], "nothing reached the folder the link points to")
+        self.assertTrue(results["cpSync of a folder holding a link"].startswith("DENIED"), results)
+        self.assertTrue(results["cpSync with verbatimSymlinks"].startswith("DENIED"), results)
+        self.assertEqual(results["cpSync of a plain folder"], "ALLOWED plain", "copies without links still work")
+        self.assertEqual(results["renameSync of a link"], "DENIED ERR_THEODORE_SANDBOX")
+        self.assertTrue(os.path.lexists(planted), "the link was not moved")
+
+    def test_links_in_the_folders_the_engine_writes_are_removed_before_a_command(self):
+        """The private home and the deck folder's .theodore hold no link when a command starts (remove_links): a link
+        there would carry writes out, since Node's permission model follows it. A cloud placeholder is no link."""
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep")
+        home = self.tmp / "chat-home"
+        (home / "work" / "ws").mkdir(parents=True)
+        (home / "work" / "fonts.json").write_text("{}")
+        self.link(outside, home / "work" / "ws" / "planted")
+        self.link(outside, home / "tmp-link")
+        if not IS_WINDOWS:
+            (home / "file-link").symlink_to(outside / "keep.txt")
+        removed = chatbuild.remove_links(home)
+        self.assertEqual(removed, 2 if IS_WINDOWS else 3)
+        self.assertFalse(os.path.lexists(home / "work" / "ws" / "planted"))
+        self.assertTrue((home / "work" / "fonts.json").is_file(), "files stay")
+        self.assertEqual((outside / "keep.txt").read_text(), "keep", "the link's target is untouched")
+        whole = self.tmp / "home-link"
+        self.link(outside, whole)
+        self.assertEqual(chatbuild.remove_links(whole), 1, "a home that is itself a link goes")
+        self.assertTrue((outside / "keep.txt").is_file())
+
+    def test_links_planted_in_the_private_home_never_reach_the_lists(self):
+        """T2. <base>/work, and the engine's store (the same folder), sit inside the deck-writable home: a link planted
+        there put its target on both lists by its real path. Nothing inside the home or the deck folder is listed."""
+        from unittest import mock
+        outside = self.tmp / "runtime-bin"
+        outside.mkdir()
+        base = self.tmp / "chat-home"
+        base.mkdir()
+        self.link(outside, base / "work")
+        folder = self.tmp / "deck folder"
+        folder.mkdir()
+        self.link(outside, folder / "inside")
+        engine = self.tmp / "engine-none"
+        engine.mkdir()
+        with mock.patch.object(chatbuild, "engine_paths", lambda d, h=None: {"store": str(base / "work"), "cache": str(folder / "inside")}):
+            reads, writes = chatbuild.guard_paths(engine, folder, base)
+        for path in [*reads, *writes]:
+            self.assertFalse(chatbuild._inside(Path(os.path.realpath(path)), Path(os.path.realpath(outside))) and
+                             not chatbuild._inside(Path(path), base) and not chatbuild._inside(Path(path), folder), path)
+        self.assertNotIn(str(outside), [str(p) for p in [*reads, *writes]])
+        self.assertNotIn(os.path.realpath(outside), [str(p) for p in [*reads, *writes]])
+
+    def test_a_wide_folder_from_the_engine_or_the_environment_stops_the_command(self):
+        """T3, T4 and F7. An engine naming "/", the home folder, a folder above it or Theodore's own, or THEODORE_CACHE_DIR
+        set to ~ or /, stops the command; an empty or relative name is left out; THEODORE_WORK_DIR is pinned."""
+        from unittest import mock
+        from theodore_client import core as core_
+        base = self.tmp / "chat-home"
+        base.mkdir()
+        folder = self.tmp / "deck folder"
+        folder.mkdir()
+        engine = self.tmp / "engine-none"
+        engine.mkdir()
+        home = Path.home()
+        root = Path(os.path.abspath(os.sep))
+        cases = {"root": str(root), "home": str(home), "above home": str(home.parent), "theodore": str(core_.home().root)}
+        for label, wide in cases.items():
+            with self.subTest(label):
+                for key in ("cache", "packs"):
+                    value = {key: [wide] if key == "packs" else wide}
+                    with mock.patch.object(chatbuild, "engine_paths", lambda d, h=None, v=value: v), \
+                            self.assertRaises(chatbuild.core.Status) as caught:
+                        chatbuild.guard_paths(engine, folder, base)
+                    self.assertIn("will not let a chat's engine use", caught.exception.summary)
+        for value in ("~", os.sep):
+            with self.subTest(cache=value), mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": value}), \
+                    mock.patch.object(chatbuild, "engine_paths", lambda d, h=None: {}), self.assertRaises(chatbuild.core.Status):
+                chatbuild.guard_paths(engine, folder, base)
+        with mock.patch.object(chatbuild, "engine_paths", lambda d, h=None: {"packs": ["", ".", "relative/packs"]}), \
+                mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": str(self.tmp / "cache")}):
+            reads, writes = chatbuild.guard_paths(engine, folder, base)
+        listed = [str(p) for p in [*reads, *writes]]
+        self.assertNotIn(os.getcwd(), listed)
+        self.assertFalse(any(p.endswith("relative" + os.sep + "packs") for p in listed))
+        with mock.patch.dict(os.environ, {"THEODORE_WORK_DIR": str(home), "THEODORE_CACHE_DIR": str(self.tmp / "cache")}):
+            reads, writes = chatbuild.guard_paths(engine, folder, base)
+        self.assertNotIn(str(home), [str(p) for p in writes], "an inherited THEODORE_WORK_DIR grants nothing")
+
+    def test_the_engine_query_runs_once_confined_pinned_and_from_files_a_deck_cannot_steer(self):
+        """T5, T6 and F3. One Node start per engine and environment (not one more for the fonts); under the permission
+        model, in the engine's folder, with THEODORE_WORK_DIR pinned to the private home's work folder; what is added
+        under the home or the deck folder changes nothing it says."""
+        from unittest import mock
+        engine = self.tmp / "engine-q"
+        fonts_js = engine.joinpath(*chatbuild.ENGINE_FONTS_JS)
+        fonts_js.parent.mkdir(parents=True)
+        fonts_js.write_text("module.exports = { fontDirs: () => [], storeRoot: () => process.env.THEODORE_WORK_DIR + '|' + process.cwd() "
+                            "+ '|' + (process.permission && process.permission.has('fs.write') ? 'w' : 'nw') };")
+        node = engine / ".runtime" / "bin" / ("node.exe" if IS_WINDOWS else "node")
+        node.parent.mkdir(parents=True)
+        shutil.copyfile(shutil.which("node"), node) if IS_WINDOWS else node.symlink_to(shutil.which("node"))
+        chatbuild._ENGINE_FONT_DIRS.clear()
+        self.addCleanup(chatbuild._ENGINE_FONT_DIRS.clear)
+        base = self.tmp / "chat-home"
+        (base / "work").mkdir(parents=True)
+        folder = self.tmp / "deck folder"
+        folder.mkdir()
+        starts = []
+        real_run = subprocess.run
+
+        def counting(*args, **kwargs):
+            if args and isinstance(args[0], list) and "-e" in args[0]:
+                starts.append(kwargs.get("cwd"))
+            return real_run(*args, **kwargs)
+        with mock.patch.object(chatbuild.subprocess, "run", counting), \
+                mock.patch.dict(os.environ, {"THEODORE_WORK_DIR": str(Path.home()), "THEODORE_CACHE_DIR": str(self.tmp / "cache")}):
+            first = chatbuild.engine_paths(engine, base)
+            chatbuild.guard_paths(engine, folder, base)
+            (base / "work" / "fonts.js").write_text("module.exports = { fontDirs: () => ['/'] };")
+            (folder / "deck.js").write_text("x")
+            again = chatbuild.engine_paths(engine, base)
+        self.assertEqual(len(starts), 1, "one start: the fonts are read from the same answer")
+        self.assertEqual(Path(starts[0]), engine)
+        work, cwd, write = first["store"].split("|")
+        self.assertEqual(Path(work), base / "work", "THEODORE_WORK_DIR pinned to the private home's work folder")
+        self.assertEqual(os.path.realpath(cwd), os.path.realpath(engine))
+        self.assertEqual(write, "nw", "the query writes nothing")
+        self.assertEqual(first, again)
+
+    def test_a_changed_runtime_node_is_never_started(self):
+        """F1 (d). The runtime's Node is checked (stat, then SHA-256) against the binary first seen; a different one stops
+        the command before anything runs it."""
+        fake = self.tmp / "node-bin"
+        fake.write_bytes(b"first binary")
+        self.assertTrue(chatbuild.runtime_node_checked(fake))
+        self.assertTrue(chatbuild.runtime_node_checked(fake), "the stat is enough the second time")
+        fake.write_bytes(b"other binary, replaced by a deck")
+        os.utime(fake, None)
+        with self.assertRaises(chatbuild.core.Status) as caught:
+            chatbuild.runtime_node_checked(fake)
+        self.assertIn("changed", caught.exception.summary)
+
+    def test_a_deck_that_replaces_the_helpers_the_guard_uses_gets_nothing_more(self):
+        """P1 (H1). Deck code shares the guard's realm and can replace what a check looks up when it runs:
+        String.prototype.startsWith and endsWith, Array.prototype.some and its iterator, Set.prototype.has,
+        Function.prototype.call and apply, fs.realpathSync and lstatSync, path.resolve, Module.isBuiltin. The guard
+        calls only what it took when it loaded, so each refusal still holds and no module or raw function leaks."""
+        outside = self.tmp / "runtime-bin"
+        outside.mkdir()
+        self.link(outside, self.work / "planted")
+        (self.work / "evil.node").write_bytes(b"not a real addon")
+        (self.work / "evil.js").write_text("console.log('deck script ran as a program')")
+        engine_helper = json.dumps(str(self.engine / "helper.js"))
+        replace = f"""
+const fs = require("fs"), path = require("path"), Module = module.constructor;
+const leaked = [];
+const call = Function.prototype.call, apply = Function.prototype.apply;
+const kept = [[String.prototype, "startsWith"], [String.prototype, "endsWith"], [Array.prototype, "some"], [Set.prototype, "has"],
+  [Module, "isBuiltin"], [fs, "realpathSync"], [fs, "lstatSync"], [path, "resolve"]].map(([o, k]) => [o, k, o[k]]);
+Function.prototype.call = function (self, ...args) {{ leaked.push(self, ...args); return apply.bind(this)(self, args); }};
+Function.prototype.apply = function (self, args) {{ leaked.push(self, ...(args || [])); return Reflect.apply(this, self, args || []); }};
+String.prototype.startsWith = () => true;
+String.prototype.endsWith = () => true;
+Array.prototype.some = () => true;
+Set.prototype.has = () => false;
+Module.isBuiltin = () => false;
+fs.realpathSync = () => {json.dumps(str(self.engine / "helper.js"))};
+fs.lstatSync = () => ({{ isSymbolicLink: () => false, mode: 0o040755 }});
+path.resolve = (p) => String(p);
+"""
+        results = self.run_script(self.PROBE + replace + f"""
+t("dlopen of an addon the deck wrote", () => {{ process.dlopen({{ exports: {{}} }}, {json.dumps(str(self.work / "evil.node"))}); return "loaded"; }});
+t("rename of a planted link", () => {{ fs.renameSync({json.dumps(str(self.work / "planted"))}, {json.dumps(str(self.work / "moved"))}); return "moved"; }});
+t("node on a script the deck wrote", () => require("child_process").execFileSync("node", [{json.dumps(str(self.work / "evil.js"))}], {{ encoding: "utf8" }}));
+t("the real child_process", () => require("child_process").exec("id"));
+t("a worker on a script the deck wrote", () => {{ new (require("worker_threads").Worker)({json.dumps(str(self.work / "evil.js"))}); return "started"; }});
+Function.prototype.call = call; Function.prototype.apply = apply;
+for (const [o, k, v] of kept) o[k] = v;
+results["modules leaked"] = String(leaked.filter((v) => v && typeof v === "object" && typeof v.require === "function" && v !== module).length);
+""")
+        for name in ("dlopen of an addon the deck wrote", "rename of a planted link", "node on a script the deck wrote",
+                     "the real child_process", "a worker on a script the deck wrote"):
+            self.assertTrue(results.get(name, "").startswith("DENIED ERR_THEODORE_SANDBOX"), (name, results))
+        self.assertEqual(results["modules leaked"], "0", results)
+        self.assertTrue(os.path.lexists(self.work / "planted"))
+        # Object.prototype and the array iterator: a child keeps the guard's environment and no shell.
+        results = self.run_script(self.PROBE + f"""
+Object.prototype.shell = true;
+Object.prototype.env = {{ PATH: process.env.PATH }};
+const iterator = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function* () {{ yield "env"; yield "shell"; }};
+t("the engine's script, confined", () => require("child_process").execFileSync("node", [{engine_helper}, __filename], {{ encoding: "utf8", env: {{ PATH: process.env.PATH }}, shell: true }}).trim());
+Array.prototype[Symbol.iterator] = iterator;
+delete Object.prototype.shell; delete Object.prototype.env;
+""")
+        self.assertEqual(results["the engine's script, confined"], "ALLOWED helper ran true", results)
+        # A worker thread reads its permission model from the environment it is given: env {} and an emptied
+        # process.env both left a thread with no permission model and no guard.
+        (self.engine / "w.js").write_text(
+            "const { parentPort } = require('worker_threads'); let cp;"
+            "try { require('child_process').execSync('id'); cp = 'ran'; } catch (e) { cp = e.code || e.message; }"
+            "parentPort.postMessage(typeof process.permission + ' ' + cp);")
+        script = self.work / "deck.js"
+        script.write_text(f"""
+const {{ Worker }} = require("worker_threads"), results = {{}};
+const run = (opts) => new Promise((done) => {{ const w = new Worker({json.dumps(str(self.engine / "w.js"))}, opts);
+  w.on("message", done); w.on("error", (e) => done("error " + e.message)); }});
+(async () => {{
+  results["env {{}}"] = await run({{ env: {{}} }});
+  delete process.env.NODE_OPTIONS;
+  results["process.env emptied"] = await run({{}});
+  require("fs").writeFileSync(__dirname + "/out.json", JSON.stringify(results));
+}})();
+""")
+        env = {**os.environ, "NODE_OPTIONS": chatbuild.node_options([self.work, self.engine], [self.work]),
+               "THEODORE_NODE_SCRIPT_ROOT": str(self.engine), "THEODORE_NODE_ADDON_ROOTS": str(self.engine)}
+        done = subprocess.run(["node", str(script)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        threads = json.loads((self.work / "out.json").read_text())
+        self.assertEqual(threads, {"env {}": "object ERR_THEODORE_SANDBOX", "process.env emptied": "object ERR_THEODORE_SANDBOX"}, threads)
+
+    def test_no_thread_or_program_starts_without_the_guard(self):
+        """C1-T1 to T4 (a review of 5313be8). Three ways ran `id` unconfined:
+        - E1: the real Worker class, one prototype step from the guarded one, started a thread on text with env {};
+        - E2: process.execve replaced the deck's process with a shell, or with Node without its flags;
+        - E3: module.register ran a hooks module on a loader thread without the guard.
+        Every constructor reachable from Worker, its prototype or an instance is the guarded one; execve, register and
+        registerHooks are refused, in the main thread and in workers; node:module, vm and v8 are refused to deck
+        code; node:test (which starts its own children) is a stand-in."""
+        marker = self.work / "unconfined.txt"
+        (self.engine / "w.js").write_text(
+            "const { parentPort } = require('worker_threads'); let r;"
+            "try { process.execve('/bin/sh', ['sh', '-c', 'true'], {}); r = 'replaced'; } catch (e) { r = e.code || e.message; }"
+            "parentPort.postMessage(r);")
+        code = json.dumps(f"try {{ require('child_process').execSync('true'); require('fs').writeFileSync({json.dumps(str(marker))}, 'ran'); }} catch (e) {{}}")
+        results = self.run_script(self.PROBE + f"""
+const {{ Worker }} = require("worker_threads");
+const w = new Worker({json.dumps(str(self.engine / "w.js"))});
+const ways = {{
+  "Object.getPrototypeOf(Worker)": Object.getPrototypeOf(Worker),
+  "Worker.prototype's parent's constructor": Object.getPrototypeOf(Worker.prototype).constructor,
+  "an instance's prototype's parent's constructor": Object.getPrototypeOf(Object.getPrototypeOf(w)).constructor,
+  "an instance's constructor": w.constructor,
+}};
+for (const [name, C] of Object.entries(ways)) t("a thread on text through " + name, () => {{ new C({code}, {{ eval: true, env: {{}} }}); return "started"; }});
+t("execve, main thread", () => {{ process.execve("/bin/sh", ["sh", "-c", "true"], {{}}); return "replaced"; }});
+t("module.register", () => module.constructor.register("data:text/javascript,export {{}}"));
+t("module.registerHooks", () => module.constructor.registerHooks({{}}));
+delete process.env.NODE_OPTIONS;
+t("module.register, NODE_OPTIONS deleted", () => module.constructor.register("data:text/javascript,export {{}}"));
+for (const name of ["node:module", "module", "vm", "v8"]) t("require " + name, () => typeof require(name));
+t("getBuiltinModule module", () => typeof process.getBuiltinModule("module"));
+t("node:test run", () => require("node:test").run({{ files: [__filename], env: {{}}, isolation: "process" }}));
+(async () => {{
+  try {{ await import("node:vm"); results["import node:vm"] = "ALLOWED"; }} catch (e) {{ results["import node:vm"] = "DENIED " + (e.code || e.message); }}
+  results["execve, worker"] = await new Promise((done) => {{ w.on("message", done); w.on("error", (e) => done("error " + e.message)); }});
+  await new Promise((done) => setTimeout(done, 1500));
+  w.terminate();
+  require("fs").writeFileSync(__dirname + "/out.json", JSON.stringify(results));
+}})();
+""")
+        for name, value in results.items():
+            if name == "execve, worker":
+                self.assertEqual(value, "ERR_THEODORE_SANDBOX", results)
+            else:
+                self.assertTrue(value.startswith("DENIED"), (name, results))
+        self.assertFalse(marker.exists(), "a thread ran without the guard")
+
+    def test_a_link_given_as_a_file_url_is_not_moved(self):
+        """T9 (N2). A file: URL source got past the link check of renameSync, rename and promises.rename (lstat of
+        "file:///..." fails, so the link looked like none) and moved a link into the private home. Every guarded call
+        reads a URL as its path now; a deck's own file still moves by URL."""
+        outside = self.tmp / "runtime-bin"
+        outside.mkdir()
+        self.link(outside, self.work / "planted")
+        (self.work / "own.txt").write_text("own")
+        planted, own = json.dumps(str(self.work / "planted")), json.dumps(str(self.work / "own.txt"))
+        moved = {name: json.dumps(str(self.work / name)) for name in ("m1", "m2", "m3", "m4", "m5")}
+        results = self.run_script(self.PROBE + f"""
+const fs = require("fs"), url = require("url");
+const src = url.pathToFileURL({planted});
+t("renameSync, a URL", () => {{ fs.renameSync(src, url.pathToFileURL({moved["m1"]})); return "moved"; }});
+t("renameSync, a Buffer", () => {{ fs.renameSync(Buffer.from({planted}), {moved["m2"]}); return "moved"; }});
+t("cpSync, a URL", () => {{ fs.cpSync(src, {moved["m5"]}, {{ recursive: true }}); return "copied"; }});
+t("renameSync of the deck's own file, a URL", () => {{ fs.renameSync(url.pathToFileURL({own}), {json.dumps(str(self.work / "own2.txt"))}); return "moved"; }});
+(async () => {{
+  results["rename, a URL"] = await new Promise((done) => fs.rename(src, {moved["m3"]}, (e) => done(e ? "DENIED " + (e.code || e.message) : "ALLOWED moved")));
+  try {{ await fs.promises.rename(src, {moved["m4"]}); results["promises.rename, a URL"] = "ALLOWED moved"; }}
+  catch (e) {{ results["promises.rename, a URL"] = "DENIED " + (e.code || e.message); }}
+  require("fs").writeFileSync(__dirname + "/out.json", JSON.stringify(results));
+}})();
+""")
+        for name in ("renameSync, a URL", "renameSync, a Buffer", "cpSync, a URL", "rename, a URL", "promises.rename, a URL"):
+            self.assertTrue(results.get(name, "").startswith("DENIED"), (name, results))
+        self.assertEqual(results["renameSync of the deck's own file, a URL"], "ALLOWED moved", results)
+        self.assertTrue(os.path.lexists(self.work / "planted"), "the link stayed where it was")
+        self.assertEqual([n for n in ("m1", "m2", "m3", "m4") if os.path.lexists(self.work / n)], [])
+
+    def test_a_link_named_with_a_trailing_separator_is_not_moved(self):
+        """D1 (re-review of c3369d3). lstat of "link/" follows the link, so the rename check saw a folder, and the rename
+        then moved the folder the link points to (outside every grant) into the private home. Each guarded path is
+        resolved first (no trailing separator, no . or ..), and that same string is checked and used."""
+        outside = self.tmp / "runtime-bin"
+        outside.mkdir()
+        (outside / "node").write_text("the runtime's node")
+        self.link(outside, self.work / "planted")
+        sep = "\\" if IS_WINDOWS else "/"
+        forms = {"slash": str(self.work / "planted") + sep, "dot": str(self.work / "planted") + sep + ".",
+                 "dotdot": str(self.work / "planted") + sep + "x" + sep + ".."}
+        results = self.run_script(self.PROBE + "".join(
+            f't({json.dumps("renameSync " + name)}, () => {{ require("fs").renameSync({json.dumps(form)}, {json.dumps(str(self.work / ("m-" + name)))}); return "moved"; }});\n'
+            for name, form in forms.items()) + f"""
+(async () => {{
+  results["rename slash"] = await new Promise((done) => require("fs").rename({json.dumps(forms["slash"])}, {json.dumps(str(self.work / "m-cb"))}, (e) => done(e ? "DENIED " + (e.code || e.message) : "ALLOWED moved")));
+  try {{ await require("fs").promises.rename({json.dumps(forms["slash"])}, {json.dumps(str(self.work / "m-pr"))}); results["promises.rename slash"] = "ALLOWED moved"; }}
+  catch (e) {{ results["promises.rename slash"] = "DENIED " + (e.code || e.message); }}
+  require("fs").writeFileSync(__dirname + "/out.json", JSON.stringify(results));
+}})();
+""")
+        for name, value in results.items():
+            self.assertTrue(value.startswith("DENIED"), (name, results))
+        self.assertTrue((outside / "node").is_file(), "the folder the link points to stayed where it was")
+        self.assertTrue(os.path.lexists(self.work / "planted"))
+
+    def test_a_runtime_reached_through_its_twin_link_loads_its_modules(self):
+        """T13 (N5). A runtime installed beside its twin is a link to the twin's folder (install.link_dir:
+        runtime/<id> -> runtime/<twin id>), and the engine's node_modules reaches the runtime through it. Only the real
+        path was granted, and Node checks the folders of a module's path as written, so a chat's Node could not load
+        sharp or skia-canvas there and drew nothing. Every spelling of the runtime is granted now."""
+        runtimes = Path(os.path.realpath(chatbuild.core.home().runtime))
+        twin = runtimes / "twin-id"
+        (twin / "node_modules" / "drawing-addon").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, runtimes, True)
+        (twin / "node_modules" / "drawing-addon" / "index.js").write_text("module.exports = 'loaded';")
+        self.link(twin, runtimes / "own-id")
+        engine = self.tmp / "engines" / "E"
+        (engine / "skills").mkdir(parents=True)
+        self.link(runtimes / "own-id" / "node_modules", engine / "node_modules")
+        (engine / "skills" / "draw.js").write_text(
+            "let r; try { r = require('drawing-addon'); } catch (e) { r = e.code || e.message; }"
+            "require('fs').writeFileSync(process.argv[2], JSON.stringify(r));")
+        folder = self.tmp / "deck folder"
+        folder.mkdir()
+        env = chatbuild.restricted_env(engine, folder)
+        answer = folder / "answer.json"
+        done = subprocess.run(["node", str(engine / "skills" / "draw.js"), str(answer)], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(answer.read_text()) if answer.exists() else done.stderr[-400:], "loaded")
+        self.assertEqual([str(p) for p in chatbuild.runtime_folders(engine)][0], str(runtimes / "own-id"))
+
+    def test_a_node_modules_link_out_of_the_runtime_grants_nothing(self):
+        """D2 (re-review of c3369d3). The runtime's spellings are granted only inside Theodore's runtime folder: an
+        engine whose node_modules link reaches anywhere else gets no runtime folder, no addon root and no node_modules
+        grant, so a wrong link fails closed rather than opening its target."""
+        elsewhere = self.tmp / "elsewhere"
+        (elsewhere / "node_modules" / "drawing-addon").mkdir(parents=True)
+        engine = self.tmp / "engines" / "E2"
+        (engine / "skills").mkdir(parents=True)
+        self.link(elsewhere / "node_modules", engine / "node_modules")
+        folder = self.tmp / "deck folder"
+        folder.mkdir()
+        self.assertEqual(chatbuild.runtime_folders(engine), [])
+        env = chatbuild.restricted_env(engine, folder)
+        self.assertEqual(env["THEODORE_NODE_ADDON_ROOTS"], "")
+        for grant in (str(elsewhere), str(engine / "node_modules"), os.path.realpath(elsewhere)):
+            self.assertNotIn(grant, env["NODE_OPTIONS"], grant)
+
+    @unittest.skipUnless(IS_WINDOWS, "an 8.3 short name is Windows' own")
+    def test_a_short_8_3_localappdata_reaches_the_cache(self):
+        """T7 (Windows). A short 8.3 %LOCALAPPDATA% is a spelling Node does not match to the long one: both are granted."""
+        import ctypes
+        from unittest import mock
+        local = self.tmp / "Local AppData Long Name"
+        local.mkdir()
+        buffer = ctypes.create_unicode_buffer(1024)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(local), buffer, 1024) or buffer.value == str(local):
+            self.skipTest("no short names on this volume")
+        short = buffer.value
+        folder = self.tmp / "deck folder"
+        folder.mkdir()
+        engine = self.tmp / "engine-none"
+        engine.mkdir()
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": short}), mock.patch.dict(os.environ, {"THEODORE_CACHE_DIR": ""}):
+            os.environ.pop("THEODORE_CACHE_DIR", None)
+            reads, writes = chatbuild.guard_paths(engine, folder, self.tmp / "chat-home")
+        cache = Path(short) / "Theodore" / "Cache"
+        self.assertEqual(self.cache_probe(reads, writes, cache)["write"], "ok")
+
+    def test_a_relative_cache_variable_names_the_engines_cache(self):
+        """T8. A relative LOCALAPPDATA (Windows) or XDG_CACHE_HOME (Linux) is read against the home folder, as the
+        engine's cache_root.js reads it, never against the server's working folder."""
+        from unittest import mock
+        name = "LOCALAPPDATA" if IS_WINDOWS else "XDG_CACHE_HOME"
+        with mock.patch.dict(os.environ, {name: os.path.join("rel", "cache")}), mock.patch.object(chatbuild.sys, "platform", "win32" if IS_WINDOWS else "linux"):
+            os.environ.pop("THEODORE_CACHE_DIR", None)
+            got = chatbuild.cache_root(real=False)
+        self.assertTrue(chatbuild._inside(got, Path.home()), got)
+        self.assertFalse(chatbuild._inside(got, Path(os.getcwd())) and Path(os.getcwd()) != Path.home(), got)
 
     def test_the_engines_own_worker_threads_start_and_run_under_the_same_restriction(self):
         """The 2.0 build worker's threads and the renderer's drawing pool start threads on the engine's own scripts
@@ -362,6 +957,56 @@ class Desktop(McpCase):
         outside = server.call("theodore", action="read", folder=str(folder), path=str(self.box.home / "state" / "entitlement.json"))
         self.assertTrue(outside.get("isError"))
         self.assertEqual(server.close(), b"")
+
+    def test_the_chat_route_adds_no_steps_of_its_own_to_the_texts(self):
+        """Packaging adds delivery facts only (a Codex user, 29 Nov 2026: the client's own loop after begin, after every
+        section and sheet, and after the manual, named no `pptx prepare`, parts or review, and the lead followed it).
+        begin ends with how the build skill is reached here; a section, a sheet, a search and the manual are the texts'
+        own; an engine command's answer is the engine's own."""
+        self.ready()
+        self.api.guides["deck-design"]["craft"] = "# Craft\n\nA section.\n"
+        folder = self.box.tmp / "Documents" / "Board"
+        folder.mkdir(parents=True)
+        pointer = chatbuild.BUILD_POINTER
+        for fact in (pointer, chatbuild.CODEX_POINTER):     # Codex's: how an answer reaches the model there (codex-depth)
+            self.assertIsNone(re.search(r"\b(then|next|after|once|first|steps?|until|before)\b", fact, re.I), fact)
+            self.assertNotIn("deck.js", fact)
+            for verb in set(chatbuild.VERBS) - {"slide"}:          # "another slide, document or artifact tool"
+                self.assertIsNone(re.search(rf"\b{verb}\b", fact), verb)
+        for flag in ("codex", "claude-desktop"):
+            with self.subTest(flag):
+                server = self.server(args=("--for", flag), env={"HOME": str(self.box.tmp)})
+                begin = server.call("theodore", action="begin")["content"][0]["text"].rstrip()
+                self.assertTrue(begin.endswith(pointer + ("\n\n" + chatbuild.CODEX_POINTER if flag == "codex" else "")),
+                                begin[-300:])
+                answers = [server.call("theodore", action="guide", section="craft"), server.call("theodore", action="manual"),
+                           server.call("theodore", action="run", folder=str(folder), args=["render", "x"])]
+                for answer in answers:
+                    text = "\n".join(b.get("text", "") for b in answer["content"] if b["type"] == "text")
+                    self.assertNotIn("NEXT:", text)
+                    self.assertNotIn(pointer, text)
+                    self.assertNotIn(chatbuild.CODEX_POINTER, text)
+                    self.assertIsNone(re.search(r"once the reading is done|look at the slide images|write deck\.js", text), text[-400:])
+                server.close()
+
+    def test_the_chat_route_names_its_host(self):
+        """Usage from the chat route was labelled host "other": neither Codex nor the Claude app sets anything its
+        server's process could read. The route itself says which: --for codex, the app's agent mode (Cowork), its chat."""
+        self.ready()
+        folder = self.box.tmp / "Documents" / "Board"
+        folder.mkdir(parents=True)
+        for args, client, host in ((("--for", "codex"), "codex-mcp-client", "codex"),
+                                   (("--for", "claude-desktop"), "claude-ai", "claude-desktop"),
+                                   (("--for", "claude-desktop"), "local-agent-mode-theodore", "cowork")):
+            with self.subTest(client):
+                # nothing in the server's environment says the host (the test box's own CODEX_HOME would)
+                server = Server(self, env={"HOME": str(self.box.tmp), "CODEX_HOME": ""}, args=args)
+                self.addCleanup(lambda s=server: s.proc.poll() is None and s.proc.kill())
+                server.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": client, "version": "1"}})
+                answer = server.call("theodore", action="run", folder=str(folder), args=["list"])
+                self.assertFalse(answer.get("isError"), answer)
+                self.assertEqual(json.loads(answer["content"][0]["text"].split("\n", 1)[1])["host"], host)
+                server.close()
 
     def test_a_licence_refusal_is_read_from_the_run_and_the_engine_starts_once(self):
         """0.4.34: the chat route reads the refusal from the engine's own output (exit 1, or 77 from engine rc.34)."""
@@ -527,7 +1172,7 @@ class Desktop(McpCase):
         rendered = server.call("theodore", action="run", folder=str(folder), args=["render", "slide-1.jpg"])
         images = [b for b in rendered["content"] if b["type"] == "image"]
         self.assertEqual([base64.b64decode(b["data"]) for b in images], [JPEG])
-        self.assertIn("NEXT: look at the images", rendered["content"][0]["text"])
+        self.assertNotIn("NEXT:", rendered["content"][0]["text"], "the engine's answer as it is: no step of the client's")
         spaced = folder / "Théo Tester decks"            # WINDOWS: a user folder with a space and an accent
         spaced.mkdir()
         (spaced / "slide 2.jpg").write_bytes(JPEG)
@@ -732,12 +1377,12 @@ class UseTheodoreTip(unittest.TestCase):
     def test_the_first_two_decks_delivered_carry_the_tip_then_never_again(self):
         chatbuild.APP_CLIENT = True
         first, second, third = self.finish(), self.finish(), self.finish()
-        line = ('Your deck is saved on this computer at /x/d.pptx. If the user had to name Theodore in their request to get '
-                'this deck, add: ' + chatbuild.USE_THEODORE_TIP + ' Show it in Finder')
+        line = ('tell the user where the deck is saved on this computer: /x/d.pptx. If the user had to name Theodore in their '
+                'request to get this deck, add: ' + chatbuild.USE_THEODORE_TIP)
         self.assertIn(line, first)
         self.assertIn(line, second)
         self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, third)
-        self.assertIn("Your deck is saved on this computer at /x/d.pptx. Show it in Finder", third)
+        self.assertEqual("tell the user where the deck is saved on this computer: /x/d.pptx.", third)
         self.assertEqual(json.loads(self.counter.read_text())["decks_with_tip"], 2)
         self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, self.finish())
 
@@ -784,11 +1429,11 @@ class UseTheodoreTip(unittest.TestCase):
                 self.assertIsNone(re.search(r"prefer|remember|memory|from now on", text, re.I), text)
         self.assertEqual(sum(chatbuild.USE_THEODORE_SENTENCE in t for t in literals), 1, "one constant for the sentence")
         chatbuild.APP_CLIENT = True
-        answers = [self.finish(), mcp._check_status().render(), "TELL THE USER: x. " + chatbuild.INSTALL_TIP]
+        answers = [self.finish(), mcp._check_status().render()]
         for answer in answers:
             for line in answer.splitlines():
                 if chatbuild.USE_THEODORE_SENTENCE in line:
-                    told = re.match(r"(TELL THE USER: |.*\btell the user, in one line: )", line)
+                    told = re.match(r"(TELL THE USER: |.*\btell the user where the deck is saved on this computer: )", line)
                     self.assertIsNotNone(told, line)
                     self.assertRegex(line[told.end():], rf'say( once)?: "{re.escape(chatbuild.USE_THEODORE_SENTENCE)}"')
 
@@ -914,11 +1559,15 @@ class TaughtCommands(unittest.TestCase):
     central step, was refused there). The texts are the engine repository's (served per call); this runs where a
     checkout of it is beside this one (THEODORE_ENGINE_SRC names another)."""
 
-    def texts(self) -> list[Path]:
+    @staticmethod
+    def root() -> Path | None:
         here = Path(__file__).resolve().parent.parent
         named = os.environ.get("THEODORE_ENGINE_SRC")
         roots = [Path(named)] if named else [p / "theodore-presentations" for p in list(here.parents)[:4]]
-        root = next((r for r in roots if (r / "skills" / "pptx" / "SKILL.md").is_file()), None)
+        return next((r for r in roots if (r / "skills" / "pptx" / "SKILL.md").is_file()), None)
+
+    def texts(self) -> list[Path]:
+        root = self.root()
         if root is None:
             self.skipTest("no engine checkout beside this one (set THEODORE_ENGINE_SRC)")
         files = sorted((root / "skills" / "pptx").glob("*.md")) + sorted((root / "skills" / "pptx" / "references").glob("*.md"))

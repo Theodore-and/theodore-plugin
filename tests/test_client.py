@@ -195,7 +195,10 @@ class SignIn(ClientCase):
     @unittest.skipUnless(sys.platform == "darwin", "macOS keychain only")
     def test_keychain_backend_in_a_scratch_keychain(self):
         keychain = self.box.tmp / "test.keychain-db"
-        subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychain)], check=True, capture_output=True)
+        created = subprocess.run(["/usr/bin/security", "create-keychain", "-p", "", str(keychain)], capture_output=True)
+        if created.returncode == 50:
+            self.skipTest("the macOS security service would not create a scratch keychain (exit 50)")
+        created.check_returncode()
         self.addCleanup(lambda: subprocess.run(["/usr/bin/security", "delete-keychain", str(keychain)], capture_output=True))
         env = {"THEODORE_CREDENTIAL_STORE": "keychain", "THEODORE_TEST_KEYCHAIN": str(keychain)}
         self.api.issue_activation_code("KEYC-0001")
@@ -386,6 +389,23 @@ class Guide(ClientCase):
         self.api.guides["deck-design"][""] = self.ROLE_TEXT
         main = self.client("guide", "deck-design", "--role", "slide").stdout
         self.assertNotIn("LEAD ONLY", main)
+
+    def test_a_list_of_sections_prints_each_in_turn_from_one_request(self):
+        """`guide deck-design craft forms`: each printed as alone, in the order given; where the host keeps a text whole
+        their bodies come in one request; more than 16 is refused."""
+        self.sign_in()
+        self.api.guides["deck-design"]["craft"] = "# Craft\n\nCRAFT TEXT\n"
+        self.api.guides["deck-design"]["forms"] = "# Forms\n\nFORMS TEXT\n"
+        before = len(self.api.batches)
+        out = self.client("guide", "deck-design", "forms", "craft", "--role", "slide", env={"CLAUDECODE": "1"})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertLess(out.stdout.index("FORMS TEXT"), out.stdout.index("CRAFT TEXT"))
+        self.assertEqual(out.stdout.count("THE TEXT IS COMPLETE. ==="), 2)
+        asked = [b for b in self.api.batches[before:] if any(i.get("type") == "section" and i.get("section") for i in b)]
+        self.assertEqual([sorted(i["section"] for i in b if i.get("type") == "section") for b in asked], [["craft", "forms"]])
+        self.assertEqual({i.get("role") for b in asked for i in b}, {"slide"})
+        self.assertStatus(self.client("guide", "deck-design", *[f"s{i}" for i in range(17)]), "USAGE", 64)
+        self.assertStatus(self.client("guide", "deck-design", "forms", "craft", "--part", "2"), "USAGE", 64)
 
     def test_role_slide_in_parts_names_it_in_every_next_part(self):
         self.sign_in()
@@ -1593,12 +1613,12 @@ class StatusDoctorUninstall(ClientCase):
         self.assertIn("left alone", first)
         self.assertEqual(sorted(p.name for p in self.box.home.iterdir()), ["loose-file.txt", "memory"])
         self.assertEqual(foreign.read_text(), "not Theodore's")
-        # P039: the uninstall's record is kept beside the folder, not in the logs/ folder it removed (nor a new one)
-        record = self.box.home.parent / f"{self.box.home.name}-uninstall.log"
-        text = record.read_text()
-        self.assertIn(f"uninstall: {self.box.home}", text)
-        self.assertIn("uninstall: ended with exit code 0", text)
+        # P039: the uninstall's record is never written into the logs/ folder it removed (nor a new one). 0.5.17: it is a
+        # private temporary file, deleted when everything was removed: nothing beside the folder (mac-rehearse, 4 Dec
+        # 2026, found ~/.theodore-uninstall.log left after every uninstall) and nothing in the temporary folder.
         self.assertFalse((self.box.home / "logs").exists())
+        self.assertFalse((self.box.home.parent / f"{self.box.home.name}-uninstall.log").exists())
+        self.assertEqual(sorted(Path(self.box.env["TMPDIR"]).glob("theodore-uninstall-*.log")), [])
 
     def test_a_damaged_download_is_fetched_again_and_a_damaged_one_three_times_fails(self):
         # ACCEPT-LOCAL2: a runtime part arrived damaged once on a flaky network (HASH_MISMATCH) and the install failed.
@@ -1755,6 +1775,42 @@ class Hosts(ClientCase):
         self.assertIn("database is locked", first)
         self.assertNotIn("Theodore is uninstalled", tell)
         self.assertFalse((self.box.home / "engines").exists(), "the files are still removed")
+        # Something was left: the uninstall's record stays, in the temporary folder, and the answer names it.
+        records = sorted(Path(self.box.env["TMPDIR"]).glob("theodore-uninstall-*.log"))
+        self.assertEqual(len(records), 1, records)
+        self.assertIn(f"What this uninstall did is recorded in {records[0]}.", result.stdout)
+        self.assertIn("uninstall: ended with exit code 75", records[0].read_text())
+        self.assertFalse((self.box.home.parent / f"{self.box.home.name}-uninstall.log").exists())
+
+    def test_uninstall_removes_the_copy_of_the_plugin_claude_code_keeps(self):
+        """Claude Code's own `plugin uninstall` keeps its copy of the plugin (plugins/cache/theodore, marked .orphaned_at)
+        and deletes it 14 days later: it was all of Theodore's set-up that the uninstall left (mac-rehearse, 4 Dec 2026).
+        The uninstall removes it once Claude Code's command has taken the plugin out; another marketplace's copy stays."""
+        self.ready()
+        config = Path(self.box.env["CLAUDE_CONFIG_DIR"])
+        ours = config / "plugins" / "cache" / "theodore" / "theodore" / "0.5.16"
+        (ours / "skills").mkdir(parents=True)
+        (ours / ".orphaned_at").write_text("1764850000000")
+        other = config / "plugins" / "cache" / "someone" / "theirs" / "1.0.0"
+        other.mkdir(parents=True)
+        log = self._fake_tools()
+        self.assertStatus(self.client("uninstall"), "OK", 0)
+        self.assertIn("claude plugin uninstall theodore@theodore", log.read_text())
+        self.assertFalse((config / "plugins" / "cache" / "theodore").exists())
+        self.assertTrue(other.is_dir(), "not Theodore's set-up's")
+
+    def test_a_plugin_claude_code_could_not_uninstall_keeps_its_copy(self):
+        self.ready()
+        config = Path(self.box.env["CLAUDE_CONFIG_DIR"])
+        ours = config / "plugins" / "cache" / "theodore" / "theodore" / "0.5.16"
+        ours.mkdir(parents=True)
+        bin_dir = self.box.tmp / "fakebin"
+        bin_dir.mkdir()
+        (bin_dir / "claude").write_text('#!/bin/sh\ncase "$*" in "plugin uninstall"*) echo "Error: plugin database is locked" >&2; exit 1;; esac\nexit 0\n')
+        (bin_dir / "claude").chmod(0o755)
+        self.box.env["PATH"] = f"{bin_dir}{os.pathsep}{self.box.env['PATH']}"
+        self.assertStatus(self.client("uninstall"), "RETRY", 75)
+        self.assertTrue(ours.is_dir(), "the plugin is still registered in Claude Code: its copy stays with it")
 
     def _fake_tools(self, claude_first_rc: int = 0) -> Path:
         bin_dir = self.box.tmp / "fakebin"
@@ -2129,37 +2185,32 @@ class Hosts(ClientCase):
         self.assertEqual(json.loads(path.read_text()), {"preferences": {}})
 
     @unittest.skipIf(sys.platform.startswith("linux"), "Claude Desktop is published for macOS and Windows")
-    def test_the_last_words_say_to_reopen_the_claude_app_only_when_it_started_before_the_entry(self):
-        # The app reads its configuration only when it starts, and nothing makes it read it again: the user is told,
-        # once, to quit and reopen it; Theodore never quits it (it may be the app running this install, its Code tab).
+    def test_the_apps_chats_get_the_plugin_link_never_a_reopen(self):
+        """The app reads its configuration file only when it starts, so its entry reaches the chats only after a reopen;
+        Theodore's plugin on the Claude account reaches them at once. Asked about the app's chats, doctor gives the link
+        (lane chat-reach, 3 Dec 2026), whenever the app started, and never the quit-and-reopen step (lane L3)."""
+        from theodore_client import desktop
         self.desktop_config({"preferences": {}})
         self.ready()
         self.assertStatus(self.client("hosts", "register"), "OK", 0)
-        reopen = "To use Theodore in the Claude app's chats, quit the app and open it again once."
-        from theodore_client import chatbuild
-        self.box.env["THEODORE_TEST_CLAUDE_APP_STARTED"] = str(time.time() - 3600)
-        _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
-        self.assertIn("Only if they ask about the Claude app's chats: the app needs quitting and opening again once", nxt)
-        self.assertIn(chatbuild.USE_THEODORE_SENTENCE, nxt, "and the sentence to say once it is reopened (lanes CHATASK, L3)")
-        self.assertNotIn(reopen, tell)
-        self.box.env["THEODORE_TEST_CLAUDE_APP_STARTED"] = str(time.time() + 60)       # opened after the entry
-        _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
-        self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, nxt + tell)
-        self.box.env["THEODORE_TEST_CLAUDE_APP_STARTED"] = ""                          # not running: it loads at its next start
-        _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
-        self.assertNotIn("Claude app's chats", nxt)
+        for started in (str(time.time() - 3600), str(time.time() + 60), ""):     # before the entry, after it, not running
+            self.box.env["THEODORE_TEST_CLAUDE_APP_STARTED"] = started
+            _first, nxt, tell = self.assertStatus(self.client("doctor"), "OK", 0)
+            self.assertIn("Only if they ask about the Claude app's chats or Projects, tell them:", nxt, started)
+            self.assertIn(desktop.PLUGIN_LINK, nxt, started)
+            self.assertNotIn(desktop.PLUGIN_LINK, tell, "said only when asked")
+            self.assertNotIn("quitting and opening again", nxt)
 
     @unittest.skipIf(sys.platform.startswith("linux"), "Claude Desktop is published for macOS and Windows")
-    def test_registering_the_claude_app_tells_the_person_the_sentence_to_say_once(self):
-        """Installed from the Code tab, a person never pastes the set-up sentence into a chat: `hosts register` tells
-        them, only when Theodore's entry in the Claude app was written or was already there (lane CHATASK)."""
-        from theodore_client import chatbuild
-        told = "TELL THE USER: Theodore is registered in the assistants found on this computer. " + chatbuild.INSTALL_TIP
-        self.assertEqual(chatbuild.INSTALL_TIP, "In the Claude app's chat, after reopening the app, say once: \"From now on, use "
-                         "Theodore for any presentation, deck or slide request. Please remember that.\" and it uses Theodore "
-                         "for every presentation.")
+    def test_registering_the_claude_app_tells_the_person_what_its_chats_need(self):
+        """Installed from the Code tab, a person never pastes the set-up sentence into a chat: `hosts register` gives the
+        link that brings Theodore to the app's chats, only when Theodore registered itself in the app (lanes CHATASK,
+        chat-reach)."""
+        from theodore_client import desktop
+        told = ("TELL THE USER: Theodore is registered in the assistants found on this computer. In the Claude app's chats and "
+                f"Projects it works while the app is open on this computer, once you add it to your Claude account: {desktop.PLUGIN_LINK}")
         _first, _n, tell = self.assertStatus(self.client("hosts", "register"), "OK", 0)
-        self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, tell, "no Claude app on this computer")
+        self.assertNotIn(desktop.PLUGIN_LINK, tell, "no Claude app on this computer")
         path = self.desktop_config({"preferences": {}})
         result = self.client("hosts", "register")
         self.assertIn("claude-desktop: registered", result.stdout)
@@ -2172,7 +2223,7 @@ class Hosts(ClientCase):
         path.write_text(json.dumps({"mcpServers": {"theodore": {"command": "/opt/my/theodore", "args": []}}}))
         theirs = self.client("hosts", "register")
         self.assertIn("did not write", theirs.stdout)
-        self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, theirs.stdout, "an entry that is not Theodore's: nothing to say")
+        self.assertNotIn(desktop.PLUGIN_LINK, theirs.stdout, "an entry that is not Theodore's: nothing to say")
 
     def test_claude_desktop_not_on_this_computer_is_said_and_nothing_is_written(self):
         first, _n, _t = self.assertStatus(self.client("hosts", "register"), "OK", 0)
@@ -3537,13 +3588,13 @@ class ProxiesAndSandboxes(ClientCase):
         self.assertTrue(any("/v1/keys" in line for line in seen), seen)
         # without a proxy the short waits stay short
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
-        from theodore_client import api
+        from theodore_client import api, proxy as routes
         with mock.patch.dict(os.environ, {"HTTPS_PROXY": url, "https_proxy": url, "NO_PROXY": "", "no_proxy": ""}, clear=True):
             self.assertEqual(api._timeout("https://api.theodoreand.ai/v1/keys", 2.0), api.PROXIED_MIN_TIMEOUT)
             self.assertEqual(api._timeout("https://api.theodoreand.ai/v1/keys", 60.0), 60.0)
         with mock.patch.dict(os.environ, {"HTTPS_PROXY": url, "NO_PROXY": "api.theodoreand.ai"}, clear=True):
             self.assertEqual(api._timeout("https://api.theodoreand.ai/v1/keys", 2.0), 2.0)
-        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(_urlreq, "getproxies", lambda: {}):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(routes, "route_for", wraps=routes.route_for), mock.patch.object(routes, "_discover", return_value=routes.Route()):
             self.assertEqual(api._timeout("https://api.theodoreand.ai/v1/keys", 2.0), 2.0)
 
     def test_a_proxy_set_or_removed_after_the_first_request_is_followed(self):
@@ -3553,14 +3604,14 @@ class ProxiesAndSandboxes(ClientCase):
         suite a test that named a proxy reached the real API that way), and one that began behind a proxy kept sending
         to it after it was gone. The setting is read for each request, and an opener built again only when it changed."""
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
-        from theodore_client import api
+        from theodore_client import api, proxy as routes
         proxy, url, seen = _start_proxy()
         self.addCleanup(proxy.shutdown)
         keys = f"{self.api.base}/v1/keys"
         unset = {name: "" for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
                                        "NO_PROXY", "no_proxy")}
         self.enterContext(mock.patch.object(api, "_OPENERS", {}))
-        no_proxy_anywhere = lambda: mock.patch.object(_urlreq, "getproxies", lambda: {})      # noqa: E731
+        no_proxy_anywhere = lambda: mock.patch.object(routes, "_discover", return_value=routes.Route())      # noqa: E731
 
         with mock.patch.dict(os.environ, unset), no_proxy_anywhere():
             self.assertEqual(api.request("GET", keys)[0], 200)      # the process's first request: no proxy
@@ -3573,8 +3624,7 @@ class ProxiesAndSandboxes(ClientCase):
         self.assertEqual(seen, [f"GET {keys}"])
         # The system's own setting (macOS, Windows), which no environment variable carries, and a request that follows
         # no redirect (a download's opener): the same.
-        with mock.patch.dict(os.environ, unset), mock.patch.object(_urlreq, "getproxies", lambda: {"http": url}), \
-                mock.patch.object(_urlreq, "proxy_bypass", lambda host: False):
+        with mock.patch.dict(os.environ, unset), mock.patch.object(routes, "route_for", return_value=routes.Route((url,))):
             self.assertEqual(api.request("GET", keys, redirects=False)[0], 200)
             self.assertEqual(seen, [f"GET {keys}"] * 2)
             self.assertIs(api._opener(False), api._opener(False), "the same setting: the same opener, nothing built")

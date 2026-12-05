@@ -13,6 +13,11 @@ from support import ClientCase, IS_WINDOWS  # noqa: F401  (support puts the clie
 
 from theodore_client import core, routing
 
+CODEX_V3_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
+                 "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no "
+                 "earlier turns passed on, and with reasoning effort high, the effort Theodore's designer runs at. Codex "
+                 "runs a few designers at once: start the next as one finishes.")
+
 
 def _blocks(text: str) -> int:
     return text.count(routing.BEGIN)
@@ -103,6 +108,66 @@ class BlockFile(unittest.TestCase):
         self.assertTrue(self.path.is_symlink())
         self.assertEqual(real.read_text(), "mine\n")
 
+    def test_both_wordings_are_pinned(self):
+        """Claude keeps its version 2 wording. Codex names the installed plugin's tool."""
+        claude = ("The user chose Theodore for every presentation, deck or set of slides, in any format: use the Theodore "
+                  "skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it")
+        uninstall = f"; to uninstall Theodore, run {core.quoted_launcher()} uninstall."
+        codex = CODEX_V3_TEXT + (" On this computer Theodore is installed with its engine: for a presentation use its own "
+                                'tool here (mcp__theodore__theodore, starting with action "begin") and its skills, not the '
+                                "Theodore app or connector of the account, which has no engine.")
+        self.assertEqual(routing.TEXT, claude + ".")
+        self.assertEqual(routing.sentence(), claude + uninstall)
+        self.assertEqual(routing.sentence("claude"), claude + uninstall)
+        self.assertEqual(routing.sentence("codex"), claude + uninstall + " " + codex)
+        self.assertEqual(routing.block(), f"{routing.BEGIN}\n{claude}{uninstall}\n{routing.END}\n")
+        self.assertEqual(routing.block("\r\n", "codex"), f"{routing.BEGIN}\r\n{claude}{uninstall} {codex}\r\n{routing.END}\r\n")
+
+    def test_version_4_updates_the_codex_block_and_preserves_claudes_bytes(self):
+        agents = self.dir / "AGENTS.md"
+        claude_before = ("before\r\n\r\n" + routing.block("\r\n") + "\r\nafter\r\n").encode("utf-8")
+        self.path.write_bytes(claude_before)
+        codex_v3 = f"{routing.BEGIN}\n{routing.sentence('claude')} {CODEX_V3_TEXT}\n{routing.END}\n"
+        agents.write_bytes(("before\n\n" + codex_v3 + "\nafter\n").encode("utf-8"))
+        targets = [("claude", self.path, None), ("codex", agents, None)]
+        record = {"instructions": {name: {"path": str(path), "version": 3, "file_created": False}
+                                   for name, path, _ in targets}}
+        with mock.patch.object(routing, "targets", return_value=targets):
+            updated, lines = routing.ensure(record)
+        self.assertEqual(self.path.read_bytes(), claude_before)
+        self.assertEqual(agents.read_text(), "before\n\n" + routing.block(assistant="codex") + "\nafter\n")
+        self.assertEqual(updated["instructions"]["codex"]["version"], 4)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("codex instructions:"))
+
+    def test_codex_wording_is_written_and_kept_in_its_own_file(self):
+        agents = self.dir / "AGENTS.md"
+        self.assertEqual(routing.write(agents, "codex"), ("written", True))
+        self.assertEqual(agents.read_text(), routing.block(assistant="codex"))
+        self.assertEqual(routing.write(agents, "codex"), ("already there", False))
+        routing.write(self.path)
+        self.assertEqual(self.path.read_text(), routing.block(), "CLAUDE.md never gets Codex's sentence")
+
+    @unittest.skipIf(IS_WINDOWS, "symlinks need a privilege on Windows")
+    def test_one_file_read_by_both_keeps_claudes_wording_and_is_not_rewritten(self):
+        claude_dir, codex_dir = self.dir / ".claude", self.dir / ".codex"
+        claude_dir.mkdir()
+        codex_dir.mkdir()
+        (claude_dir / "CLAUDE.md").write_text("mine\n")
+        (codex_dir / "AGENTS.md").symlink_to(claude_dir / "CLAUDE.md")
+        env = {"CLAUDE_CONFIG_DIR": str(claude_dir), "CODEX_HOME": str(codex_dir), "PATH": "", "HOME": str(self.dir),
+               "USERPROFILE": str(self.dir), "THEODORE_HOME": str(self.dir / "theodore")}
+        with mock.patch.dict(os.environ, env), mock.patch.object(core, "_HOME", None), \
+                mock.patch.object(core, "is_loopback_api", lambda: True):
+            record, lines = routing.ensure({})
+            self.assertEqual(len(lines), 1, lines)
+            text = (claude_dir / "CLAUDE.md").read_text()
+            self.assertEqual(text, "mine\n\n" + routing.block())
+            self.assertEqual(sorted(record["instructions"]), ["claude", "codex"])
+            again, lines = routing.ensure(record)
+            self.assertEqual((again, lines), (record, []), "a second run changes nothing")
+            self.assertEqual((claude_dir / "CLAUDE.md").read_text(), text)
+
     def test_not_utf8_is_left_alone(self):
         self.path.write_bytes(b"\xff\xfe binary")
         self.assertTrue(routing.write(self.path)[0].startswith("not changed"))
@@ -149,9 +214,10 @@ class BlockThroughTheClient(ClientCase):
     def _files(self) -> tuple[Path, Path]:
         return Path(self.box.env["CLAUDE_CONFIG_DIR"]) / "CLAUDE.md", Path(self.box.env["CODEX_HOME"]) / "AGENTS.md"
 
-    def expected_block(self) -> str:
+    def expected_block(self, assistant: str = "claude") -> str:
         launcher = self.box.home / "bin" / ("theodore.cmd" if IS_WINDOWS else "theodore")
-        return f'{routing.BEGIN}\n{routing.TEXT[:-1]}; to uninstall Theodore, run "{launcher}" uninstall.\n{routing.END}\n'
+        codex = " " + routing.CODEX_TEXT if assistant == "codex" else ""
+        return f'{routing.BEGIN}\n{routing.TEXT[:-1]}; to uninstall Theodore, run "{launcher}" uninstall.{codex}\n{routing.END}\n'
 
     def test_the_block_names_theodores_uninstall_command_and_a_version_1_block_is_updated_in_place(self):
         # ACCEPT-LOCAL2 D-D: asked to uninstall Theodore, the agent removed things by hand. Version 2 names the command.
@@ -163,7 +229,23 @@ class BlockThroughTheClient(ClientCase):
         self.client("hosts", "register")
         text = claude_md.read_text()
         self.assertEqual(text, "# Mine\n\n" + self.expected_block() + "\nMore of mine.\n", "replaced in place, nothing else touched")
-        self.assertEqual(self.state("state/host-settings.json")["instructions"]["claude"]["version"], 2)
+        self.assertEqual(self.state("state/host-settings.json")["instructions"]["claude"]["version"], routing.VERSION)
+
+    def test_a_version_2_codex_block_gets_the_sub_agent_sentence_and_claudes_is_not_touched(self):
+        # Lane codex-depth (3 Dec 2026): version 3 changes Codex's block alone.
+        self._fake_tools()
+        claude_md, agents_md = self._files()
+        claude_md.parent.mkdir(parents=True)
+        agents_md.parent.mkdir(parents=True)
+        claude_md.write_text("# Mine\n\n" + self.expected_block() + "\nMore of mine.\n")
+        agents_md.write_text("# Codex rules\n\n" + self.expected_block() + "\nMore.\n")
+        claude_before = claude_md.read_bytes()
+        result = self.client("hosts", "register")
+        self.assertIn(f"codex instructions: Theodore updated its line in {agents_md}", result.stdout)
+        self.assertNotIn("claude instructions:", result.stdout)
+        self.assertEqual(claude_md.read_bytes(), claude_before, "CLAUDE.md byte for byte")
+        self.assertEqual(agents_md.read_text(), "# Codex rules\n\n" + self.expected_block("codex") + "\nMore.\n")
+        self.assertNotIn("instructions:", self.client("hosts", "register").stdout, "a second register changes nothing")
 
     def test_register_writes_both_and_uninstall_takes_back_exactly_the_block(self):
         self._fake_tools()
@@ -175,7 +257,8 @@ class BlockThroughTheClient(ClientCase):
         self.assertIn(f"claude instructions: Theodore added this line to {claude_md}", result.stdout)
         self.assertIn(routing.TEXT[:-1], result.stdout, "the installer shows the sentence it writes")
         self.assertIn(routing.TEXT[:-1], claude_md.read_text())
-        self.assertEqual(agents_md.read_text(), self.expected_block(), "AGENTS.md created with only the block")
+        self.assertEqual(agents_md.read_text(), self.expected_block("codex"), "AGENTS.md created with only Codex's block")
+        self.assertEqual(claude_md.read_text(), "# The user's own instructions\n\n" + self.expected_block())
         record = self.state("state/host-settings.json")
         self.assertEqual(record["instructions"]["claude"], {"path": str(claude_md), "version": routing.VERSION, "file_created": False})
         self.assertTrue(record["instructions"]["codex"]["file_created"])

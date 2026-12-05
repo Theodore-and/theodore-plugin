@@ -165,7 +165,14 @@ while True:
         # One part answers its own object; several, apply_many's form with each part's object as its stdout.
         for target in targets:
             note("ahead-start", target)
-        end = time.monotonic() + float(os.environ.get("FAKE_AHEAD_S") or 0.3)
+        seconds = float(os.environ.get("FAKE_AHEAD_S") or 0.3)
+        first = os.environ.get("FAKE_AHEAD_FIRST")      # only the first ahead (of any worker) takes FAKE_AHEAD_S, later
+        if first:                                       # ones FAKE_AHEAD_LATE
+            try:
+                os.close(os.open(first, os.O_CREAT | os.O_EXCL))
+            except FileExistsError:
+                seconds = float(os.environ.get("FAKE_AHEAD_LATE") or 0.3)
+        end = time.monotonic() + seconds
         while time.monotonic() < end and call not in cancelled:
             time.sleep(0.01)
         if call in cancelled:

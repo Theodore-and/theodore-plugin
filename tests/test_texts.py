@@ -280,6 +280,117 @@ class ServerBlips(TextsCase):
         self.assertEqual(len(self.posts()), 2, "a 4xx answer is the service's word: asked once")
 
 
+class LargerThanABatch(TextsCase):
+    """A call larger than one batch the service takes (16 items, 8 sheets): as few batches as hold it, sent at once."""
+
+    def test_twelve_sheets_go_in_two_batches_sent_at_once_and_answer_in_order(self):
+        names = [f"s{n:02d}.jpg" for n in range(12)]
+        self.fake.specimens.update({name: JPEG + name.encode() for name in names})
+        asked = names[5:] + names[:5]
+        both = threading.Barrier(2, timeout=10)       # broken (and the call fails) unless both batches are out together
+        real = self.texts._fetch_batch
+
+        def in_flight_together(items, what):
+            both.wait()
+            return real(items, what)
+        with mock.patch.object(self.texts, "_fetch_batch", side_effect=in_flight_together):
+            got = self.texts.specimens(asked)
+        self.assertEqual([name for name, _raw, _note in got], asked)
+        self.assertEqual([raw for _name, raw, _note in got], [JPEG + name.encode() for name in asked])
+        sent = sorted(([item["file"] for item in batch] for batch in self.fake.batches), key=len, reverse=True)
+        self.assertEqual(sent, [asked[:8], asked[8:]], "8 sheets and 4: the most the service takes in one batch")
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_a_guide_list_of_sixteen_is_one_request_and_seventeen_two(self):
+        for n in range(17):
+            self.fake.guides["deck-design"][f"t{n:02d}"] = f"# T{n:02d}\n\nTEXT {n}\n"
+        sixteen = [f"t{n:02d}" for n in range(16)]
+        got = self.texts.guide("deck-design", sixteen, "slide")
+        self.assertEqual(len(self.posts()), 1)
+        self.assertEqual([text.split("\n")[0] for text in got], [f"# T{n:02d}" for n in range(16)])
+        got = self.texts.guide("deck-design", sixteen + ["t16"], "slide")
+        self.assertEqual(len(self.posts()), 3, "16 items and 1, each batch within the service's limit")
+        self.assertEqual(got[-1].split("\n")[0], "# T16")
+        self.assertEqual(sorted(len(batch) for batch in self.fake.batches), [1, 16, 16])
+
+    def test_batches_of_cuts_where_a_batch_is_full(self):
+        sheet = lambda n: texts_module.Item("sheet", "deck-design", f"s{n}.jpg")              # noqa: E731
+        section = lambda n: texts_module.Item("section", "deck-design", f"t{n}", "lead", "tool")  # noqa: E731
+        self.assertEqual([len(b) for b in texts_module.batches_of([sheet(n) for n in range(12)])], [8, 4])
+        self.assertEqual([len(b) for b in texts_module.batches_of([sheet(n) for n in range(8)])], [8])
+        self.assertEqual([len(b) for b in texts_module.batches_of([section(n) for n in range(20)])], [16, 4])
+        mixed = [section(n) for n in range(10)] + [sheet(n) for n in range(9)]
+        self.assertEqual([len(b) for b in texts_module.batches_of(mixed)], [16, 3])
+        self.assertTrue(all(len(b) <= 16 and sum(i.kind == "sheet" for i in b) <= 8 for b in texts_module.batches_of(mixed)))
+
+
+class RefusedForNow(TextsCase):
+    """A batch the service refuses for now (429 rate_limited, Retry-After) goes again after that wait and a jitter: at
+    most three requests and 90 s of waiting in all; past that, or for a longer wait, today's THEODORE RETRY."""
+
+    def call_sleeping(self, fn):
+        slept = []
+        with mock.patch.object(texts_module.time, "sleep", side_effect=slept.append):
+            try:
+                return fn(), slept
+            except core.Status as status:
+                return status, slept
+
+    def test_refused_twice_then_answered_goes_again_and_answers(self):
+        self.fake.batch_failures = [(429, "rate_limited", 1), (429, "rate_limited", 1)]
+        got, slept = self.call_sleeping(lambda: self.texts.guide("deck-design", ["critique"], None))
+        self.assertIn("CRITIQUE TEXT", got[0])
+        self.assertEqual(len(self.posts()), 3)
+        self.assertEqual(len(slept), 2)
+        self.assertTrue(all(1.0 <= s <= 1.5 for s in slept), slept)
+
+    def test_always_refused_answers_retry_within_the_cap(self):
+        self.fake.batch_failures = [(429, "rate_limited", 1)] * 5
+        status, slept = self.call_sleeping(lambda: self.texts.guide("deck-design", ["critique"], None))
+        self.assertIsInstance(status, core.Status)
+        self.assertEqual(status.name, "RETRY")
+        self.assertIn("wait 1 seconds, then run the same command again", status.next_step, "today's answer at the cap")
+        self.assertEqual(len(self.posts()), 3, "three requests in all")
+        self.assertEqual(len(slept), 2)
+        self.assertLessEqual(sum(slept), 90)
+
+    def test_a_minute_long_wait_is_waited_once_within_ninety_seconds(self):
+        self.fake.batch_failures = [(429, "rate_limited", 60)] * 3
+        status, slept = self.call_sleeping(lambda: self.texts.guide("deck-design", ["critique"], None))
+        self.assertEqual(status.name, "RETRY")
+        self.assertEqual(len(slept), 1)
+        self.assertTrue(60 <= slept[0] <= 75, slept)
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_an_hourly_limit_is_not_waited_here(self):
+        self.fake.batch_failures = [(429, "rate_limited", 1800)]
+        status, slept = self.call_sleeping(lambda: self.texts.guide("deck-design", ["critique"], None))
+        self.assertEqual((status.name, slept, len(self.posts())), ("RETRY", [], 1))
+        self.assertIn("do not wait for it", status.next_step)
+
+    def test_waits_differ_so_refused_designers_do_not_come_back_together(self):
+        waits = set()
+        for _ in range(8):
+            self.fake.batch_failures = [(429, "rate_limited", 2)]
+            _got, slept = self.call_sleeping(lambda: self.texts.guide("deck-design", ["critique"], None))
+            waits.update(slept)
+        self.assertGreater(len(waits), 1)
+        self.assertTrue(all(2.0 <= s <= 2.5 for s in waits), waits)
+
+    def test_a_split_call_refused_at_the_cap_holds_nothing_as_today(self):
+        names = [f"s{n:02d}.jpg" for n in range(12)]
+        self.fake.specimens.update({name: JPEG + name.encode() for name in names})
+        self.fake.batch_refuse = lambda items: (429, "rate_limited", 1) if any(i.get("file") == "s11.jpg" for i in items) else None
+        status, slept = self.call_sleeping(lambda: self.texts.specimens(names))
+        self.assertEqual(status.name, "RETRY", "one batch refused at the cap: the call answers as today")
+        self.fake.batch_refuse = None
+        got, _slept = self.call_sleeping(lambda: self.texts.specimens(names))
+        self.assertEqual([raw for _name, raw, _note in got], [JPEG + name.encode() for name in names])
+        self.assertEqual(sum(self.fake.served["specimen", name, 304] for name in names), 0,
+                         "a refusal drops everything held (Texts.forget), the batch that came included, as before the retry")
+        self.assertEqual([self.fake.served["specimen", name, 200] for name in names[:8]], [2] * 8)
+
+
 class OlderService(TextsCase):
     def test_without_the_batch_route_the_single_routes_answer_and_are_kept_for_a_while(self):
         self.fake.batch_route = False
