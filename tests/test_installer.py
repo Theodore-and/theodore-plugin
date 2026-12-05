@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines, wait_until
 
 STABLE = "theodore.cmd" if IS_WINDOWS else "theodore"
 # An assistant runs the installer: Claude Code sets its session's id for the commands it runs (a person's terminal has
@@ -66,14 +66,11 @@ class Installer(unittest.TestCase):
         client's set-up job) no job is running for a moment; on a loaded Windows machine wait_jobs returned in that gap
         and the file was not there yet (2026-11-21). A download that stopped still fails: the wait is bounded. Returns
         whether the file is there and, for a failure's message, what the jobs' records say."""
-        import time
         ready = self.box.home / "runtime" / RUNTIME_ID / ".ready"
-        deadline = time.monotonic() + seconds
-        while not ready.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        reached = wait_until(ready.is_file, seconds)
         jobs = self.box.home / "state" / "jobs"
         said = "; ".join(f"{j.name}: {j.read_text(errors='replace')[:300]}" for j in sorted(jobs.glob("*.json"))) if jobs.exists() else "no job record"
-        return ready.exists(), said
+        return reached, said
 
     def wait_gone(self, path: Path, seconds: float = 30.0, output: str = "") -> float:
         """Wait for the folder the uninstall's cleanup removes; on failure say what is left, what the cleanup wrote and
@@ -81,9 +78,7 @@ class Installer(unittest.TestCase):
         import re
         import time
         began = time.monotonic()
-        while path.exists() and time.monotonic() - began < seconds:
-            time.sleep(0.5)
-        if path.exists():
+        if not wait_until(lambda: not path.exists(), seconds):
             try:
                 left = sorted(p.name for p in path.iterdir())
             except OSError:
@@ -109,16 +104,16 @@ class Installer(unittest.TestCase):
         # the real runtime bundle on Windows, so that Python is there and runs; its child is the same Python.
         python = home / "runtime" / (home / "runtime" / "current.txt").read_text(encoding="utf-8").strip() / "python" / "python.exe"
         self.assertTrue(python.is_file(), python)
+        started = self.box.tmp / "holder-ready"
         holder = subprocess.Popen([str(python), "-I", "-c", "import sys, time; f = open(sys.argv[1], 'wb'); "
                                    "child = __import__('subprocess').Popen([sys.executable, '-c', 'import time; time.sleep(600)']); "
-                                   "time.sleep(600)", str(held)],
+                                   "open(sys.argv[2], 'wb').close(); time.sleep(600)", str(held), str(started)],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: holder.poll() is None and holder.kill())
-        time.sleep(1)                           # the record is written once the process exists, as Job.spawn does
+        self.assertTrue(wait_until(started.is_file, 30), "the job opened the file and started its child")
         (home / "state" / "jobs").mkdir(parents=True, exist_ok=True)
         (home / "state" / "jobs" / "libreoffice.json").write_text(json.dumps({"pid": holder.pid, "phase": "downloading LibreOffice",
                                                                                 "percent": 30, "started": int(time.time())}))
-        time.sleep(2)
         removed = self.install("--uninstall")
         self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
         self.assertTrue(status_lines(removed.stdout)[0].startswith("THEODORE OK: Theodore was removed"), removed.stdout)
@@ -532,18 +527,22 @@ class Installer(unittest.TestCase):
         # ACCEPT-LOCAL2 observation (b): a second install on the same profile right after an uninstall said "signed in"
         # and ended with SIGN_IN_REQUIRED. On Windows the first uninstall's cleanup was still running and removed the new
         # installation's state (its sign-in) as it was written. Elsewhere the removal is done before uninstall returns.
-        import time
+        import re
         self.api.issue_activation_code("ABCD-1234")
         self.assertEqual(self.install("--code", "ABCD-1234").returncode, 0)
         self.box.wait_jobs()
-        self.assertEqual(self.install("--uninstall").returncode, 0)
+        removed = self.install("--uninstall")
+        self.assertEqual(removed.returncode, 0)
         self.api.issue_activation_code("ABCD-2345")
         again = self.install("--code", "ABCD-2345", env=ASSISTANT)     # as an assistant runs it: its ending is a status
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertTrue(status_lines(again.stdout)[0].startswith("THEODORE OK: Theodore is set up and signed in"), again.stdout)
         self.box.wait_jobs()
         if IS_WINDOWS:
-            time.sleep(150)                     # longer than the first uninstall's cleanup may run
+            found = re.search(r"its result is written to (.+?result\.txt)", removed.stdout)
+            if found:
+                result = Path(found.group(1))
+                self.assertTrue(wait_until(result.is_file, 300), f"the first uninstall is still cleaning up: {result}")
         status = self.box.run_launcher("status", launcher=self.box.home / "bin" / STABLE)
         self.assertTrue(status_lines(status.stdout)[0].startswith("THEODORE OK"), status.stdout + status.stderr)
 

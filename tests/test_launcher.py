@@ -281,6 +281,7 @@ class SeveralLines(LauncherCase):
 
     def setUp(self):
         super().setUp()
+        self.box.seed_installed_runtime()
         self.assertEqual(self.run_launcher("version").returncode, 0)
         self.box.wait_jobs()
 
@@ -310,6 +311,30 @@ class SeveralLines(LauncherCase):
 
 
 class Failures(LauncherCase):
+    def keychain_clock(self, started: Path) -> tuple[dict, Path]:
+        """Run the launcher's watchdog without waiting out its real 10 s and 2 s delays."""
+        clock = self.box.tmp / "clock"
+        clock.mkdir()
+        calls = clock / "calls"
+        script = clock / "sleep"
+        script.write_text(
+            "#!/bin/sh\n"
+            f'exec "{sys.executable}" -I -c \'\n'
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            "delay, started, calls = sys.argv[1:]\n"
+            "if delay not in (\"10\", \"2\"):\n"
+            "    os.execv(\"/bin/sleep\", [\"sleep\", delay])\n"
+            "end = time.monotonic() + 10\n"
+            "while not Path(started).exists() and time.monotonic() < end:\n"
+            "    time.sleep(0.02)\n"
+            "with open(calls, \"a\") as out:\n"
+            "    print(delay, file=out)\n"
+            f'\' "$1" "{started}" "{calls}"\n',
+            encoding="utf-8")
+        script.chmod(0o755)
+        return {"PATH": f"{clock}{os.pathsep}{self.box.env['PATH']}"}, calls
+
     def test_a_filter_page_for_stage_one_is_not_a_checksum_failure(self):
         self.api.cf_ray = False
         python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
@@ -776,15 +801,17 @@ class Failures(LauncherCase):
         (self.box.home / "state").mkdir(parents=True)
         hang = self.box.tmp / "hanging-security"
         started = self.box.tmp / "security-started"
-        hang.write_text(f'#!/bin/sh\necho "$*" > "{started}"\nexec sleep 120\n')
+        hang.write_text(f'#!/bin/sh\necho "$*" > "{started}"\nexec /bin/sleep 120\n')
         hang.chmod(0o755)
+        env, watchdog = self.keychain_clock(started)
         import time
         began = time.monotonic()
-        result = self.run_launcher("uninstall", env={"THEODORE_TEST_SECURITY": str(hang)}, timeout=60)
+        result = self.run_launcher("uninstall", env={**env, "THEODORE_TEST_SECURITY": str(hang)}, timeout=60)
         took = time.monotonic() - began
         said = f"after {took:.1f} s, exit {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         self.assertTrue(started.exists(), f"the keychain was asked; {said}")
         self.assertIn("delete-generic-password", started.read_text(), said)
+        self.assertIn("10", watchdog.read_text().splitlines(), said)
         first, _n, _t = self.assertStatus(result, "RETRY", 75)
         self.assertIn("keychain", first, "a keychain that did not answer is named as left")
         self.assertLess(took, 30, f"the uninstall waited {took:.0f} s for the keychain")
@@ -975,18 +1002,21 @@ class Failures(LauncherCase):
         # the bounded wait instead of holding the uninstall.
         (self.box.home / "state").mkdir(parents=True)
         stubborn = self.box.tmp / "stubborn-security"
-        stubborn.write_text("#!/bin/sh\ntrap '' TERM\nsleep 120\n")
+        started = self.box.tmp / "security-started"
+        stubborn.write_text(f'#!/bin/sh\ntrap \'\' TERM\n: > "{started}"\nexec /bin/sleep 120\n')
         stubborn.chmod(0o755)
+        env, watchdog = self.keychain_clock(started)
         import subprocess
         import time
         began = time.monotonic()
         command = ["/bin/sh", "-c", 'trap "" TERM; exec /bin/sh "$0" uninstall', str(self.box.launcher)]
-        result = subprocess.run(command, env={**self.box.env, "THEODORE_TEST_SECURITY": str(stubborn)}, capture_output=True, text=True,
+        result = subprocess.run(command, env={**self.box.env, **env, "THEODORE_TEST_SECURITY": str(stubborn)}, capture_output=True, text=True,
                                 timeout=90, stdin=subprocess.DEVNULL, cwd=str(self.box.tmp))
         took = time.monotonic() - began
         self.assertLess(took, 45, f"the uninstall waited {took:.0f} s")
         self.assertEqual(result.returncode, 75, result.stdout)
         self.assertIn("keychain", status_lines(result.stdout)[0])
+        self.assertEqual(watchdog.read_text().splitlines(), ["10", "2"])
 
     def test_uninstall_without_python_keeps_the_settings_record_and_says_how_to_restore(self):
         # Without Theodore's Python the settings cannot be taken back exactly; the record of what
@@ -1740,6 +1770,7 @@ class HotPath(LauncherCase):
 
     def setUp(self):
         super().setUp()
+        self.box.seed_installed_runtime()
         self.api.issue_activation_code("ABCD-1234")
         self.assertStatus(self.run_launcher("login", "--code", "ABCD-1234"), "OK", 0)       # sets up and signs in
         self.box.wait_jobs(600)

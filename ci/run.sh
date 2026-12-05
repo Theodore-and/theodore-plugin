@@ -79,10 +79,11 @@ say() { printf 'ci: %s\n' "$*"; }
 CI_WIDE=1; [ "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" -ge 8 ] 2>/dev/null && CI_WIDE=4
 : "${CI_LOCAL_LANES:=$CI_WIDE}" "${CI_SHIM_PROCESSES:=$CI_WIDE}"
 # The shim job's suite: every test module once. CI_SHIM_PROCESSES at 1 is unittest discover, as before; above 1 it runs
-# the modules in that many processes (ci/par_unittest.py: the same tests, each once; test_client, the longest, dealt
-# out test by test), which passes only when the units ran as many tests as discovery lists.
+# the modules in that many processes (ci/par_unittest.py: the same tests, each once). Split the longest modules so
+# several minutes of launcher, installer or service tests cannot be left running alone at the end.
 # The runtime job's launcher and installer suites the same way (each test once, both dealt out test by test).
-if [ "${CI_SHIM_PROCESSES:-1}" -gt 1 ] 2>/dev/null; then SHIM_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --split test_client"
+SHIM_SPLIT="test_client test_launcher test_installer test_service"
+if [ "${CI_SHIM_PROCESSES:-1}" -gt 1 ] 2>/dev/null; then SHIM_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --split $SHIM_SPLIT"
   RUNTIME_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --only test_launcher test_installer --split test_launcher test_installer"
 else SHIM_SUITE="-m unittest discover -s tests -v"; RUNTIME_SUITE="-m unittest -v tests.test_launcher tests.test_installer"; fi
 result() { # name job pass|fail|not-run
@@ -214,7 +215,7 @@ run_linux_standing() { # name docker-platform platform-key machine
   rknown=$(bash "$ROOT/ci/build-machine.sh" known-hosts "$m")
   RSSH="-i ${KEY:-$HOME/.ssh/theodore_ci} -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$rknown"
   procs=${CI_REMOTE_PROCESSES:-6}
-  shim="ci/par_unittest.py $procs --split test_client"
+  shim="ci/par_unittest.py $procs --split $SHIM_SPLIT"
   rt="ci/par_unittest.py $procs --only test_launcher test_installer --split test_launcher test_installer"
   [ "$procs" -gt 1 ] 2>/dev/null || { shim="-m unittest discover -s tests -v"; rt="-m unittest -v tests.test_launcher tests.test_installer"; }
   only=; [ -z "${CI_SHIM_ONLY:-}" ] || only='exit 0;'
