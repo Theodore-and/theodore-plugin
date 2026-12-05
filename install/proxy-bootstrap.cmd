@@ -18,7 +18,7 @@ rem The normal curl path already ran. Discover WPAD only for a route failure or 
 if "%HTTP%"=="407" goto :proxy_wpad_resolve
 if not "%HTTP%"=="000" exit /b 0
 if "%CRC%"=="0" exit /b 0
-"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul 2>&1 && goto :proxy_wpad_resolve
+("%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " <"%WORK%\headers.txt") >nul 2>&1 && goto :proxy_wpad_resolve
 if defined CH_APPC if not "%CH_APPC%"=="0.000000" exit /b 0
 for %%C in (5 6 7 28 56) do if "%CRC%"=="%%C" goto :proxy_wpad_resolve
 exit /b 0
@@ -104,10 +104,10 @@ call :curl_once --retry %CH_RETRY%
 :proxy_challenge
 rem Retry only a CONNECT challenge, before the origin has seen this request.
 if not "%HTTP%"=="000" exit /b 0
-"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul || exit /b 0
+("%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " <"%WORK%\headers.txt") >nul || exit /b 0
 set "PX_AUTH="
-"%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" "%WORK%\headers.txt" >nul && set "PX_AUTH=negotiate"
-if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" "%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
+("%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" <"%WORK%\headers.txt") >nul && set "PX_AUTH=negotiate"
+if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" <"%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
 if not defined PX_AUTH exit /b 0
 "%CURL%" -q -V | "%SYS32%\findstr.exe" /i /l "SSPI" >nul || goto :proxy_powershell
 "%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--proxy-%PX_AUTH%" >nul || goto :proxy_powershell

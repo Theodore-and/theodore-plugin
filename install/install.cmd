@@ -32,7 +32,7 @@ rem as a call of itself, so the file stays on disk while it runs; then this oute
 rem from memory ((goto) ends the batch context first) and passes the exit code on.
 rem install.md carries a one-time code in its first line: a copy the agent saved in this folder or directly in %TEMP%
 rem goes, only a file whose first line is install.md's own.
-for %%F in ("%~dp0install.md" "%TEMP%\install.md") do if exist "%%~F" "%SystemRoot%\System32\findstr.exe" /b /c:"Read this file as downloaded, not through a tool that summarises web pages" "%%~F" >nul 2>&1 && del /f /q "%%~F" >nul 2>&1
+for %%F in ("%~dp0install.md" "%TEMP%\install.md") do if exist "%%~F" "%SystemRoot%\System32\findstr.exe" /b /c:"Read this file as downloaded, not through a tool that summarises web pages" <"%%~F" >nul 2>&1 && del /f /q "%%~F" >nul 2>&1
 if defined THEODORE_INSTALL_INNER goto :installer_body
 set "IDIR=%~dp0"
 if not defined IDIR goto :installer_body
@@ -131,7 +131,7 @@ rem In state\, the records a later uninstall still needs stay: settings to take 
 rem specimen folders that could not be removed.
 set "SETTINGS_LEFT="
 set "REC=%HOME_DIR%\state\host-settings.json"
-if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"rules\":" /c:"\"marketplace\":" /c:"\"created_marketplace\":" /c:"\"set_auto_update\":" /c:"\"created_keys\":" /c:"\"git_bash\":" /c:"\"instructions\":" "%REC%" >nul 2>&1 && set "SETTINGS_LEFT=1"
+if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"rules\":" /c:"\"marketplace\":" /c:"\"created_marketplace\":" /c:"\"set_auto_update\":" /c:"\"created_keys\":" /c:"\"git_bash\":" /c:"\"instructions\":" <"%REC%" >nul 2>&1 && set "SETTINGS_LEFT=1"
 if defined SETTINGS_LEFT set "LEFTOVER=%LEFTOVER%; Theodore's changes to the Claude Code settings.json and its marked lines in CLAUDE.md or AGENTS.md (theodore:begin to theodore:end), which need Theodore's runtime to take back exactly: what it added and the values before are kept in %REC%. To take them back, install Theodore again and run its uninstall, or edit that settings file by that record"
 set "OWNED_DIRS=client runtime engines packs tools state logs staging plugin plugin.partial work bin"
 if defined SETTINGS_LEFT set "OWNED_DIRS=client runtime engines packs tools logs staging plugin plugin.partial work bin"
@@ -248,19 +248,19 @@ set "CURL_BODY="
 set "DETAIL=sign-in"
 call :response_cause "%ANSWER%" activation
 if not "%CAUSE%"=="NETWORK" goto :code_network_failed
-"%SYS32%\findstr.exe" /i /r /c:"CONNECT tunnel failed" /c:"Proxy CONNECT aborted" /c:"Received HTTP code [45][0-9][0-9] from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :code_filter
+("%SYS32%\findstr.exe" /i /r /c:"CONNECT tunnel failed" /c:"Proxy CONNECT aborted" /c:"Received HTTP code [45][0-9][0-9] from proxy after CONNECT" <"%CURL_ERR%") >nul 2>&1 && goto :code_filter
 if "%HTTP%"=="000" if "%CRC%"=="7" goto :code_unreachable
 if not "%CRC%"=="0" goto :code_network_failed
 if "%HTTP:~0,1%"=="5" goto :code_refused
 if "%HTTP%"=="403" goto :code_account_refused
-"%SYS32%\findstr.exe" /i /b /r /c:"application/json$" /c:"application/json;" "%WORK%\http.txt" >nul 2>&1 || goto :code_filter
+("%SYS32%\findstr.exe" /i /b /r /c:"application/json$" /c:"application/json;" <"%WORK%\http.txt") >nul 2>&1 || goto :code_filter
 call :activation_object "%ANSWER%"
 if errorlevel 1 goto :code_filter
 if not "%HTTP:~0,1%"=="2" goto :code_refused
 rem The three credential names, found literally: findstr cannot match a quote inside /c:"..." reliably (a real
 rem answer failed that regex on Windows 11, 4 Dec 2026). The client checks the whole object when it adopts it.
 for %%F in (installation_id installation_secret entitlement_token) do (
-  "%SYS32%\findstr.exe" /l /c:"%%F" "%ANSWER%" >nul 2>&1 || goto :code_filter
+  ("%SYS32%\findstr.exe" /l /c:"%%F" <"%ANSWER%") >nul 2>&1 || goto :code_filter
 )
 move /y "%ANSWER%" "%HOME_DIR%\state\activation.pending" >nul 2>&1 || goto :code_not_saved
 rmdir /s /q "%SAFE%" >nul 2>&1
@@ -280,8 +280,8 @@ goto :stage1
 :code_account_refused
 call :activation_object "%ANSWER%"
 if errorlevel 1 goto :code_filter
-"%SYS32%\findstr.exe" /r /c:"\"error\"[ 	]*:[ 	]*{" "%ANSWER%" >nul 2>&1 || goto :code_filter
-"%SYS32%\findstr.exe" /r /c:"\"code\"[ 	]*:[ 	]*\"[A-Za-z0-9_.-][A-Za-z0-9_.-]*\"" "%ANSWER%" >nul 2>&1 || goto :code_filter
+("%SYS32%\findstr.exe" /r /c:"\"error\"[ 	]*:[ 	]*{" <"%ANSWER%") >nul 2>&1 || goto :code_filter
+("%SYS32%\findstr.exe" /r /c:"\"code\"[ 	]*:[ 	]*\"[A-Za-z0-9_.-][A-Za-z0-9_.-]*\"" <"%ANSWER%") >nul 2>&1 || goto :code_filter
 move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 || goto :code_network_failed
 set "LIMIT_REFUSED=%WORK%\activation.refused"
 rmdir /s /q "%SAFE%" >nul 2>&1
@@ -297,15 +297,15 @@ rmdir /s /q "%SAFE%" >nul 2>&1
 goto :network_failed
 :code_refused
 rem These are the service's own refusal envelopes. Keep any earlier answer still waiting to be adopted.
-if "%HTTP%"=="429" "%SYS32%\findstr.exe" /r /c:"\"code\"[ 	]*:[ 	]*\"rate_limited\"" "%ANSWER%" >nul 2>&1 && call :rate_wait
-if "%HTTP%"=="409" "%SYS32%\findstr.exe" /r /c:"\"reason\"[ 	]*:[ 	]*\"computer_limit\"" "%ANSWER%" >nul 2>&1 && move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"
+if "%HTTP%"=="429" "%SYS32%\findstr.exe" /r /c:"\"code\"[ 	]*:[ 	]*\"rate_limited\"" <"%ANSWER%" >nul 2>&1 && call :rate_wait
+if "%HTTP%"=="409" "%SYS32%\findstr.exe" /r /c:"\"reason\"[ 	]*:[ 	]*\"computer_limit\"" <"%ANSWER%" >nul 2>&1 && move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"
 if "%HTTP%"=="429" if not defined RATE_WAIT goto :code_filter
 if "%HTTP%"=="409" if not defined LIMIT_REFUSED goto :code_filter
 if "%HTTP:~0,1%"=="5" goto :code_service_failed
 if not defined RATE_WAIT if not defined LIMIT_REFUSED if not "%HTTP%"=="400" goto :code_network_failed
 if defined RATE_WAIT goto :code_refused_report
 if defined LIMIT_REFUSED goto :code_refused_report
-"%SYS32%\findstr.exe" /r /c:"\"error\"[ 	]*:[ 	]*\"invalid_grant\"" /c:"\"error\"[ 	]*:[ 	]*\"expired_token\"" "%ANSWER%" >nul 2>&1 || goto :code_filter
+("%SYS32%\findstr.exe" /r /c:"\"error\"[ 	]*:[ 	]*\"invalid_grant\"" /c:"\"error\"[ 	]*:[ 	]*\"expired_token\"" <"%ANSWER%") >nul 2>&1 || goto :code_filter
 :code_refused_report
 rmdir /s /q "%SAFE%" >nul 2>&1
 set "CODE="
@@ -347,7 +347,9 @@ if errorlevel 1 goto :download_failed
 if exist "%RT_DIR%\python" rmdir /s /q "%RT_DIR%\python" >nul 2>&1
 mkdir "%WORK%\py" 2>nul
 if not exist "%RT_DIR%\.parts" mkdir "%RT_DIR%\.parts" 2>nul
-"%TAR%" -xzf "%WORK%\python.tar.gz" -C "%WORK%\py"
+rem tar.exe, like findstr, opens a file name it is given in the OEM code page: a profile folder with a letter outside it
+rem (an Arabic name, 5 Dec 2026) failed here. cmd opens the archive and the folder by their Unicode names instead.
+call :untar "%WORK%\python.tar.gz" "%WORK%\py" -xzf
 if errorlevel 1 goto :not_writable
 move /y "%WORK%\py\python" "%RT_DIR%\python" >nul 2>&1
 if not exist "%PY%" goto :not_writable
@@ -361,7 +363,7 @@ if errorlevel 2 goto :hash_failed
 if errorlevel 1 goto :download_failed
 mkdir "%WORK%\client" 2>nul
 if not exist "%HOME_DIR%\client" mkdir "%HOME_DIR%\client" 2>nul
-"%TAR%" -xf "%WORK%\client.tar" -C "%WORK%\client"
+call :untar "%WORK%\client.tar" "%WORK%\client" -xf
 if errorlevel 1 goto :not_writable
 if exist "%HOME_DIR%\client\%CV%" rmdir /s /q "%HOME_DIR%\client\%CV%" >nul 2>&1
 move /y "%WORK%\client\%CV%" "%HOME_DIR%\client\%CV%" >nul 2>&1
@@ -414,7 +416,7 @@ set /a SETUP_LEFT-=SETUP_STEP
 if not "%RC%"=="67" goto :setup_waited
 if %SETUP_LEFT% LEQ 0 goto :setup_waited
 set "SETUP_NOW= downloading."
-for /f "tokens=1,* delims=:" %%A in ('%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" "%WORK%\setup.txt"') do set "SETUP_NOW=%%B"
+for /f "tokens=1,* delims=:" %%A in ('^(%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" ^<"%WORK%\setup.txt"^)') do set "SETUP_NOW=%%B"
 setlocal EnableDelayedExpansion
 set "SETUP_NOW=!SETUP_NOW:~1!"
 if "!SETUP_NOW:~-1!"=="." set "SETUP_NOW=!SETUP_NOW:~0,-1!"
@@ -446,7 +448,7 @@ echo theodore-install: registering Theodore in the assistants found on this comp
 rem Its lines say what it registered; its own status block is left out (lane L3), as install.sh.
 call "%%T%%" hosts register >"%WORK%\hosts.txt"
 set "HOSTS_RC=%ERRORLEVEL%"
-"%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " "%WORK%\hosts.txt"
+("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\hosts.txt")
 rem Claude Code on Windows with no Git Bash cannot load the skills: PortableGit into Theodore's folder, Claude Code pointed at it.
 call "%%T%%" tools install git --if-needed
 rem No permission rule goes into an assistant's settings (lane L3, 24 November 2026: the assistant running this declined an
@@ -476,10 +478,10 @@ if errorlevel 1 goto :sign_in_last
 call "%%T%%" doctor >"%WORK%\doctor.txt"
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="67" goto :doctor_shown
-"%SYS32%\findstr.exe" /b /c:"NEXT: run the same command again" "%WORK%\doctor.txt" >nul || goto :doctor_shown
+("%SYS32%\findstr.exe" /b /c:"NEXT: run the same command again" <"%WORK%\doctor.txt") >nul || goto :doctor_shown
 rem Still downloading in the background: doctor's checks, then a status that names doctor itself (its own status says
 rem "the same command", which here would be this installer).
-"%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " "%WORK%\doctor.txt"
+("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
 rem The last status is the client's welcome (lanes ONBOARD and L3), as install.sh: a few short lines for the assistant to
 rem give in this conversation, with Studio's state and the asset packs' state, and what this host needs (a new session,
 rem the download going on); run by a person, plain words, and the welcome left owed for the assistant they go back to.
@@ -491,7 +493,7 @@ rem deck request in a new session waits for it. As install.sh.
 if not defined CODEX_THREAD_ID goto :doctor_in_progress
 if not "%HOSTS_RC%"=="0" goto :doctor_in_progress
 set "WHERE= downloading."
-for /f "tokens=1,* delims=:" %%A in ('%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" "%WORK%\doctor.txt"') do set "WHERE=%%B"
+for /f "tokens=1,* delims=:" %%A in ('^(%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" ^<"%WORK%\doctor.txt"^)') do set "WHERE=%%B"
 setlocal EnableDelayedExpansion
 set "WHERE=!WHERE:~1!"
 if "!WHERE:~-1!"=="." set "WHERE=!WHERE:~0,-1!"
@@ -511,11 +513,11 @@ goto :finish
 if not "%RC%"=="0" type "%WORK%\doctor.txt"
 if not "%RC%"=="0" goto :finish
 rem Ready: doctor's checks, then the welcome as the only status (doctor's own ready line would come before it). As install.sh.
-"%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " "%WORK%\doctor.txt"
+("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
 set "WELCOME_ARG="
 call :welcome
 if not errorlevel 1 goto :finish
-"%SYS32%\findstr.exe" /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " "%WORK%\doctor.txt"
+("%SYS32%\findstr.exe" /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
 if not "%HOSTS_RC%"=="0" goto :hosts_left
 if not defined CODEX_THREAD_ID goto :finish
 rem Codex reads plugins, MCP servers and rules when a session starts: the deck belongs in a new session. As install.sh.
@@ -551,21 +553,30 @@ goto :finish
 rem =====================================================================================================================
 rem Subroutines
 
+:untar
+rem %1 archive, %2 folder, %3 tar flags. Errorlevel 1 when tar failed.
+pushd "%~2" 2>nul || exit /b 1
+"%TAR%" %~3 - <"%~1"
+set "TAR_RC=%ERRORLEVEL%"
+popd
+if not "%TAR_RC%"=="0" exit /b 1
+exit /b 0
+
 :activation_object
 rem Require a non-empty JSON object starting and ending at the first and last nonblank lines.
 set "FIRST_LINE="
 set "LAST_LINE="
-for /f "tokens=1 delims=:" %%L in ('%SYS32%\findstr.exe /n /r /c:"[^ 	]" "%~1" 2^>nul') do (
+for /f "tokens=1 delims=:" %%L in ('^(%SYS32%\findstr.exe /n /r /c:"[^ 	]" ^<"%~1"^) 2^>nul') do (
   if not defined FIRST_LINE set "FIRST_LINE=%%L"
   set "LAST_LINE=%%L"
 )
 if not defined FIRST_LINE exit /b 1
-"%SYS32%\findstr.exe" /n /b /r /c:"[ 	]*{" "%~1" 2>nul | "%SYS32%\findstr.exe" /b /l /c:"%FIRST_LINE%:" >nul
+("%SYS32%\findstr.exe" /n /b /r /c:"[ 	]*{" <"%~1") 2>nul | "%SYS32%\findstr.exe" /b /l /c:"%FIRST_LINE%:" >nul
 if errorlevel 1 exit /b 1
 rem findstr /e never matches a last line without a line end (the service's JSON has none): check a copy that has one.
 copy /y "%~1" "%~1.end" >nul 2>&1 || exit /b 1
 >>"%~1.end" echo.
-"%SYS32%\findstr.exe" /n /e /r /c:"}[ 	]*" "%~1.end" 2>nul | "%SYS32%\findstr.exe" /b /l /c:"%LAST_LINE%:" >nul
+("%SYS32%\findstr.exe" /n /e /r /c:"}[ 	]*" <"%~1.end") 2>nul | "%SYS32%\findstr.exe" /b /l /c:"%LAST_LINE%:" >nul
 set "OBJ_RC=%ERRORLEVEL%"
 del /q "%~1.end" >nul 2>&1
 exit /b %OBJ_RC%
@@ -613,7 +624,7 @@ if /i not "%~1"=="all" exit /b 0
 if exist "%HOME_DIR%\state\specimens.txt" for /f "usebackq tokens=1,*" %%A in ("%HOME_DIR%\state\specimens.txt") do (set "ONE=%%B" & call :remove_one)
 if defined TEMP for /d %%D in ("%TEMP%\theodore-specimens-*") do (set "ONE=%%~fD" & call :remove_one)
 if defined LOCALAPPDATA for /d %%D in ("%LOCALAPPDATA%\Theodore\Cache\specimens\theodore-specimens-*") do (set "ONE=%%~fD" & call :remove_one)
-if exist "%HOME_DIR%\state\specimens.txt" "%SYS32%\findstr.exe" /c:"%%25" /c:"%%0A" /c:"%%0D" "%HOME_DIR%\state\specimens.txt" >nul 2>&1 && set "SPLEFT=%SPLEFT%; specimen folders recorded under an encoded path in %HOME_DIR%\state\specimens.txt (removing them needs PowerShell or Theodore's runtime)"
+if exist "%HOME_DIR%\state\specimens.txt" "%SYS32%\findstr.exe" /c:"%%25" /c:"%%0A" /c:"%%0D" <"%HOME_DIR%\state\specimens.txt" >nul 2>&1 && set "SPLEFT=%SPLEFT%; specimen folders recorded under an encoded path in %HOME_DIR%\state\specimens.txt (removing them needs PowerShell or Theodore's runtime)"
 exit /b 0
 :specimen_left
 set "SPLEFT=%SPLEFT%; the specimen folder %ONE%"
@@ -646,7 +657,7 @@ set "FOREIGN="
 if exist "%HOME_DIR%\state\environment" for /f "usebackq delims=" %%L in ("%HOME_DIR%\state\environment") do if not defined HOME_API set "HOME_API=%%L"
 if exist "%HOME_DIR%\state\environment" goto :read_home_api_compare
 if not exist "%HOME_DIR%\bin\launcher.json" exit /b 0
-for /f "usebackq tokens=1,* delims=:" %%A in (`%SYS32%\findstr.exe /c:"\"api_base\"" "%HOME_DIR%\bin\launcher.json" 2^>nul`) do if not defined HOME_API set "HOME_API=%%B"
+for /f "usebackq tokens=1,* delims=:" %%A in (`^(%SYS32%\findstr.exe /c:"\"api_base\"" ^<"%HOME_DIR%\bin\launcher.json"^) 2^>nul`) do if not defined HOME_API set "HOME_API=%%B"
 if not defined HOME_API exit /b 0
 set "HOME_API=%HOME_API:"=%"
 if "%HOME_API:~-1%"=="," set "HOME_API=%HOME_API:~0,-1%"
@@ -748,7 +759,7 @@ rem The normal curl path already ran. Discover WPAD only for a route failure or 
 if "%HTTP%"=="407" goto :proxy_wpad_resolve
 if not "%HTTP%"=="000" exit /b 0
 if "%CRC%"=="0" exit /b 0
-"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul 2>&1 && goto :proxy_wpad_resolve
+("%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " <"%WORK%\headers.txt") >nul 2>&1 && goto :proxy_wpad_resolve
 if defined CH_APPC if not "%CH_APPC%"=="0.000000" exit /b 0
 for %%C in (5 6 7 28 56) do if "%CRC%"=="%%C" goto :proxy_wpad_resolve
 exit /b 0
@@ -834,10 +845,10 @@ call :curl_once --retry %CH_RETRY%
 :proxy_challenge
 rem Retry only a CONNECT challenge, before the origin has seen this request.
 if not "%HTTP%"=="000" exit /b 0
-"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul || exit /b 0
+("%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " <"%WORK%\headers.txt") >nul || exit /b 0
 set "PX_AUTH="
-"%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" "%WORK%\headers.txt" >nul && set "PX_AUTH=negotiate"
-if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" "%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
+("%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" <"%WORK%\headers.txt") >nul && set "PX_AUTH=negotiate"
+if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" <"%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
 if not defined PX_AUTH exit /b 0
 "%CURL%" -q -V | "%SYS32%\findstr.exe" /i /l "SSPI" >nul || goto :proxy_powershell
 "%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--proxy-%PX_AUTH%" >nul || goto :proxy_powershell
@@ -1010,8 +1021,8 @@ set "REVOKE_SUPPORTED=0"
 exit /b 0
 
 :revocation_error
-"%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"0x80092012" "%CURL_ERR%" >nul 2>&1 && set "REVOCATION_ERROR=certificate revocation could not be checked (CRYPT_E_NO_REVOCATION_CHECK)"
-"%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_REVOCATION_OFFLINE" /c:"0x80092013" "%CURL_ERR%" >nul 2>&1 && set "REVOCATION_ERROR=the certificate revocation server was offline (CRYPT_E_REVOCATION_OFFLINE)"
+("%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"0x80092012" <"%CURL_ERR%") >nul 2>&1 && set "REVOCATION_ERROR=certificate revocation could not be checked (CRYPT_E_NO_REVOCATION_CHECK)"
+("%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_REVOCATION_OFFLINE" /c:"0x80092013" <"%CURL_ERR%") >nul 2>&1 && set "REVOCATION_ERROR=the certificate revocation server was offline (CRYPT_E_REVOCATION_OFFLINE)"
 exit /b 0
 
 :curl_transfer
@@ -1060,18 +1071,18 @@ set "FETCH_HOST="
 for /f "tokens=2 delims=/" %%H in ("%CH_URL%") do for /f "tokens=1 delims=:" %%D in ("%%H") do set "FETCH_HOST=%%D"
 call :edge_response
 if "%HTTP%"=="407" goto :response_proxy
-"%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]407[^0-9]" /c:"CONNECT.*[^0-9:]407$" /c:"HTTP code 407 from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :response_proxy
+("%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]407[^0-9]" /c:"CONNECT.*[^0-9:]407$" /c:"HTTP code 407 from proxy after CONNECT" <"%CURL_ERR%") >nul 2>&1 && goto :response_proxy
 if defined REVOCATION_ERROR set "CAUSE=TLS_INTERCEPT"
 if defined REVOCATION_ERROR set "DETAIL=%REVOCATION_ERROR% for %FETCH_HOST%"
 if defined REVOCATION_ERROR exit /b 0
 for %%C in (51 60 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
-if not "%CRC%"=="0" "%SYS32%\findstr.exe" /i /l /c:"SEC_E_UNTRUSTED_ROOT" /c:"CERT_E_UNTRUSTEDROOT" /c:"unable to get local issuer certificate" /c:"self signed certificate in certificate chain" "%CURL_ERR%" >nul 2>&1 && set "CAUSE=TLS_INTERCEPT"
+if not "%CRC%"=="0" "%SYS32%\findstr.exe" /i /l /c:"SEC_E_UNTRUSTED_ROOT" /c:"CERT_E_UNTRUSTEDROOT" /c:"unable to get local issuer certificate" /c:"self signed certificate in certificate chain" <"%CURL_ERR%" >nul 2>&1 && set "CAUSE=TLS_INTERCEPT"
 if "%CRC%"=="23" set "CAUSE=DISK"
 if defined EDGE_RESPONSE exit /b 0
 if "%~2"=="activation" if "%HTTP%"=="403" exit /b 0
 if "%HTTP:~0,1%"=="3" call :check_redirect
 if "%CAUSE%"=="WEB_FILTER" exit /b 0
-"%SYS32%\findstr.exe" /i /b /l /c:"text/html" "%WORK%\http.txt" >nul 2>&1 && goto :response_filter
+("%SYS32%\findstr.exe" /i /b /l /c:"text/html" <"%WORK%\http.txt") >nul 2>&1 && goto :response_filter
 call :html_prefix "%~1"
 if not errorlevel 1 goto :response_filter
 exit /b 0
@@ -1082,12 +1093,12 @@ exit /b 0
 rem Consider only the final response, after any CONNECT, informational response or retry.
 set "EDGE_RESPONSE="
 set "LAST_RESPONSE=0"
-for /f "tokens=1 delims=:" %%N in ('%SYS32%\findstr.exe /i /l /b /n /c:"HTTP/" "%WORK%\headers.txt" 2^>nul') do set "LAST_RESPONSE=%%N"
-for /f "tokens=1 delims=:" %%N in ('%SYS32%\findstr.exe /i /l /b /n /c:"CF-RAY:" "%WORK%\headers.txt" 2^>nul') do if %%N GTR %LAST_RESPONSE% set "EDGE_RESPONSE=1"
+for /f "tokens=1 delims=:" %%N in ('^(%SYS32%\findstr.exe /i /l /b /n /c:"HTTP/" ^<"%WORK%\headers.txt"^) 2^>nul') do set "LAST_RESPONSE=%%N"
+for /f "tokens=1 delims=:" %%N in ('^(%SYS32%\findstr.exe /i /l /b /n /c:"CF-RAY:" ^<"%WORK%\headers.txt"^) 2^>nul') do if %%N GTR %LAST_RESPONSE% set "EDGE_RESPONSE=1"
 exit /b 0
 :check_redirect
 rem Curl resolved a relative Location to an absolute URL. Filter the metadata without expanding the URL in cmd.
-"%SYS32%\findstr.exe" /i /b /r /c:"https*://" "%WORK%\http.txt" | "%SYS32%\findstr.exe" /i /b /v /r /c:"https*://%FETCH_HOST:.=\.%/" /c:"https*://%FETCH_HOST:.=\.%:[0-9][0-9]*/" /c:"https*://theodoreand\.ai/" /c:"https*://[a-z0-9.-]*\.theodoreand\.ai/" >nul
+("%SYS32%\findstr.exe" /i /b /r /c:"https*://" <"%WORK%\http.txt") | "%SYS32%\findstr.exe" /i /b /v /r /c:"https*://%FETCH_HOST:.=\.%/" /c:"https*://%FETCH_HOST:.=\.%:[0-9][0-9]*/" /c:"https*://theodoreand\.ai/" /c:"https*://[a-z0-9.-]*\.theodoreand\.ai/" >nul
 if not errorlevel 1 goto :response_filter
 exit /b 0
 :response_filter
@@ -1100,7 +1111,7 @@ rem Copy only the first nonblank line in the bounded prefix. Match the doctype w
 setlocal DisableDelayedExpansion
 if not exist "%~1" (endlocal & exit /b 1)
 <"%~1" >"%~1.prefix" call :copy_html_prefix
-"%SYS32%\findstr.exe" /i /b /r /c:"<!doctype[ 	][ 	]*html" /c:"<html" "%~1.prefix" >nul 2>&1
+("%SYS32%\findstr.exe" /i /b /r /c:"<!doctype[ 	][ 	]*html" /c:"<html" <"%~1.prefix") >nul 2>&1
 set "HTML_RC=%ERRORLEVEL%"
 del /q "%~1.prefix" >nul 2>&1
 endlocal & exit /b %HTML_RC%
