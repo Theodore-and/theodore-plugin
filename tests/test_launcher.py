@@ -1165,13 +1165,32 @@ class Failures(LauncherCase):
         state.mkdir(parents=True)
         other = "https://api.other.example.test"
         (state / "environment").write_text(other + "\n")
-        log = self.box.tmp / "security.log"
+        started = self.box.tmp / "security-started"
+        started.mkdir()
         fake = self.box.tmp / "fake-security"
-        fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexit 0\n')
+        fake.write_text(f'#!/bin/sh\necho "$*" > "{started}/$$"\nexit 0\n')
         fake.chmod(0o755)
-        self.assertStatus(self.run_launcher("uninstall", env={"THEODORE_TEST_SECURITY": str(fake)}), "OK", 0)
+        fakebin = self.box.tmp / "fakebin"
+        fakebin.mkdir()
+        sleep = fakebin / "sleep"
+        # Each deletion has its own watchdog. Export spid so its sleep can wait for that fake security's marker.
+        sleep.write_text(f'''#!/bin/sh
+if [ "$*" = 10 ] && [ -n "${{spid:-}}" ]; then
+    n=0
+    while [ ! -s "{started}/$spid" ] && [ "$n" -lt 60 ]; do
+        /bin/sleep 1
+        n=$((n + 1))
+    done
+fi
+exec /bin/sleep "$@"
+''')
+        sleep.chmod(0o755)
+        env = {"THEODORE_TEST_SECURITY": str(fake), "PATH": f"{fakebin}{os.pathsep}{self.box.env['PATH']}", "spid": ""}
+        self.assertStatus(self.run_launcher("uninstall", env=env, timeout=100), "OK", 0)
         expected = "installation-" + hashlib.sha256(f"{self.box.home}\n{other}".encode()).hexdigest()[:12]
-        self.assertIn(f"-a {expected} ", log.read_text(), "the item of the service the folder belongs to is deleted")
+        calls = "".join(marker.read_text() for marker in started.iterdir())
+        self.assertIn(f"delete-generic-password -a {expected} ", calls,
+                      "the item of the service the folder belongs to is deleted")
 
     def test_uninstall_without_python_removes_the_work_folder(self):
         """0.5.12: the launcher's own uninstall (no Theodore Python) left work\\, with each workspace's outline."""
