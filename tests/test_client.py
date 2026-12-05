@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import populate_work, IS_WINDOWS, RUNTIME_ID, SITE, ClientCase, Sandbox, engine_zip, pack_zip, status_lines
+from support import populate_work, IS_WINDOWS, RUNTIME_ID, SITE, ClientCase, Sandbox, client_archive, engine_zip, pack_zip, status_lines
 
 DAY = 86400
 
@@ -1096,9 +1096,9 @@ class Engine(ClientCase):
 
     def _relabelled_client(self, version: str) -> bytes:
         import io, tarfile
-        source = self.box.tmp / "dist" / f"client-{__import__('build_client').client_version()}.tar"
+        _, source = client_archive()
         raw = io.BytesIO()
-        with tarfile.open(source) as old, tarfile.open(fileobj=raw, mode="w") as new:   # the same client, relabelled
+        with tarfile.open(fileobj=io.BytesIO(source)) as old, tarfile.open(fileobj=raw, mode="w") as new:
             for member in old.getmembers():
                 data = old.extractfile(member).read()
                 member.name = f"{version}/" + member.name.split("/", 1)[1]

@@ -202,13 +202,18 @@ while True:
     if verb == "show-file":                 # as `slide show` prints a block: a file's text, whatever its characters
         say(open(argv[1], encoding="utf-8", newline="").read())
     elif verb == "sleep":
-        end = time.monotonic() + float(argv[1])
-        while time.monotonic() < end:
+        release = argv[3] if len(argv) == 4 and argv[2] == "--until-released" else None
+        end = time.monotonic() + (60 if release else float(argv[1]))
+        if release:
+            open(release + ".started", "w").close()
+        while time.monotonic() < end and (not release or not os.path.exists(release)):
             if call in cancelled:
                 code = 130
                 break
             send({"t": "progress", "id": call, "elapsed_ms": int((time.monotonic() - started) * 1000), "phase": "sleeping"})
             time.sleep(0.05)
+        if release and code == 0 and not os.path.exists(release):
+            code = 1
         say(json.dumps({"slept": argv[1], "cancelled": code == 130}) + "\n")
     elif verb == "--ahead-done":
         pass

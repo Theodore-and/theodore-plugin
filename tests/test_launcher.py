@@ -119,23 +119,22 @@ class FirstRun(LauncherCase):
         self.assertStatus(self.run_launcher("nonsense"), "USAGE", 64)
 
     def test_slow_bootstrap_reports_progress_and_next_step(self):
-        self.api.dl_delay = 4.0                                  # a slow connection: the download outlasts the wait
-        result = self.run_launcher("guide", "pptx", env={"THEODORE_BOOTSTRAP_WAIT": "1"})
-        first, nxt, tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 67)
-        self.assertRegex(first, r"the first part is at \d+% \(")
-        self.assertEqual(nxt, "NEXT: run the same command again in 20 seconds. Do not use another slide tool meanwhile.")
-        self.assertIn("first time", tell)
-        again = self.run_launcher("guide", "pptx", env={"THEODORE_BOOTSTRAP_WAIT": "1"})      # the job is still running: no second one
-        self.assertStatus(again, "SETUP_IN_PROGRESS", 67)
-        self.assertEqual((self.box.home / "logs" / "bootstrap.log").read_text().count("\n"), 0, "one quiet job")
-        import time
-        downloads = lambda: len([r for r in self.api.requests if r["path"].startswith("/dl/runtime/")])
-        deadline = time.monotonic() + 90                  # a loaded machine may start the job's download late
-        while downloads() == 0 and time.monotonic() < deadline:
-            time.sleep(0.5)
-        time.sleep(2)
-        self.assertEqual(downloads(), 1, "one download, not two")
-        self.api.dl_delay = 0
+        python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
+        with self.api.hold_downloads(python["url"].split("/dl/", 1)[1]):
+            result = self.run_launcher("guide", "pptx", env={"THEODORE_BOOTSTRAP_WAIT": "1"})
+            first, nxt, tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 67)
+            self.assertRegex(first, r"the first part is at \d+% \(")
+            self.assertEqual(nxt, "NEXT: run the same command again in 20 seconds. Do not use another slide tool meanwhile.")
+            self.assertIn("first time", tell)
+            again = self.run_launcher("guide", "pptx", env={"THEODORE_BOOTSTRAP_WAIT": "1"})      # the job is still running: no second one
+            self.assertStatus(again, "SETUP_IN_PROGRESS", 67)
+            self.assertEqual((self.box.home / "logs" / "bootstrap.log").read_text().count("\n"), 0, "one quiet job")
+            import time
+            downloads = lambda: len([r for r in self.api.requests if r["path"].startswith("/dl/runtime/")])
+            deadline = time.monotonic() + 90                  # a loaded machine may start the job's download late
+            while downloads() == 0 and time.monotonic() < deadline:
+                time.sleep(0.5)
+            self.assertEqual(downloads(), 1, "one download, not two")
         self.box.wait_jobs()
         self.assertEqual(self.run_launcher("version").returncode, 0)
         self.box.wait_jobs()
@@ -552,18 +551,16 @@ class Failures(LauncherCase):
         # Stage 1 in within the launcher's 20 s: the client answers (its own set-up status for stage 2), and that answer
         # named no computer's tool.
         launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
-        for part in self.api.runtime["parts"]:
-            if part["part"] != "python":
-                self.api.dl_delays[part["url"].split("/dl/", 1)[1]] = 10
-        first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=launcher), "SETUP_IN_PROGRESS", 67)
-        self.assertNotIn("the first part is at", first, "the client's answer, after stage 1")
-        self.assertIn("not attached to this chat", nxt)
-        self.assertIn("plugin_theodore_theodore__theodore", nxt)
-        # the stable copy, which Theodore's own statuses name in a cloud workspace, says the same
-        stable = self.box.home / "bin" / "theodore"
-        _first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=stable), "SETUP_IN_PROGRESS", 67)
-        self.assertIn("plugin_theodore_theodore__theodore", nxt)
-        self.api.dl_delays.clear()
+        with self.api.hold_downloads(*(p["url"].split("/dl/", 1)[1]
+                                       for p in self.api.runtime["parts"] if p["part"] != "python")):
+            first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+            self.assertNotIn("the first part is at", first, "the client's answer, after stage 1")
+            self.assertIn("not attached to this chat", nxt)
+            self.assertIn("plugin_theodore_theodore__theodore", nxt)
+            # the stable copy, which Theodore's own statuses name in a cloud workspace, says the same
+            stable = self.box.home / "bin" / "theodore"
+            _first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=stable), "SETUP_IN_PROGRESS", 67)
+            self.assertIn("plugin_theodore_theodore__theodore", nxt)
         self.box.wait_jobs()
 
     @unittest.skipIf(IS_WINDOWS, "theodore.cmd: no cloud sandbox runs Windows")

@@ -14,14 +14,18 @@ from __future__ import annotations
 
 import base64
 import collections
+import contextlib
 import hashlib
 import json
 import os
 import re
+import selectors
+import socket
 import sys
 import threading
 import time
 import uuid
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 from pathlib import Path
@@ -41,6 +45,7 @@ def _clamp(seed: bytes) -> tuple[int, bytes]:
     return a, h[32:]
 
 
+@lru_cache(maxsize=8)
 def public_key(seed: bytes) -> bytes:
     a, _ = _clamp(seed)
     return ed25519.point_compress(ed25519.point_mul(a, ed25519.G))
@@ -48,7 +53,7 @@ def public_key(seed: bytes) -> bytes:
 
 def sign(seed: bytes, message: bytes) -> bytes:
     a, prefix = _clamp(seed)
-    pub = ed25519.point_compress(ed25519.point_mul(a, ed25519.G))
+    pub = public_key(seed)
     r = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % ed25519.L
     big_r = ed25519.point_compress(ed25519.point_mul(r, ed25519.G))
     h = int.from_bytes(hashlib.sha512(big_r + pub + message).digest(), "little") % ed25519.L
@@ -167,6 +172,7 @@ class FakeApi:
         self.dl_delays: dict[str, float] = {}         # /dl/<key> -> seconds to stall that one download (a large file on a slow link)
         self.dl_stalls: dict[str, tuple[int, float]] = {}  # bytes to send on the first attempt, then seconds to stall
         self.dl_ranges: dict[str, list[str]] = {}
+        self._held_downloads: dict[str, threading.Event] = {}
         self.activation_codes: dict[str, dict] = {}   # code -> {used: bool, expired: bool}
         self.devices: dict[str, dict] = {}            # device_code -> {user_code, status}
         self.installations: dict[str, dict] = {}      # id -> {secret, revoked, gen}
@@ -308,21 +314,51 @@ class FakeApi:
             context.load_cert_chain(*tls)
             self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
             self.base = f"https://127.0.0.1:{self.server.server_address[1]}"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
 
     # --- lifecycle -----------------------------------------------------------------------------------------------
+    def _serve(self) -> None:
+        # Wake immediately on shutdown without a half-second delay or a tighter polling loop per test.
+        with selectors.DefaultSelector() as ready:
+            ready.register(self.server, selectors.EVENT_READ)
+            ready.register(self._stop_read, selectors.EVENT_READ)
+            while True:
+                readable = ready.select()
+                if any(key.fileobj is self._stop_read for key, _ in readable):
+                    break
+                self.server.handle_request()
+
     def start(self) -> "FakeApi":
+        self._stop_read, self._stop_write = socket.socketpair()
         self.thread.start()
         return self
 
     def stop(self) -> None:
-        self.server.shutdown()
+        if self.thread.is_alive():
+            self._stop_write.sendall(b"\0")
+            self.thread.join()
+        self._stop_read.close()
+        self._stop_write.close()
         self.server.server_close()
 
     def now(self) -> float:
         return time.time() + self.clock_offset
 
     # --- test controls -----------------------------------------------------------------------------------------------
+    @contextlib.contextmanager
+    def hold_downloads(self, *keys: str):
+        """Hold the selected responses until the caller has observed its in-progress status."""
+        release = threading.Event()
+        with self.lock:
+            self._held_downloads.update(dict.fromkeys(keys, release))
+        try:
+            yield
+        finally:
+            with self.lock:
+                for key in keys:
+                    self._held_downloads.pop(key, None)
+            release.set()
+
     def issue_activation_code(self, code: str = "ABCD-1234", *, expired: bool = False) -> str:
         self.activation_codes[normalize_code(code)] = {"used": False, "expired": expired}
         return code
@@ -361,8 +397,12 @@ class FakeApi:
         for part, (name, content) in parts.items():
             key = f"runtime/{runtime_id}/{name}"
             self.files[key] = content
-            raw_sha = sha256_hex(content) if isinstance(content, bytes) else _sha_file(content)
-            size = len(content) if isinstance(content, bytes) else content.stat().st_size
+            if isinstance(content, bytes):
+                raw_sha, size = sha256_hex(content), len(content)
+            else:
+                info = content.stat()
+                size = info.st_size
+                raw_sha = _sha_file(content, (info.st_dev, info.st_ino, size, info.st_mtime_ns, info.st_ctime_ns))
             listed.append({"part": part, "version": None, "url": f"{self.base}/dl/{key}", "sha256": raw_sha, "size": size})
         self.runtime = {"runtime_id": runtime_id, "parts": listed}
         self.runtimes[runtime_id] = self.runtime
@@ -726,10 +766,15 @@ class FakeApi:
                 return self._send(h, 302, b"", {"Location": self.dl_redirect[key]}, content_type="text/plain")
             if key in self.dl_status:
                 return self._send(h, self.dl_status[key], b"refused", content_type="text/plain")
-            if self.dl_delay or self.dl_delays.get(key):
+            delay = self.dl_delay + self.dl_delays.get(key, 0.0)
+            held = self._held_downloads.get(key)
+            if delay or held is not None:
                 self.lock.release()
                 try:
-                    time.sleep(self.dl_delay + self.dl_delays.get(key, 0.0))
+                    if held is not None:
+                        held.wait()
+                    if delay:
+                        time.sleep(delay)
                 finally:
                     self.lock.acquire()
             if content is None:
@@ -1110,7 +1155,8 @@ class FakeApi:
         return self._error(h, 404, "not_found")
 
 
-def _sha_file(path: Path) -> str:
+@lru_cache(maxsize=32)
+def _sha_file(path: Path, _identity: tuple[int, ...]) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
