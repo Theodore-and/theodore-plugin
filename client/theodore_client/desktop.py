@@ -58,8 +58,9 @@ ADD_WINDOW_FILE = "claude-add-window.json"   # in state: Theodore opened Claude'
 # 18.19841.1, 4 Dec 2026, no model): in Code mode, where the person is after the set-up, it is the window for this
 # computer ("Add to this computer" installs Theodore into Claude Code only and leaves the account, so the app's chats
 # never get it); in chat mode it is the account's ("Sync", then "Add Theodore", then "Continue"). claude://claude.ai/new
-# switches the app to chat mode; the add link, opened about 4 s later, then reaches the account's window.
+# switches the app to chat mode; give Claude about 4 s after the URL handoff before sending the add link.
 CHAT_MODE_LINK = "claude://claude.ai/new"
+CHAT_MODE_OPEN_TIMEOUT_S = 10.0
 CHAT_MODE_WAIT_S = 4.0
 
 
@@ -325,7 +326,7 @@ def open_add_window(host: str | None, code_tab: bool) -> bool:
             return False
         from . import account
         url = "claude://" + add_window_link().removeprefix("https://")
-        opened = account._open_browser(CHAT_MODE_LINK)       # chat mode first: the account's window, not this computer's
+        opened = account._open_browser(CHAT_MODE_LINK, wait_s=CHAT_MODE_OPEN_TIMEOUT_S)
         if opened:
             time.sleep(CHAT_MODE_WAIT_S)
             opened = account._open_browser(url)

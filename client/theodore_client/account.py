@@ -428,24 +428,29 @@ def require(feature: str, *, allow_refresh: bool = True) -> dict:
 
 # --- sign-in ---------------------------------------------------------------------------------------------------------------
 
-def _open_browser(url: str) -> bool:
+def _open_browser(url: str, *, wait_s: float | None = None) -> bool:
+    """Hand a URL to the system, optionally waiting for the opener to exit successfully."""
     if os.environ.get("THEODORE_NO_BROWSER"):
         return False
     try:
         seam = os.environ.get("THEODORE_TEST_BROWSER")      # a test's own program, honoured only against a loopback API
         if seam and core.is_loopback_api():
-            subprocess.Popen([seam, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
-        if sys.platform == "darwin":
-            subprocess.Popen(["/usr/bin/open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            command = [seam, url]
+        elif sys.platform == "darwin":
+            command = ["/usr/bin/open", url]
         elif core.IS_WINDOWS:
             os.startfile(url)  # type: ignore[attr-defined]
+            return True
         elif os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            command = ["xdg-open", url]
         else:
             return False
+        if wait_s is not None:
+            return subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=wait_s).returncode == 0
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 

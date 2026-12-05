@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 from test_chat_reach import AppCase, LINK, CODE_TAB, ASSISTANT, APP_ONLY
 
 from theodore_client import account, core, desktop
@@ -79,6 +81,10 @@ class TheSetUpsAddWindow(AppCase):
     @APP_ONLY
     def test_a_person_in_a_terminal_gets_the_window_and_the_presses_too(self):
         self.app()
+        # Make the chat-mode handoff take longer than the app's four-second settling time.
+        Path(self.opener["THEODORE_TEST_BROWSER"]).write_text(
+            f'#!/bin/sh\nif [ "$1" = "{CHAT_MODE}" ]; then /bin/sleep 6; fi\necho "$1" >> "{self.log}"\n'
+        )
         result = self.client("welcome", env=self.opener)
         self.assertEqual(result.returncode, 0)
         self.assertIn(f"{STEPS} ({LINK} if it did not open)", result.stdout.splitlines()[-1])
@@ -136,7 +142,7 @@ class TheDirectoryListing(unittest.TestCase):
     def test_when_chat_mode_cannot_be_opened_nothing_else_is(self):
         self.opener.return_value = False
         self.assertFalse(desktop.open_add_window(None, False))
-        self.assertEqual([c.args for c in self.opener.call_args_list], [(CHAT_MODE,)])
+        self.opener.assert_called_once_with(CHAT_MODE, wait_s=10.0)
         self.slept.assert_not_called()
         self.assertIs(core.read_json(self.marker).get("opened"), False)
 
@@ -149,7 +155,8 @@ class TheDirectoryListing(unittest.TestCase):
 
     def test_elsewhere_the_window_opens_the_listing(self):
         self.assertTrue(desktop.open_add_window(None, False))
-        self.assertEqual([c.args for c in self.opener.call_args_list], [(CHAT_MODE,), ("claude://claude.ai/directory/plugins/theodore",)])
+        self.assertEqual(self.opener.call_args_list, [mock.call(CHAT_MODE, wait_s=10.0),
+                                                     mock.call("claude://claude.ai/directory/plugins/theodore")])
         self.slept.assert_called_once_with(desktop.CHAT_MODE_WAIT_S)
         chats = desktop.chats_sentence(opened=True)
         self.assertIn(f"in the Claude window that just opened, press Add, then Continue if Claude asks "
