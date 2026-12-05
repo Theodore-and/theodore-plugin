@@ -84,18 +84,6 @@
         ]
       },
       {
-        "matcher": "^MultiEdit$",
-        "hooks": [
-          {
-            "type": "command",
-            "if": "MultiEdit(~/.theodore/work/**)",
-            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
-            "shell": "bash",
-            "timeout": 5
-          }
-        ]
-      },
-      {
         "matcher": "^Read$",
         "hooks": [
           {

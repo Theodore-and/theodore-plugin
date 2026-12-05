@@ -629,11 +629,22 @@ class TheHookLine(unittest.TestCase):
         else:
             self.assertEqual(done.stdout, b"")
 
+    def time_workspace_decision(self, label, payload, allow, **env):
+        shell = self.bash() if IS_WINDOWS else "/bin/bash"
+        samples = []
+        for _ in range(11):
+            begun = time.perf_counter()
+            self.assert_workspace_decision(payload, allow, shell=[shell], **env)
+            samples.append(time.perf_counter() - begun)
+        median = statistics.median(samples)
+        print(f"\nworkspace {label} ({len(payload)} bytes), {shell}: median {median * 1000:.1f} ms "
+              "(11 runs, shell start included)", file=sys.stderr)
+        return median
+
     def test_workspace_allows_file_tools_for_jobs_and_renders(self):
         for tool, file, fields in (
             ("Edit", "job/deck.js", {"old_string": 'const x = "old";\n', "new_string": 'const x = "new";\n'}),
             ("Write", "job with spaces/design.md", {"content": "Design\n"}),
-            ("MultiEdit", "job/deck.js", {"edits": [{"old_string": "old", "new_string": "new"}]}),
             ("Read", "pages/job/slide-1.png", {"offset": 0, "limit": 10}),
         ):
             with self.subTest(tool=tool):
@@ -649,7 +660,7 @@ class TheHookLine(unittest.TestCase):
                      work + "/job/deck\n.js", work + "/job/deck\x00.js", work + "/job/deck\x7f.js"):
             with self.subTest(path=path):
                 self.assert_workspace_decision(self.workspace_payload(path=path), False)
-        for tool in ("Bash", "PowerShell", "Glob", "Grep", "NotebookEdit", "edit", "EditSomething", "mcp__other__Edit"):
+        for tool in ("Bash", "PowerShell", "Glob", "Grep", "NotebookEdit", "MultiEdit", "edit", "EditSomething", "mcp__other__Edit"):
             with self.subTest(tool=tool):
                 self.assert_workspace_decision(self.workspace_payload(tool), False)
         self.assert_workspace_decision(self.skill_payload, False)
@@ -673,6 +684,23 @@ class TheHookLine(unittest.TestCase):
             with self.subTest(file=file):
                 self.assert_workspace_decision(self.workspace_payload("Write", self.work / file), False)
 
+    @unittest.skipIf(IS_WINDOWS, "creating symlinks on Windows may require privileges")
+    def test_workspace_rejects_symlinks_above_the_home_quickly(self):
+        actual = self.tmp / "profiles"
+        (actual / "user" / ".theodore" / "work" / "job").mkdir(parents=True)
+        alias = self.tmp / "profiles-link"
+        alias.symlink_to(actual, target_is_directory=True)
+        for root, allow in ((actual, True), (alias, False)):
+            home = root / "user" / ".theodore"
+            file_path = home / "work" / "job" / "deck.js"
+            with self.subTest(root=root):
+                payload = self.workspace_payload("Write", file_path, content="const title = 'Theodore';")
+                if allow:
+                    self.assert_workspace_decision(payload, True, THEODORE_HOME=str(home))
+                else:
+                    median = self.time_workspace_decision("symlink above home", payload, False, THEODORE_HOME=str(home))
+                    self.assertLess(median, 0.15)
+
     def test_workspace_rejects_malformed_and_ambiguous_input(self):
         valid = self.workspace_payload()
         file_path = json.dumps(str(self.work / "job" / "deck.js"))
@@ -685,7 +713,8 @@ class TheHookLine(unittest.TestCase):
                         '{"tool_name":"Edit","file_path":' + file_path + ',"tool_input":{}}',
                         '{"tool_name":"Edit","tool_input":{"nested":{"file_path":' + file_path + '}}}',
                         self.workspace_payload(old_string='"file_path": ' + file_path, path="outside"),
-                        valid[:-1] + ',"other":[1,]}'):
+                        valid[:-1] + ',"other":[1,]}',
+                        valid[:-1] + ',"other":' + '[' * 40 + '0' + ']' * 40 + '}'):
             with self.subTest(payload=payload):
                 self.assert_workspace_decision(payload, False)
 
@@ -693,7 +722,6 @@ class TheHookLine(unittest.TestCase):
         for tool, payload in (
             ("Edit", self.deck_js_payload("Edit", 65536)),
             ("Write", self.deck_js_payload("Write", 65536)),
-            ("MultiEdit", self.workspace_payload("MultiEdit", edits=[]).ljust(65536)),
             ("Read", self.workspace_payload("Read", offset=0).ljust(65536)),
         ):
             with self.subTest(tool=tool):
@@ -706,6 +734,34 @@ class TheHookLine(unittest.TestCase):
         payload = self.deck_js_payload("Write", 65000)
         for invalid in (payload[:-3] + r'\q"}}', payload[:-2], payload[:-2] + ',"file_path":"outside"}}'):
             self.assert_workspace_decision(invalid, False)
+
+    def test_workspace_caps_skipped_values_without_skipping_selectors(self):
+        payload = self.workspace_payload("Read")[:-1]
+        # An array and 31 numbers fill the budget. Selectors do not count toward it.
+        extra = ',"extra":[' + ','.join(['0'] * 31)
+        self.assert_workspace_decision(payload + extra + ']}', True)
+        self.assert_workspace_decision(payload + extra + ',0]}', False)
+        self.assert_workspace_decision(payload + extra + '],"tool_name":"Read"}', False)
+
+    def test_workspace_rejects_dense_payloads_quickly(self):
+        write = self.workspace_payload("Write", content="const title = 'Theodore';")
+        extra = ',"extra":[0'
+        zeros = ',0' * ((65536 - len(write) - len(extra) - 1) // 2)
+        key_size = len(',"x0000":0')
+        fields = ''.join(f',"x{i:04d}":0' for i in range((65536 - len(write)) // key_size))
+        multi_edit = self.workspace_payload("MultiEdit", edits=[])[:-3]
+        edit = '{"old_string":"x","new_string":"y"}'
+        edits = (edit + ',') * ((65536 - len(multi_edit) - len(edit) - 3) // (len(edit) + 1)) + edit
+        for label, payload in (
+            ("Write with top-level array after selectors", write[:-1] + extra + zeros + ']}'),
+            ("Write with top-level array before selectors", '{' + extra[1:] + zeros + '],' + write[1:]),
+            ("Write with many top-level fields", write[:-1] + fields + '}'),
+            ("unsupported MultiEdit with many edits", multi_edit + edits + ']}}'),
+        ):
+            with self.subTest(label=label):
+                self.assertLessEqual(len(payload), 65536)
+                median = self.time_workspace_decision(label, payload.ljust(65536), False)
+                self.assertLess(median, 1.0 if IS_WINDOWS else 0.15)
 
     @unittest.skipUnless(IS_WINDOWS, "Git Bash and Windows file paths")
     def test_workspace_windows_profile_and_legacy_install_precedence(self):
@@ -747,21 +803,13 @@ class TheHookLine(unittest.TestCase):
             self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
 
     def test_workspace_escape_heavy_edit_and_write_timing(self):
-        shell = self.bash() if IS_WINDOWS else "/bin/bash"
         sizes = (65536,) if IS_WINDOWS else (2048, 16384, 65536)
         for tool in ("Edit", "Write"):
             for size in sizes:
                 with self.subTest(tool=tool, size=size):
                     payload = self.deck_js_payload(tool, size)
                     self.assertEqual(len(payload), size)
-                    samples = []
-                    for _ in range(11):
-                        begun = time.perf_counter()
-                        self.assert_workspace_decision(payload, True, shell=[shell])
-                        samples.append(time.perf_counter() - begun)
-                    median = statistics.median(samples)
-                    print(f"\nworkspace {tool} ({size} bytes), {shell}: median {median * 1000:.1f} ms "
-                          "(11 runs, shell start included)", file=sys.stderr)
+                    median = self.time_workspace_decision(tool, payload, True)
                     if size == 65536:
                         self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
 

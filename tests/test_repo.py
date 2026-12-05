@@ -464,7 +464,7 @@ class HostLimits(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "client"))
         from theodore_client import mcp
         entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
-        self.assertEqual(len(entries), 6)
+        self.assertEqual(len(entries), 5)
         matcher = re.compile(entries[0]["matcher"])
         own = [f"mcp__plugin_theodore_theodore__{name}" for name in mcp.PLUGIN_TOOLS]
         for name in own:
@@ -507,7 +507,7 @@ class HostLimits(unittest.TestCase):
                 "command": '. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use" workspace; exit 0',
                 "shell": "bash", "timeout": 5,
             }]}
-            for tool in ("Edit", "Write", "MultiEdit", "Read")
+            for tool in ("Edit", "Write", "Read")
         ])
 
     def test_every_file_is_text_and_under_256_kib_and_there_are_few(self):
