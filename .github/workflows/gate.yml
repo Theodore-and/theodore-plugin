@@ -1,0 +1,272 @@
+# The plugin's gate: every target of `ci/run.sh all --azure` (REQUIRED_PARTS: secrets-scan, shim and runtime on macos-arm64,
+# macos-x64, windows-x64, linux-x64 and linux-arm64, network-job, archives-build) plus the index, split so the jobs run
+# side by side on the self-hosted pool (Azure VMs, one job per machine; the theodore-ci runner group) and on the release
+# Mac for the two macOS targets. Each job runs ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART: one job
+# or one part of the shim suite; ci/windows-run.ps1 -Part/-Parts on Windows), and records a commit status:
+# gate/plugin/<target>-<job>[:<k>of<n>] per job, gate/plugin/testfail/<...> when its log holds a FAIL or ERROR of a test
+# (only a new commit clears it: a test failure needs its fix), and gate/plugin = "checks green at <sha>" once every part
+# has passed at this commit. ci/run.sh require reads that status. A job lost to something outside the code (a machine, a
+# download, a sleep) is rerun alone: "Re-run failed jobs".
+#
+# Started by a push to gate/**, release/** or main, or by hand. Never by a pull request: this repository is public, and
+# the pool runs only its own branches (fork pull requests from outside contributors also wait for approval).
+# The macOS jobs run only when the repository variable GATE_MACOS is "on" (the release Mac as a runner).
+name: gate
+
+on:
+  push:
+    branches: ["gate/**", "release/**", "main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  statuses: write
+  actions: read
+
+concurrency:
+  group: gate-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  GATE_REPO: plugin
+  THEODORE_CI_LOGS: ${{ github.workspace }}/../ci-logs
+  CI_SHIM_PROCESSES: "4"
+
+jobs:
+  wake:
+    name: start the pool
+    runs-on: [self-hosted, theodore-controller]
+    timeout-minutes: 95
+    steps:
+      - name: Start the machines this run waits for
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ci-wake
+
+  linux:
+    name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
+    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: secrets, job: scan, runner: theodore-linux-arm64, history: true }
+          - { target: network, job: job, runner: theodore-linux-arm64 }
+          - { target: archives, job: build, runner: theodore-linux-arm64 }
+          - { target: linux-arm64, job: shim, part: "1/2", runner: theodore-linux-arm64 }
+          - { target: linux-arm64, job: shim, part: "2/2", runner: theodore-linux-arm64 }
+          - { target: linux-arm64, job: runtime, runner: theodore-linux-arm64 }
+          - { target: linux-x64, job: shim, part: "1/2", runner: theodore-linux-x64 }
+          - { target: linux-x64, job: shim, part: "2/2", runner: theodore-linux-x64 }
+          - { target: linux-x64, job: runtime, runner: theodore-linux-x64 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ matrix.history && '0' || '1' }}
+          clean: true
+      - name: ci/run.sh ${{ matrix.target }}
+        env:
+          CI_JOBS: ${{ (matrix.job == 'shim' || matrix.job == 'runtime') && matrix.job || '' }}
+          CI_SHIM_PART: ${{ matrix.part }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$THEODORE_CI_LOGS"
+          if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
+          label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
+          log="ci/out/${{ matrix.target }}/${{ matrix.job }}.log"; [ -f "$log" ] || log=/dev/null
+          tail -n 40 "$log"
+          bash .github/ci/gate-status.sh part "$GATE_REPO" "$label" "$rc" "$log"
+          exit $rc
+      - name: The bundle, for the index
+        if: matrix.job == 'runtime' && success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ matrix.target }}
+          path: ci/out/${{ matrix.target }}/bundle/
+          retention-days: 2
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-${{ matrix.target }}-${{ matrix.job }}-${{ strategy.job-index }}
+          path: |
+            ci/out/${{ matrix.target }}/*.log
+            ci/out/${{ matrix.target }}/*.result
+            ci/out/${{ matrix.target }}/failed/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  windows:
+    name: windows-x64 ${{ matrix.part }}
+    runs-on: [self-hosted, theodore-windows-x64]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/2", "2/2"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: true
+      - name: ci/windows-run.ps1, part ${{ matrix.part }}
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # what ci/run.sh's run_windows does over SSH: the tracked files in C:\theodore-ci\repo, the warm cache kept
+          Remove-Item -Recurse -Force C:\theodore-ci -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force C:\theodore-ci\repo, C:\theodore-ci-cache | Out-Null
+          & git archive --format=tar -o C:\theodore-ci\repo.tar HEAD
+          & "$env:SystemRoot\System32\tar.exe" -xf C:\theodore-ci\repo.tar -C C:\theodore-ci\repo
+          $p = (Get-Content runtime\locks\versions.json -Raw | ConvertFrom-Json).python
+          $a = $p.assets.'win32-x64'
+          $k, $n = '${{ matrix.part }}'.Split('/')
+          $t0 = Get-Date
+          & powershell -NoProfile -ExecutionPolicy Bypass -File C:\theodore-ci\repo\ci\windows-run.ps1 $p.pbs_release $a.file $a.sha256 '' -Part ([int]$k - 1) -Parts ([int]$n)
+          "windows-run.ps1 part ${{ matrix.part }}: $([int]((Get-Date) - $t0).TotalSeconds) s" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          New-Item -ItemType Directory -Force ci\out\windows-x64 | Out-Null
+          Copy-Item C:\theodore-ci\out\*.log, C:\theodore-ci\out\*.result, C:\theodore-ci\out\*.txt ci\out\windows-x64\ -ErrorAction SilentlyContinue
+          if (Test-Path C:\theodore-ci\out\failed) { Copy-Item -Recurse C:\theodore-ci\out\failed ci\out\windows-x64\ }
+          $rc = 0
+          foreach ($job in 'shim', 'runtime') {
+            $r = (Get-Content "ci\out\windows-x64\$job.result" -ErrorAction SilentlyContinue | Select-Object -First 1)
+            $code = if ("$r".Trim() -eq 'pass') { 0 } else { 1 }
+            if ($code) { $rc = 1 }
+            "windows-x64 ${job}: $r"
+            & 'C:\Program Files\Git\bin\bash.exe' .github/ci/gate-status.sh part $env:GATE_REPO "windows-x64-${job}:${k}of${n}" $code "ci/out/windows-x64/$job.log"
+          }
+          if ($k -eq '1' -and (Test-Path C:\theodore-ci\out\bundle)) { Copy-Item -Recurse C:\theodore-ci\out\bundle ci\out\windows-x64\bundle }
+          exit $rc
+      - name: The bundle, for the index
+        if: matrix.part == '1/2' && success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-windows-x64
+          path: ci/out/windows-x64/bundle/
+          retention-days: 2
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-windows-x64-${{ strategy.job-index }}
+          path: |
+            ci/out/windows-x64/*.log
+            ci/out/windows-x64/*.result
+            ci/out/windows-x64/*.txt
+            ci/out/windows-x64/failed/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  macos:
+    name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
+    if: vars.GATE_MACOS == 'on'
+    runs-on: [self-hosted, theodore-macos]
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: macos-arm64, job: shim, part: "1/2" }
+          - { target: macos-arm64, job: shim, part: "2/2" }
+          - { target: macos-arm64, job: runtime }
+          - { target: macos-x64, job: shim, part: "1/2" }
+          - { target: macos-x64, job: shim, part: "2/2" }
+          - { target: macos-x64, job: runtime }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: true
+      - name: ci/run.sh ${{ matrix.target }}
+        env:
+          CI_JOBS: ${{ matrix.job }}
+          CI_SHIM_PART: ${{ matrix.part }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$THEODORE_CI_LOGS"
+          if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
+          label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
+          log="ci/out/${{ matrix.target }}/${{ matrix.job }}.log"; [ -f "$log" ] || log=/dev/null
+          tail -n 40 "$log"
+          bash .github/ci/gate-status.sh part "$GATE_REPO" "$label" "$rc" "$log"
+          exit $rc
+      - name: The bundle, for the index
+        if: matrix.job == 'runtime' && success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ matrix.target }}
+          path: ci/out/${{ matrix.target }}/bundle/
+          retention-days: 2
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-${{ matrix.target }}-${{ matrix.job }}-${{ strategy.job-index }}
+          path: |
+            ci/out/${{ matrix.target }}/*.log
+            ci/out/${{ matrix.target }}/*.result
+          retention-days: 14
+          if-no-files-found: ignore
+
+  index:
+    name: index
+    needs: [linux, windows, macos]
+    if: always()
+    runs-on: [self-hosted, theodore-controller]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bundle-*
+          path: .bundles
+      - name: tools/runtime_index.py over the bundles built in this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ci/out/index/bundles; have=
+          for pair in macos-arm64:darwin-arm64 macos-x64:darwin-x64 windows-x64:win32-x64 linux-x64:linux-x64 linux-arm64:linux-arm64; do
+            name=${pair%%:*} key=${pair#*:}
+            if ls ".bundles/bundle-$name/"*"$key.manifest.json" >/dev/null 2>&1; then ln -s "$PWD/.bundles/bundle-$name" "ci/out/index/bundles/$key"; have="$have,$key"; fi
+          done
+          if [ -z "$have" ]; then rc=1; echo "index: no bundle"; else
+            if python3 tools/runtime_index.py ci/out/index/bundles --out ci/out/index --platforms "${have#,}" > ci/out/index/build.log 2>&1; then rc=0; else rc=1; fi
+            cat ci/out/index/build.log
+            case "$have" in *darwin-arm64*darwin-x64*win32-x64*linux-x64*linux-arm64*) ;; *) echo "index: only ${have#,}: not all five platforms"; rc=1 ;; esac
+          fi
+          bash .github/ci/gate-status.sh part "$GATE_REPO" index-build "$rc" ci/out/index/build.log
+          exit $rc
+
+  stamp:
+    name: stamp
+    needs: [linux, windows, macos, index]
+    if: always()
+    runs-on: [self-hosted, theodore-controller]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/ci
+          clean: true
+      - name: Every part green at this commit, none marked
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # REQUIRED_PARTS of ci/run.sh, as this workflow splits them, and the index
+          printf '%s\n' secrets-scan network-job archives-build index-build \
+            linux-arm64-shim:1of2 linux-arm64-shim:2of2 linux-arm64-runtime linux-x64-shim:1of2 linux-x64-shim:2of2 linux-x64-runtime \
+            windows-x64-shim:1of2 windows-x64-shim:2of2 windows-x64-runtime:1of2 windows-x64-runtime:2of2 \
+            macos-arm64-shim:1of2 macos-arm64-shim:2of2 macos-arm64-runtime macos-x64-shim:1of2 macos-x64-shim:2of2 macos-x64-runtime \
+            > .required
+          bash .github/ci/gate-status.sh stamp "$GATE_REPO" .required
+      - name: Job times
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.started_at and .completed_at) | "\(.name)\t\(.conclusion)\t\(((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601)))s\tqueued \(((.started_at | fromdateiso8601) - (.created_at | fromdateiso8601)))s\t\(.runner_name)"' \
+            | sort | column -t -s $'\t' | tee -a "$GITHUB_STEP_SUMMARY"
