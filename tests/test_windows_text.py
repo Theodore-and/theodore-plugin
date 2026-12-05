@@ -361,8 +361,9 @@ class PowerShellInstallLine(unittest.TestCase):
                 with self.subTest(shell=command):
                     stale.write_text("stale setup page")
                     line = line.replace("{{ACTIVATION_CODE}}", "ABCD-2345").replace("https://theodoreand.ai/", "https://127.0.0.1:1/")
+                    # cmd gets the line as typed: a list would be quoted for C programs (\" escapes cmd does not read)
                     argv = (["powershell", "-NoProfile", "-NonInteractive", "-Command", line] if command == "powershell"
-                            else ["cmd", "/d", "/c", line])
+                            else subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/c"]) + f' "{line}"')
                     child = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
                     self.assertNotEqual(child.returncode, 0)
                     self.assertFalse(stale.exists())

@@ -61,7 +61,8 @@ class Routes(unittest.TestCase):
             self.assertEqual(self.resolve(URL + "?route=direct").choices, (None,))
             self.assertEqual(self.resolve(env={"no_proxy": "unrelated.invalid"}).choices, (SECOND,))
             self.assertEqual(self.resolve().choices, (FIRST, SECOND, None))
-            native.assert_called_with(URL, {"no_proxy": "unrelated.invalid"}, mock.ANY, None)
+            # the last argument is the platform's settings generation (None off Windows and macOS; a tuple on Windows)
+            native.assert_called_with(URL, {"no_proxy": "unrelated.invalid"}, mock.ANY, mock.ANY)
             with mock.patch.object(proxy, "TTL", 0):
                 proxy.invalidate(URL, {})
                 self.assertEqual(self.resolve().choices, (FIRST,))

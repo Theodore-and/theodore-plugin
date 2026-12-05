@@ -692,3 +692,35 @@ class BatchProxyPolicy(unittest.TestCase):
                         self.assertIn("POLICY=[]" if name == "none" else "POLICY=[1]", result.stdout, result.stderr)
                     finally:
                         subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)
+
+    @unittest.skipUnless(os.name == "nt", "runs the batch resolver line through cmd and Windows PowerShell")
+    def test_batch_resolver_line_parses_and_answers(self):
+        # Rig proof, 5 Dec 2026: the line that starts the PowerShell resolver was outer-quoted, which left the
+        # script's parentheses bare when cmd parsed the `for`: "'-NoLogo was unexpected at this time." ended
+        # install.cmd (exit 255) whenever a policy was found. The review fixture had replaced this line.
+        import winreg
+        for source in self.SOURCES[1:3]:
+            text = source.read_text(encoding="utf-8").replace("\r\n", "\n")
+            start = text.index("\n:proxy_route\n") + 1
+            labels = text[start:text.index("\n:proxy_carry\n") + 1]
+            key = rf"Software\TheodoreProxyResolverTest-{os.getpid()}"
+            labels = labels.replace(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings", "HKCU\\" + key)
+            script = ('@echo off\nsetlocal DisableDelayedExpansion\nset "SYS32=%SystemRoot%\\System32"\n'
+                      'call :proxy_route "https://theodore.invalid/file"\n'
+                      'echo STATUS=[%PX_STATUS%] ROUTE=[%PX_ROUTE%]\nexit /b 0\n' + labels)
+            with self.subTest(source=source.name), tempfile.TemporaryDirectory() as temp:
+                try:
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as root:
+                        winreg.SetValueEx(root, "ProxyEnable", 0, winreg.REG_DWORD, 1)    # a policy: the resolver runs
+                    batch = Path(temp, "resolver.cmd")
+                    batch.write_bytes(script.replace("\n", "\r\n").encode("ascii"))
+                    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+                    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", str(batch)], capture_output=True,
+                                            text=True, timeout=60, env=env)
+                    said = result.stdout + result.stderr
+                    self.assertNotIn("unexpected at this time", said)
+                    self.assertEqual(result.returncode, 0, said)
+                    # this computer's own settings answer: DIRECT, or its proxy endpoints; never no answer at all
+                    self.assertRegex(result.stdout, r"STATUS=\[DIRECT\]|ROUTE=\[ https?://", said)
+                finally:
+                    subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)

@@ -15,7 +15,9 @@ if not defined PX_POLICY (
 )
 set "PX_SCRIPT=@@WIN_HELPER@@"
 rem Keep the destination in the environment, never interpolate it into executable PowerShell.
-for /f "delims=" %%P in ('""%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "@@WIN_COMMAND@@" 2>nul"') do call :proxy_route_line "%%P"
+rem PWSH has no spaces (System32), so it needs no quotes: the script's parentheses then stay inside quotes when cmd
+rem parses this `for` (an outer-quoted form left them bare and the set ended at the first ")").
+for /f "delims=" %%P in ('%PWSH% -NoLogo -NoProfile -NonInteractive -Command "@@WIN_COMMAND@@" 2^>nul') do call :proxy_route_line "%%P"
 if "%PX_ROUTE%"==" DIRECT" set "PX_ROUTE="
 if not defined PX_ROUTE if not defined PX_STATUS set "PX_STATUS=FAILED"
 set "PX_SCRIPT="
