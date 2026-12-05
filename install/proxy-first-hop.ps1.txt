@@ -41,18 +41,19 @@ function Get-TheodoreInstallFile([Uri]$u, [string]$file) {
                     $retry = @('--retry','0','--ssl-revoke-best-effort')
                     continue
                 }
-                if ($status.Count -eq 2 -and $status[1] -eq '407' -and !$auth.Count -and $selected -and $selected -ne 'ENV') {
+                if ($status.Count -eq 2 -and $status[0] -eq '000' -and $status[1] -eq '407' -and !$auth.Count -and $selected) {
                     $challenge = [IO.File]::ReadAllText($head)
                     $method = if ($challenge -match '(?im)^Proxy-Authenticate:.*\bNegotiate\b') {'negotiate'}
                               elseif ($challenge -match '(?im)^Proxy-Authenticate:.*\bNTLM\b') {'ntlm'} else {''}
                     if ($method -and (& $curl -q -V | Select-String -SimpleMatch 'SSPI') -and
                         (& $curl -q --help all | Select-String -SimpleMatch "--proxy-$method")) {
-                        $auth = @("--proxy-$method",'--proxy-user',':')
+                        $auth = @("--proxy-$method",'-U',':')
                         continue
                     }
                     if ($method) {
                         try {
-                            $r = Invoke-WebRequest -Uri $u -Proxy $selected -ProxyUseDefaultCredentials -UseBasicParsing `
+                            $endpoint = if ($selected -eq 'ENV') { Get-TheodoreEnvProxy $u } else { $selected }
+                            $r = Invoke-WebRequest -Uri $u -Proxy $endpoint -ProxyUseDefaultCredentials -UseBasicParsing `
                                  -TimeoutSec 35 -MaximumRedirection 0 -OutFile $part -PassThru
                             if ([int]$r.StatusCode -eq 200) { [IO.File]::Move($part, $f); return 0 }
                         } catch { }

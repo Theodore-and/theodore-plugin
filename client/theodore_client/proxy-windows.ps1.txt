@@ -142,6 +142,17 @@ if (!$env:THEODORE_PROXY_SOURCE_ONLY) {
     }
 }
 
+function Get-TheodoreEnvProxy([Uri]$u) {
+    $value = [Environment]::GetEnvironmentVariable($u.Scheme + '_proxy')
+    if (!$value) { $value = $env:ALL_PROXY }
+    if (!$value) { throw 'No environment proxy' }
+    if (!$value.Contains('://')) { $value = 'http://' + $value }
+    $endpoint = [Uri]$value
+    if ($endpoint.Scheme -notin @('http','https') -or !$endpoint.Host -or $endpoint.Query -or $endpoint.Fragment -or
+        $endpoint.AbsolutePath -notin @('','/')) { throw 'Invalid environment proxy' }
+    return $endpoint.GetComponents([UriComponents]::SchemeAndServer, [UriFormat]::UriEscaped)
+}
+
 function Get-TheodoreRoute([Uri]$u, [int]$ms) {
     # curl carries the applicable caller environment, including its own NO_PROXY rules.
     $schemeProxy = [Environment]::GetEnvironmentVariable($u.Scheme + '_proxy')

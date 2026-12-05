@@ -180,16 +180,18 @@ UNPACK_POWERSHELL = (
 )
 
 
-def windows_watchdog(script: str, milliseconds: str) -> str:
+def windows_watchdog(script: str, milliseconds: str, *, capture: bool = True) -> str:
     """Run a private helper under the current user and give the parent ownership of its deadline."""
     command = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    redirect = "$i.RedirectStandardOutput=$true; " if capture else ""
+    read = "$o=$p.StandardOutput.ReadToEndAsync(); " if capture else ""
+    output = "; [Console]::Write($o.Result)" if capture else ""
     return (
         "$i=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot "
         "'System32\\WindowsPowerShell\\v1.0\\powershell.exe'),"
         f"'-NoLogo -NoProfile -NonInteractive -EncodedCommand {command}'); "
-        "$i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $p=[Diagnostics.Process]::Start($i); "
-        "$o=$p.StandardOutput.ReadToEndAsync(); $pxRc=28; "
-        f"try {{ if ($p.WaitForExit({milliseconds})) {{ $pxRc=$p.ExitCode; [Console]::Write($o.Result) }} "
+        f"$i.UseShellExecute=$false; {redirect}$p=[Diagnostics.Process]::Start($i); {read}$pxRc=28; "
+        f"try {{ if ($p.WaitForExit({milliseconds})) {{ $pxRc=$p.ExitCode{output} }} "
         "else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }"
     )
 
@@ -204,8 +206,13 @@ def compressed(text: str) -> str:
 def windows_resolver() -> str:
     helper = (CLIENT / "proxy-windows.ps1.txt").read_text(encoding="utf-8")
     start = helper.index("if (!$env:THEODORE_PROXY_SOURCE_ONLY)")
-    end = helper.index("function Get-TheodoreRoute", start)
+    end = helper.index("function Get-TheodoreEnvProxy", start)
     return helper[:start] + helper[end:]
+
+
+def windows_env_proxy() -> str:
+    source = (CLIENT / "proxy-windows.ps1.txt").read_text(encoding="utf-8")
+    return source[source.index("function Get-TheodoreEnvProxy"):source.index("function Get-TheodoreRoute")]
 
 
 def proxy_bootstrap(text: str, kind: str) -> str:
@@ -217,7 +224,7 @@ if ($r.failed) { 'FAILED' } else {
     foreach ($selected in $r.routes) { if ($selected) { $selected } else { 'DIRECT' } }
 }
 """
-        transfer = (INSTALL / "proxy-stage.ps1.txt").read_text(encoding="utf-8")
+        transfer = windows_env_proxy() + (INSTALL / "proxy-stage.ps1.txt").read_text(encoding="utf-8")
         for marker, value in {"WIN_HELPER": compressed(resolver), "WIN_STAGE_TRANSFER": compressed(transfer),
                               "WIN_COMMAND": windows_watchdog(UNPACK_POWERSHELL, "8500") + "; exit $pxRc",
                               "WIN_UNPACK": windows_watchdog(
@@ -227,6 +234,7 @@ if ($r.failed) { 'FAILED' } else {
     else:
         body = (INSTALL / "proxy-bootstrap.sh").read_text(encoding="utf-8")
         body = body.replace("@@MAC_HELPER@@", (CLIENT / "proxy-macos.js").read_text(encoding="utf-8").rstrip())
+        body = body.replace("@@LINUX_HELPER@@", (INSTALL / "proxy-linux.sh").read_text(encoding="utf-8").rstrip())
         wsl = windows_resolver() + (INSTALL / "proxy-wsl.ps1.txt").read_text(encoding="utf-8")
         body = body.replace("@@WSL_HELPER@@", compressed(wsl)).replace("@@WSL_UNPACK@@", UNPACK_POWERSHELL)
         eol = "\n"
@@ -239,15 +247,21 @@ if ($r.failed) { 'FAILED' } else {
 
 def windows_first_hop(url: str, file: str) -> tuple[str, str]:
     script = windows_resolver() + (INSTALL / "proxy-first-hop.ps1.txt").read_text(encoding="utf-8")
+    # The published cmd line has an expansion limit. Keep source comments in the templates.
+    script = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    script += "\nexit (Get-TheodoreInstallFile $env:PX_URL $env:PX_FILE)\n"
     payload = compressed(script)
-    watch = windows_watchdog(UNPACK_POWERSHELL + "; exit (Get-TheodoreInstallFile $env:PX_URL $env:PX_FILE)",
-                             "120000")
+    # The embedded source owns the entry point. Keep the UTF-16 launcher short enough for expanded cmd lines.
+    unpack = ('iex ([IO.StreamReader]::new([IO.Compression.GZipStream]::new('
+              '[IO.MemoryStream]::new([Convert]::FromBase64String($env:PX_SCRIPT)),[IO.Compression.CompressionMode]0)).ReadToEnd())')
+    watch = windows_watchdog(unpack, "120000", capture=False)
     settings = (("PX_SCRIPT", payload), ("PX_URL", url), ("PX_FILE", file))
     ps = ("; ".join(f"$env:{name}='{value}'" for name, value in settings) + "; " + watch + "; " +
           "; ".join(f"[Environment]::SetEnvironmentVariable('{name}', $null)" for name, _ in settings) +
           "; $global:LASTEXITCODE = $pxRc")
     cmd = ("(" + " & ".join(f'set "{name}={value}"' for name, value in settings) + " & "
-           f'powershell.exe -NoLogo -NoProfile -NonInteractive -Command "{watch}; exit $pxRc")')
+           r'"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" '
+           f'-NoLogo -NoProfile -NonInteractive -Command "{watch}; exit $pxRc")')
     return ps, cmd
 
 
@@ -258,11 +272,11 @@ def unix_first_hop(url: str, file: str) -> str:
     coded = "?code=" in url
     direct = (
         """ok=; for i in 1 2 3; do """
-        """status=$(printf 'url = "%s"\\n' "$u" | curl -q --proto '=https' -fsS --connect-timeout 10 """
-        """--max-time 35 -w '%{http_code}' -o "$f" --config -) && [ "$status" = 200 ] && { ok=1; break; }; """
+        """px_http=$(printf 'url = "%s"\\n' "$u" | curl -q --proto '=https' -fsS --connect-timeout 10 """
+        """--max-time 35 -w '%{http_code}' -o "$f" "$@" --config -) && [ "$px_http" = 200 ] && { ok=1; break; }; """
         """sleep 2; done; [ -n "$ok" ]"""
         if file == "install.md" else
-        """curl -q --proto '=https' -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --retry-connrefused -o "$f" "$u" """
+        """curl -q --proto '=https' -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --retry-connrefused -o "$f" "$@" "$u" """
     ).rstrip()
     source = compressed((CLIENT / "proxy-macos.js").read_text(encoding="utf-8"))
     native = (
@@ -285,16 +299,24 @@ def unix_first_hop(url: str, file: str) -> str:
             "awk '/^HTTP\\// { code=$2 } END { exit code != 200 }' \"$d/headers\"; fi"
         )
     wsl = compressed(windows_resolver() + (INSTALL / "proxy-wsl.ps1.txt").read_text(encoding="utf-8"))
+    linux = compressed((INSTALL / "proxy-linux.sh").read_text(encoding="utf-8"))
     return (
         f"u='{url}'; "
-        'bypass() ( target=${u#*://}; target=${target%%/*}; target=${target%%:*}; IFS=", "; set -f; '
-        'for host in ${no_proxy-${NO_PROXY:-}}; do host=${host#.}; '
-        'if [ "$host" = "*" ]; then exit 0; fi; case "$target" in "$host"|*."$host") exit 0 ;; esac; done; exit 1 ); '
+        f'theodore_get() {{ {direct}; }}; '
+        'bypass() ( target=${u#*://}; target=${target%%/*}; target=${target%%:*}; '
+        'printf "%s\\n" "${no_proxy-${NO_PROXY:-}}" | tr ", \\t" "\\n\\n\\n" | '
+        '{ while IFS= read -r host; do host=${host#.}; '
+        'if [ "$host" = "*" ]; then exit 0; fi; case "$target" in "$host"|*."$host") exit 0 ;; esac; done; exit 1; } ); '
         'if [ -n "${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]; then route=ENV; '
         'elif [ -n "${no_proxy-${NO_PROXY:-}}" ] && bypass; then route=DIRECT; '
         'elif [ "$(uname -s)" = Darwin ] && '
         "/usr/sbin/scutil --proxy | grep -Eq '(HTTPSEnable|SOCKSEnable|ProxyAutoConfigEnable|ProxyAutoDiscoveryEnable) : 1'; "
         f'then route=MAC; elif [ -n "${{WSL_PAC_URL:-}}${{WSL_INTEROP:-}}${{WSL_DISTRO_NAME:-}}" ]; then route=WSL; '
+        'elif [ "$(uname -s)" = Linux ] && { command -v gsettings >/dev/null 2>&1 || '
+        '[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/kioslaverc" ]; }; then '
+        f"if printf '%s' '{linux}' | base64 -d | gzip -dc >\"$d/linux-proxy.sh\"; "
+        "then route=$(printf '%s\\n' \"$u\" | sh -c 'IFS= read -r u; . \"$1\"; proxy_linux \"$u\"' sh \"$d/linux-proxy.sh\"); "
+        'else route=FAILED; fi; '
         'else route=DIRECT; fi; '
         'if [ "$route" = WSL ]; then '
         'if command -v powershell.exe >/dev/null && command -v wslpath >/dev/null && '
@@ -304,8 +326,9 @@ def unix_first_hop(url: str, file: str) -> str:
         f"-NoLogo -NoProfile -NonInteractive -Command '{UNPACK_POWERSHELL}' >\"$d/status\" && "
         "if grep -q '^000 0 DIRECT' \"$d/status\"; then route=DIRECT; else grep -q '^200 0 ' \"$d/status\"; fi; "
         'else [ -z "${WSL_PAC_URL:-}" ] && route=DIRECT; fi || route=FAILED; fi; '
-        f'case "$route" in MAC) {mac} ;; ENV|DIRECT) {direct} ;; WSL) : ;; '
-        '*) printf "%s\\n" "Theodore could not use this computer\'s Windows proxy settings." >&2; false ;; esac'
+        f'case "$route" in MAC) {mac} ;; ENV|DIRECT) theodore_get ;; WSL) : ;; '
+        'http://*|https://*|socks4://*|socks5h://*) theodore_get --proxy "$route" --noproxy "" ;; '
+        '*) printf "%s\\n" "Theodore could not use this computer\'s proxy settings." >&2; false ;; esac'
     )
 
 

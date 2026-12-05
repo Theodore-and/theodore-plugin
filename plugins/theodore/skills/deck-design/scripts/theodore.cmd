@@ -443,16 +443,44 @@ set "PX_URL=%~1"
 set "PX_ROUTE="
 set "PX_STATUS="
 set "PX_ENDPOINT="
+set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if defined HTTPS_PROXY if /i "%PX_URL:~0,8%"=="https://" goto :proxy_env
 if defined HTTP_PROXY if /i "%PX_URL:~0,7%"=="http://" goto :proxy_env
 if defined ALL_PROXY goto :proxy_env
-set "PX_SCRIPT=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"
-set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
+call :proxy_policy
+if not defined PX_POLICY (
+  set "PX_STATUS=DIRECT"
+  exit /b 0
+)
+set "PX_SCRIPT=H4sIAAAAAAAC/7VZe1PjyBH/359iYFUl6dbWAnuXSnCc4OOxS44FB7O3l/M6RMhjPEHW6GZGcA7n757umdHLloHbbFyFrXl193T/+iVekYuEkr8NL85JzOAppYIIKnmcKcYT8jCjCZlxqeiE3CzIYKFmPAnI95wrqUSYkiiMYyok/Cb6mVzi4XvauZpRPuGCDgT/dUEmTNBIxYug5RwLwUU/QvIDQadU0CSipEfcoeKp2+pPJp2rRUpJpy8lnd/Ei/NwTslwATLMg8ssUWxOg08smfAHaYctJ8mAdY+M7HxwTtUDF3csuQ0OeZIAb3bP1CKfP02mXMxDlKH9zJE2DBRNFMrUq7MdtxyFkr6Ar9YCzEzZbSa+At9QXoXyDjlbxdR3mMnjX4GABF5yHLyj6gMF402k55PfyKcZ6L1zcfNvYEceWwQ+znWgNd2hvxC3r+m7pBMmE1w5le9oQgWLDJFiHsgOQgHHFIDA8+EGIIAmsav35JRX9o12xkExxhtWWJ/25SKJLgCIWk//2nVbS5B4SGOQNRe5c8KEVGS3ogn7FHwI72hNWE9byS+RdeC2Mgn6tqDq1kYFxE5B/YKnQyruWURlt5VmNzGLiFQgV0SiOJSS5CgH9b9XKrWqHA2VyCJ1Fi54pjzz8wMYKBjSXzKwKQtjfwyEcBP5KMHlzDn8WC4M1HgE2olUd3UJBBsoQQZh1CYaV23y/SIFaczO5e8XAd2hWQTU10YB/gfebXI4C8WQqp79DT4mLOITWgrVz9QGoU7i8Fa2N6kHjqM1QT2bBIcQBUalk24T8Xxxr03O+C1Lahc7iuPTecqF8rYfWDIDi2+3AZlwVal0XOuB7OYOGiQUPFAk5IbzmFiIgCecHlfCwQkXh5mAIKgQCB6oyiAi0qt+92syPqLTMIvVejDSbDUKXsB2g+Ua5dFk6jJZI1ipwM8Tz5osvAUttLUVwghcDmxsV1IDNTu60YgzG6eIhf+nuCsq1LoDm30UsWdvIkFSDOi5eJkAeENmMwgO4atNCv0y+HpC3CcteBhzSd9DVI1pznumR19KEDRwBaEOhJN1gka3wqRyM4hMbjIDSZNJviei7L5JgjvgRuO3e+siWFbvYn4TxieCFrdJlbCE7AGr0SsI6dU9lbCgxII8ghQqA8IfQiFnYRzAvis+1GfB2p4ma10YP1OWQKWC59iU4CrZ6lmhgp8h5vtV0aqHzXc9DxgRR2OEk4In6WkNZ+DDVTmR0+ocfrSvZ93aHO59ebTIfL92Gj9WHwl9KOR7zAITMINcNZ7fNprNIBdHlQGyK4cmvvvLUsYlobGkKxfR6J4/dZGno8/8hdfASq9NzLeWcF4XeN4kcGszxW/H3edti558CVJSr+rjeXDCRIy+MJdV69ajAxQo1Yhn5N/NL2K+d/xuDS/F0RV0NqllexqymE62Da3K3bWD1DTb4PxFCJvL6p9fN6eOZzxFk0m4D/I3SVonZJgBTaCwuhj/K1SA+2QvT9Nrq29hdaeNados2XQLg51ldx1ZGDfXwbXVHJiL6xSh2EptArGOwS9DWx5R3plcAeze7umEAbVu1Y9WlG5CWJG6GEXtaHgibwvY+vZy1eK3vtxoc34H9rYMav5ZRriG1GG1U4lqy5Z70GpNs0R3ZQSc854KVW/hvJHhO3buwxhypQWVtoKZwvZFhSyRnrv/5o3rwxZiVrC7w2yE0+R1Pmm4Oyl2MR8Fs4QLqk4aDKMZxbYg4RBZyYGnibht/SPhV/LoTn5bPIT503fFw8z1SYeLQjVAFAOnhhTM4/jvGQUXsYMTEd7OKbYwZty/0a0wHYRqVpED6L9Zp/we+mS9CTrLaEbcf476nZ/Dzn92On8KPo8+j/evO+PXjot6UTPBH6DXSeDObGLqGwJJNeUQSNxCNZBIsbNJgwE8VTSD850Y+p8KrQ9MyqJWIrglp2Oxs+2UOvXBFHqIMvv7muI24KAEASC+AMBQh0PP0ZWxAC9y8hLMGC7L0QBdNQ3h6p4DOgStgrY8u5d0ZBozRdxR97Mcv9bwqEW7/IxuAv8c8yiM/2Ib0C0n04JWEBYggar+8VOQwEOePQSKYneU5Eto1yyAuDXjAtrs2qqvMWvVZd4pVBN/4+2sTp693pZlAQyglAIcFR5QmNVKWAKo51bkafTK/FolJUdqA4ONjGSIH0vYSthz22SvzllaRwPVg3IsRJ5lbRlUVVTVXQ1Oja+FPAsfwFEeXDhQFGxCdXc7AmcYO2VadUx3ggFjpfEe7+8X9Zeja3nrQTq92HOj3XHpQxVGOlDZnZXp3AtNZoXFg0fz2NMcupi1enjO7KsnWmPyOpMaVh2ev+H4svdWcOM869WKKf32BLBfz2+Oqr8kgcDDId84pvA48EppVhKjuQeeDj6FTHloDa2v4kBwGCYRjT3IJ7n1rcaWdRGgnYDyD4XQ5C71cGUL1liYK0Eis93kSoCJJL8RSO/H4IDFe6tNwLwu4jYcJMv1G1lG5nXVqmXKTUYCuJ+1xZF9i6kVYGV93atFioacffBotvbska4tL3ugWESdeZdmIbozhgBAibvr+nWCy/VL2CN74zxKltSeFH1VrgODA78QTON72cByazPhdRnWb1QJrmsQWYmFmgzG6goVTAyaSk2uV+SISfT8jMkZCRPoMiHORRDpBv1DgnwyQclU8DkJicz0i4VpFuvVo9PL48MrAnw+DfpH5IFBlk84kZFgqQrq2ExANfe0OfaU/QHmlhJ7EIW9/Dogtw4WUC2iE62b0zAobsrv3CZkVn1kvYZtTFGW8O74ySS1Jk8lHRs9uS/EPX6wQyyprBx8YSprhn4Fi3UnrocPjejf45T1aP6E2xXQrBhMA3xv9487LwX5qzriJkxGmCxgtwEfmYUSFyDKdj5enkE9B5heBJBHp+CCMwJW5NgO6LRAolmY3FLEMYCfiUUJXWcOcMB/7DyTM6chGMxvbdLSgeetF4QFcQxBxfNbeM781WBiagQS6cKmQUObSs/j5L5WKhSlQN5YjGAHEzzBqt3kxMrEj6Fg4U2s3dI2E6+Je61LZNdfbWBqDQug8X6/f3Z2Pbi8+Okf1nIrm23lfc6hdC94mgLcXT/xhf1R3hVsapPy9We6JV0tk61yu6mNEcfFVKUVKuaqHVGJqmL5yQapodPZqKgcEQVlsOQhn6c8ga1Sm78cInT1bfvJZKirUNOKnOjqCFbh+VhGYUon/kZomYBdlqArxeYrEmUiBsRCBQdBRc0oCVPMLAgo+3/P6nXwHVAUZxPswZiShD8k5PzCwkdkMUSqVqVANzHv6+C3RtKarwLe5pzvHp//CEXGWm/DFJ2bvIFEihsUqaO9njogEs61z+DZ4EqwOQQIoXSX1lrJcYhQ054lxb/8vnHzvsyAEtsQs1rOBsfJRH6CcIlU0Ulwg7+WwTbVNqsx2Hw3/7PayYjrYpJG6DjYQa3BhljcoIoGP11DhPbJH77b2WmZwjEwcQ0V7570T8+Oj9z6W9NS3VL/XxNiIKgcDhqxfftuuljVsaLYmpMqEjNZ6hD6XyBEF13NHwAA"
 rem Keep the destination in the environment, never interpolate it into executable PowerShell.
 for /f "delims=" %%P in ('""%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "$i=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),'-NoLogo -NoProfile -NonInteractive -EncodedCommand JABtAD0AWwBJAE8ALgBNAGUAbQBvAHIAeQBTAHQAcgBlAGEAbQBdADoAOgBuAGUAdwAoAFsAQwBvAG4AdgBlAHIAdABdADoAOgBGAHIAbwBtAEIAYQBzAGUANgA0AFMAdAByAGkAbgBnACgAJABlAG4AdgA6AFAAWABfAFMAQwBSAEkAUABUACkAKQA7ACAAJABnAD0AWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBHAFoAaQBwAFMAdAByAGUAYQBtAF0AOgA6AG4AZQB3ACgAJABtACwAWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ATQBvAGQAZQBdADoAOgBEAGUAYwBvAG0AcAByAGUAcwBzACkAOwAgAC4AIAAoAFsAUwBjAHIAaQBwAHQAQgBsAG8AYwBrAF0AOgA6AEMAcgBlAGEAdABlACgAWwBJAE8ALgBTAHQAcgBlAGEAbQBSAGUAYQBkAGUAcgBdADoAOgBuAGUAdwAoACQAZwApAC4AUgBlAGEAZABUAG8ARQBuAGQAKAApACkAKQA='); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $p=[Diagnostics.Process]::Start($i); $o=$p.StandardOutput.ReadToEndAsync(); $pxRc=28; try { if ($p.WaitForExit(8500)) { $pxRc=$p.ExitCode; [Console]::Write($o.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $pxRc" 2^>nul"') do call :proxy_route_line "%%P"
 if "%PX_ROUTE%"==" DIRECT" set "PX_ROUTE="
 if not defined PX_ROUTE if not defined PX_STATUS set "PX_STATUS=FAILED"
 set "PX_SCRIPT="
+exit /b 0
+
+:proxy_policy
+set "PX_POLICY="
+set "PX_KEY=HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+for /f "tokens=1,2,*" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%" 2^>nul"') do (
+  if /i "%%P"=="ProxyEnable" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
+  if /i "%%P"=="AutoDetect" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
+  if /i "%%P"=="AutoConfigURL" if /i "%%Q"=="REG_SZ" if not "%%R"=="" set "PX_POLICY=1"
+)
+if defined PX_POLICY exit /b 0
+rem WinINET normally stores the auto-detect bit in DefaultConnectionSettings.
+for /f "tokens=2,3" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%\Connections" /v DefaultConnectionSettings 2^>nul"') do if /i "%%P"=="REG_BINARY" call :proxy_flags %%Q
+if defined PX_POLICY exit /b 0
+rem The WinHTTP dump uses command names even on localized versions of Windows. Never run the output.
+"%SYS32%\netsh.exe" winhttp dump 2>nul | "%SYS32%\findstr.exe" /i /r /c:"^[ ]*set proxy " /c:"^[ ]*set advproxy " >nul && set "PX_POLICY=1"
+exit /b 0
+
+:proxy_flags
+set "PX_FLAGS=%~1"
+if "%PX_FLAGS:~17,1%"=="" exit /b 0
+set /a "PX_FLAGS=0x%PX_FLAGS:~16,2% & 14" >nul 2>&1
+if not "%PX_FLAGS%"=="0" set "PX_POLICY=1"
 exit /b 0
 
 :proxy_env
@@ -485,20 +513,32 @@ call :curl_once --retry 0 --proxy "%~1" --noproxy ""
 if "%CRC%"=="5" exit /b 0
 if "%CRC%"=="7" exit /b 0
 set "PX_DONE=1"
+goto :proxy_challenge
+
+:proxy_env_transfer
+call :curl_once --retry %CH_RETRY%
+
+:proxy_challenge
 rem Retry only a CONNECT challenge, before the origin has seen this request.
-"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul || exit /b 0
 if not "%HTTP%"=="000" exit /b 0
+"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul || exit /b 0
 set "PX_AUTH="
 "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" "%WORK%\headers.txt" >nul && set "PX_AUTH=negotiate"
 if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" "%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
 if not defined PX_AUTH exit /b 0
 "%CURL%" -q -V | "%SYS32%\findstr.exe" /i /l "SSPI" >nul || goto :proxy_powershell
 "%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--proxy-%PX_AUTH%" >nul || goto :proxy_powershell
-call :curl_once --retry 0 --proxy "%~1" --noproxy "" --proxy-%PX_AUTH% --proxy-user :
+if "%PX_STATUS%"=="ENV" goto :proxy_env_authenticated
+call :curl_once --retry 0 --proxy "%~1" --noproxy "" --proxy-%PX_AUTH% -U :
 if "%CRC%"=="0" if not "%HTTP%"=="407" (
   set "PX_AUTH_ENDPOINT=%~1"
   set "PX_AUTH_METHOD=%PX_AUTH%"
 )
+exit /b 0
+
+:proxy_env_authenticated
+rem Let curl keep using the effective environment endpoint and its bypass rules.
+call :curl_once --retry 0 --proxy-%PX_AUTH% -U :
 exit /b 0
 
 :proxy_try_direct
@@ -518,7 +558,7 @@ exit /b 0
 
 :proxy_powershell
 rem Bound the fallback to a proxy that actually requested integrated authentication.
-set "PX_SCRIPT=H4sIAAAAAAAC/4VU72/aMBD9zl/hsUhJtDVtP22iqrTyo4O1JREEdROqkJscxWuwM9thRBX/+85JIKHdtHxAyPfu3bvn870nMwUxoUsNkugVEMoFz9ciU6Tnj8eDXkiiFU0S4E8GxmPC+KPYkiiTCUlo9KzKrHgDUjNDNZ0GI7IGvRKx17ICKZ4kKBVIWIIEHgG5JPaUIaFO8p7gmvEM7JY1kFLIq0gzwV9htUjtlpY5eWkR/KwMT+czyR4s4JtOb7iYTW7LSHoUCb4vBuN+4I/GYRkWqWFXCPpSUpkP4XhgZRcEpW5z8z+t/qMzfVjSLNE9CTEKZjQx2ZaWGdQECrpUsSigUjH+tI9fkDu6ZetsPYGYSSgaw9jZBQnZGkSmpxAZuYzrg9zb0d0oPBD7mb5GnwxhFfdnIUqjSoUrmR0J2RW/bEmc0hS0ZNH1+z9cUne679+7Ky7HeBv409B+C+iK2BgxD2GrvQGPRIyNPXQ6s/D6s/cVdDfXoF5XektjbhddC/O0uEiapgmLqImd/lSCl4V3BBIFB+XY5XBw1f+PbgP5i+4JrMUGHLtyznYb3hQDRCyJ6SO+Ec9wcg+PE/iVgdLky340SiyKjFZNBSbLWniDbQQFECupFPH1FJgG3lkSdeN7kOJ3xVSH/tFcqT/Txu6R7xnZaDTOG9XgNO7dPcrYN2MuYy9lqjFp7bhoe5qHwjGsLtq7ZBzfb4HHE6/PEK7AcRsKdw2fLKWpztRhNKU3LQ56Ii67tRLGoXhETnsYhsHpuXe+z2qXMpcCpaCDjvUMOS4Mo3QINAapvBvIlXGpovlwSdrWC8J2HWI5NW5uUh/cdqWq4c29ZBqukuTW5DvON8H4SUD1qnwl9/7khtirqpjeatv9WNUqtc1xKpWomQyN0953fVZ1AFumyVlrdzQKjdRiW3k1gR3iElSQ4DvHFZgWmyQSWRITLjSSSLwwsydlOXCe3SjzqbVr/QH+Q/V2hwUAAA=="
+set "PX_SCRIPT=H4sIAAAAAAAC/4VV70/bSBD9nr9iy1myrRJDP90pCIkQwpErJLnYKa0QihZ7Qvawd939kUuE8r/f7NpJHKC6fmnYnXnz5s3b8dzwVDPByZ+g28kCRCYk9PlyLMVqHTxMJXv0TEheWwT/eUuaGyDn5AEjmBS8AK4fOx3MbRx8o5LRpxwCz0RxuoACyGfiz0qL6IcOiM1J8KlCQ+w9rgd82ene3s7Gk9H3H2TzUbBeSPEv8YeCwL4mqdDfZ0Q9wTVlXAV+5+TEDw/K+QutS3uMBOvDCgB5ZKVgiIu9Og3c7Q58d79tsM2FZpxcBA7SP3b/KT8kbSHJp334jVDane2P/jYg12/OriV9dm3hsSt6QCrqPimRGw1jqheN0li27rDWaMCRNst+LZQEbSRvIOMke6IoBcdQ5ca//xMHXXXb5VkMcgny2IlzLWRBrQ3wd1+ltIQsbG1ard/IVEFG6FyDREZAKBd8XQijSG80HPZ7CUkXNM+BP9swnhHGn8SKpEbmJKfpi6qyMqykmYWK4/GAFKAXIotaHlr0WYJSYwlzkMBTN9KYIaDO13bujBvwW15fSiG7zuZvYrUo/ZZG+Wt/m928rRF7N7Pp5La6KfGmnvyyM/4+i5NuMo1JG34Svz/85lvVP3pCFnNDIFeAAXtoROgPr8ajwTDZWk6UlqDCOhevu5ljgn0W5oxUaPi7rH+juFcwpybXPQkZ9sxobrM9LWunOgAFl1SxdEylYvx5e39G7uiKFaaYQMYkVCvgnJyekYQVIIyOIbVaoCd2hG8Hd4NkBzwy+hql3j5avB9NE6RGlUoW0hwQ2TQfDuqKqs4uR1c/tnul2X905+ZrxzMexYn/PuBSZFaIhwRWOurzVGTYmLVfcv2HNfDlWoN6W+k9jDUIqpasS+cFWpY5S6m9O/lHCV4VrkbXHPxNv3v1P7xtyAe8J1CIJQR+rVy9CittnAeJJzEdH614gfY9PE3gpwHcFxdba1SxSDJdNBnYLG8W9VcpuECspPDNqr0LqoUo96th8+bqF81V/I1bg4NRZGmj0Og3qiFozD08yNg2Y4expRJrTCqCEGUv14kILGqI8s4ZxxXg4vEkumIYriAIGww3DZ08pak2amdNGcXuoCeyqlsvZxzcIwqObpJkfPIl+rLNOqpozvF5UlQw8F5gjTvHMr0BmoFU0VdYK/eJqGA+n5Mj7xXDNh3iBfu4B5v6GB7VrBra3EumoZvntzY/CP7Crdp2a9qpdT+afMWvTl1Mr7QfHte1Km4P6Erc7TskCxMcbbs+rTuAFdPktLU5sEIj1S28aA/g41YiCnJ857hF3ReApMLkGcFvB4JIHJhdtbIyXOQ3yvyOq/w/pN37ViUIAAA="
 "%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "$i=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),'-NoLogo -NoProfile -NonInteractive -EncodedCommand JABtAD0AWwBJAE8ALgBNAGUAbQBvAHIAeQBTAHQAcgBlAGEAbQBdADoAOgBuAGUAdwAoAFsAQwBvAG4AdgBlAHIAdABdADoAOgBGAHIAbwBtAEIAYQBzAGUANgA0AFMAdAByAGkAbgBnACgAJABlAG4AdgA6AFAAWABfAFMAQwBSAEkAUABUACkAKQA7ACAAJABnAD0AWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBHAFoAaQBwAFMAdAByAGUAYQBtAF0AOgA6AG4AZQB3ACgAJABtACwAWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ATQBvAGQAZQBdADoAOgBEAGUAYwBvAG0AcAByAGUAcwBzACkAOwAgAC4AIAAoAFsAUwBjAHIAaQBwAHQAQgBsAG8AYwBrAF0AOgA6AEMAcgBlAGEAdABlACgAWwBJAE8ALgBTAHQAcgBlAGEAbQBSAGUAYQBkAGUAcgBdADoAOgBuAGUAdwAoACQAZwApAC4AUgBlAGEAZABUAG8ARQBuAGQAKAApACkAKQA='); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $p=[Diagnostics.Process]::Start($i); $o=$p.StandardOutput.ReadToEndAsync(); $pxRc=28; try { if ($p.WaitForExit([int]$env:PX_LIMIT*1000+1000)) { $pxRc=$p.ExitCode; [Console]::Write($o.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $pxRc" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
 set "PX_SCRIPT="
@@ -631,6 +671,7 @@ set "CH_FIRST="
 exit /b 0
 :curl_plain
 set /a CH_RETRY=CH_TRIES-1
+if "%PX_STATUS%"=="ENV" goto :proxy_env_transfer
 call :curl_once --retry %CH_RETRY%
 exit /b 0
 
@@ -818,6 +859,7 @@ if "%HTTP:~0,1%"=="3" goto :fetch_redirect
 if defined PX_ENDPOINT goto :fetch_delete
 if "%PX_STATUS%"=="FAILED" goto :fetch_delete
 if "%PX_STATUS%"=="ENV" goto :fetch_delete
+if "%PX_STATUS%"=="DIRECT" goto :fetch_delete
 if "%CAUSE%"=="PROXY_AUTH" goto :fetch_delete
 if "%RC%"=="35" set "CAUSE=TLS_INTERCEPT"
 del /q "%~2" >nul 2>&1

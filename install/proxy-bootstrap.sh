@@ -18,6 +18,8 @@ proxy_native() (
   exit "$pn_rc"
 ) 3<&0
 
+@@LINUX_HELPER@@
+
 proxy_route() { # url; writes DIRECT, ENV, MAC or an ordered list of validated endpoints
   pr_url=$1
   case "$pr_url" in
@@ -53,6 +55,8 @@ proxy_route() { # url; writes DIRECT, ENV, MAC or an ordered list of validated e
       rm -f "$proxy_dir/target"
     fi
     cat "$pr_file"
+  elif [ "$proxy_platform" = Linux ]; then
+    proxy_linux "$pr_url"
   else
     printf 'DIRECT\n'
   fi
@@ -136,7 +140,7 @@ proxy_curl() { # Preserve the original direct curl invocation.
 
 routed_head() (
   rh_url=$1; shift
-  if [ "$proxy_platform" != Darwin ] && [ -z "${WSL_PAC_URL:-}${WSL_INTEROP:-}" ]; then
+  if [ "$proxy_platform" != Darwin ] && [ "$proxy_platform" != Linux ] && [ -z "${WSL_PAC_URL:-}${WSL_INTEROP:-}" ]; then
     "${CURL:-curl}" "$@" "$rh_url"
     exit $?
   fi

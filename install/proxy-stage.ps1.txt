@@ -3,7 +3,7 @@ $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'
 try {
     $u = [Uri]$env:CH_URL
-    $p = [Uri]$env:PX_ENDPOINT
+    $p = if ($env:PX_STATUS -eq 'ENV') { Get-TheodoreEnvProxy $u } else { [Uri]$env:PX_ENDPOINT }
     $options = @{
         Uri = $u; Proxy = $p; ProxyUseDefaultCredentials = $true
         UseBasicParsing = $true; MaximumRedirection = 0; TimeoutSec = [int]$env:PX_LIMIT

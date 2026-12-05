@@ -291,8 +291,8 @@ function readText(path) {
     return ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null));
 }
 
-function writeText(path, content) {
-    $(content).writeToFileAtomicallyEncodingError(path, false, $.NSUTF8StringEncoding, null);
+function writeText(path, content, atomic = false) {
+    $(content).writeToFileAtomicallyEncodingError(path, atomic, $.NSUTF8StringEncoding, null);
 }
 
 function systemSettings() {
@@ -385,6 +385,14 @@ function evaluatePAC(script, target) {
     return result ? proxyChoices(ObjC.deepUnwrap(ObjC.castRefToObject(result)) || []) : [];
 }
 
+function addEndpoint(response, dictionary, url) {
+    if (!response.proxy && dictionary) {
+        const secure = url.startsWith('https:');
+        response.proxy = secure ? dictionary.HTTPSProxy : dictionary.HTTPProxy;
+        response.port = secure ? dictionary.HTTPSPort : dictionary.HTTPPort;
+    }
+}
+
 function run(argv) {
     if (argv[0] === 'route') {
         writeText(argv[2], route(readText(argv[1])) + '\n');
@@ -419,12 +427,12 @@ function run(argv) {
         const dictionary = choice ? dictionaryFor(choice) : spec.proxyDictionary;
         file.truncateFileAtOffset(0);
         response = transfer({...spec, proxyDictionary: dictionary, timeout: (end - Date.now()) / 1000},
-            data => file.writeData(data));
-        if (!response.proxy && dictionary) {
-            const secure = spec.url.startsWith('https:');
-            response.proxy = secure ? dictionary.HTTPSProxy : dictionary.HTTPProxy;
-            response.port = secure ? dictionary.HTTPSPort : dictionary.HTTPPort;
-        }
+            data => file.writeData(data), !bootstrap && argv[3] ? head => {
+                const snapshot = {...head};
+                addEndpoint(snapshot, dictionary, spec.url);
+                writeText(argv[3], JSON.stringify(snapshot), true);
+            } : undefined);
+        addEndpoint(response, dictionary, spec.url);
         if (response.status || ![-1003, -1004].includes(response.error)) break;
     }
     file.closeFile;
@@ -446,7 +454,7 @@ function run(argv) {
     }
 }
 
-function transfer(spec, receive) {
+function transfer(spec, receive, announce) {
     const config = $.NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.timeoutIntervalForResource = spec.timeout;
     config.timeoutIntervalForRequest = spec.timeout;
@@ -465,10 +473,11 @@ function transfer(spec, receive) {
     let length = 0;
 
     function record(http) {
-        if (http.isNil() || !http.isKindOfClass($.NSHTTPURLResponse)) return;
+        if (response.status || http.isNil() || !http.isKindOfClass($.NSHTTPURLResponse)) return;
         response.status = Number(http.statusCode);
         response.headers = ObjC.deepUnwrap(http.allHeaderFields);
         if (response.status >= 300) limit = Math.min(limit, spec.errorLimit);
+        if (announce) announce(response);
     }
 
     ObjC.registerSubclass({
@@ -533,6 +542,7 @@ function transfer(spec, receive) {
     const end = Date.now() + spec.timeout * 1000;
     while (!finished && Date.now() < end) {
         $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.025));
+        if (announce && !response.status) record(task.response);
     }
     session.invalidateAndCancel;
     if (!finished) response.error = -1001;
@@ -552,6 +562,132 @@ proxy_native() (
   kill "$pn_watch" 2>/dev/null; wait "$pn_watch" 2>/dev/null
   exit "$pn_rc"
 ) 3<&0
+
+# Linux desktop policy before the bundled runtime is available. Output data only.
+proxy_linux() (
+  set -f
+  pl_url=$1 pl_scheme=${1%%:*}
+  pl_kde=${XDG_CONFIG_HOME:-$HOME/.config}/kioslaverc
+  pl_mode= pl_server= pl_ignore= pl_reverse= pl_pac= pl_route=
+  if command -v gsettings >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
+    pl_mode=$(timeout -k 1 3 gsettings get org.gnome.system.proxy mode 2>/dev/null) || pl_mode=
+  fi
+  case ${XDG_CURRENT_DESKTOP:-}:$pl_mode in
+    *GNOME*:*|*gnome*:*) pl_use_kde= ;;
+    *KDE*:*|*kde*:*|*:|*:"'none'") pl_use_kde=1 ;;
+    *) pl_use_kde= ;;
+  esac
+  if [ -n "$pl_use_kde" ] && [ -r "$pl_kde" ]; then
+    pl_setting() {
+      awk -v wanted="$1" '
+        /^\[/ { group = $0 == "[Proxy Settings]" }
+        group && index($0, wanted "=") == 1 { value = substr($0, length(wanted)+2) }
+        END { print value }
+      ' "$pl_kde"
+    }
+    case $(pl_setting ProxyType) in
+      0|4) pl_mode="'none'" ;;
+      1) pl_mode=kde-manual
+         pl_server=$(pl_setting "${pl_scheme}Proxy")
+         pl_ignore=$(pl_setting NoProxyFor)
+         pl_reverse=$(pl_setting ReversedException) ;;
+      2) pl_mode=auto; pl_pac=$(pl_setting 'Proxy Config Script') ;;
+      3) pl_mode=wpad ;;
+    esac
+  fi
+  case "$pl_mode" in
+    "'manual'")
+      pl_host=$(timeout -k 1 3 gsettings get "org.gnome.system.proxy.$pl_scheme" host 2>/dev/null) || pl_host=
+      pl_host=${pl_host#\'}; pl_host=${pl_host%\'}
+      pl_port=$(timeout -k 1 3 gsettings get "org.gnome.system.proxy.$pl_scheme" port 2>/dev/null) || pl_port=
+      pl_ignore=$(timeout -k 1 3 gsettings get org.gnome.system.proxy ignore-hosts 2>/dev/null) || pl_ignore=
+      pl_ignore=$(printf '%s' "$pl_ignore" | tr -d "[]'")
+      case "$pl_host" in \[*\]) ;; *:*) pl_host="[$pl_host]" ;; esac
+      if [ -n "$pl_host" ]; then pl_server="http://$pl_host:$pl_port"; fi ;;
+    kde-manual)
+      # KDE stores its optional port after a space.
+      pl_server=$(printf '%s' "$pl_server" | sed 's/  *\([0-9][0-9]*\)$/:\1/') ;;
+    "'auto'")
+      pl_pac=$(timeout -k 1 3 gsettings get org.gnome.system.proxy autoconfig-url 2>/dev/null) || pl_pac=
+      pl_pac=${pl_pac#\'}; pl_pac=${pl_pac%\'}
+      pl_mode=auto ;;
+    auto|wpad) ;;
+    *) printf 'DIRECT\n'; exit ;;
+  esac
+  if [ "$pl_mode" = auto ] || [ "$pl_mode" = wpad ]; then
+    if command -v gjs >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
+      pl_route=$(printf '%s\n' "$pl_url" | timeout -k 1 6 gjs -c '
+        const Gio = imports.gi.Gio;
+        const input = new Gio.DataInputStream({base_stream: new Gio.UnixInputStream({fd: 0})});
+        const resolver = Gio.ProxyResolver.get_default();
+        if (resolver.constructor.name.includes("Dummy")) imports.system.exit(1);
+        const [url] = input.read_line_utf8(null);
+        print(resolver.lookup(url, null)[0] || "");
+      ' 2>/dev/null) || pl_route=
+    fi
+    if [ "${pl_route:-}" = direct:// ]; then
+      # A missing explicit script can look like DIRECT to a desktop provider.
+      case "$pl_pac" in
+        *[!a-zA-Z0-9:/?@.%_~\&=+#,\[\]-]*) printf 'FAILED\n'; exit ;;
+        http://*|https://*)
+          printf 'url = "%s"\n' "$pl_pac" | "${CURL:-curl}" -q --proto '=http,https' --noproxy '*' -fsS \
+            --connect-timeout 3 --max-time 5 --max-filesize 1048576 -o /dev/null --config - 2>/dev/null ||
+            { printf 'FAILED\n'; exit; } ;;
+        "") [ "$pl_mode" = wpad ] || { printf 'FAILED\n'; exit; } ;;
+        *) printf 'FAILED\n'; exit ;;
+      esac
+      printf 'DIRECT\n'; exit
+    fi
+    [ -n "${pl_route:-}" ] || { printf 'FAILED\n'; exit; }
+    pl_server=$pl_route
+  fi
+  pl_target=${pl_url#*://}; pl_target=${pl_target%%/*}
+  case "$pl_target" in \[*\]*) pl_target=${pl_target#\[}; pl_target=${pl_target%%\]*} ;;
+    *) pl_target=${pl_target%%:*} ;; esac
+  pl_match=
+  IFS=', 	'
+  for pl_name in $pl_ignore; do
+    pl_suffix=${pl_name#\*.}; pl_suffix=${pl_suffix#.}
+    case "$pl_target" in "$pl_suffix"|*."$pl_suffix") pl_match=1; break ;; esac
+    if [ "$pl_name" = '*' ]; then pl_match=1; break; fi
+    case "$pl_name" in */*) # IPv4 CIDR in GNOME's default bypass list.
+      if awk -v host="$pl_target" -v block="$pl_name" '
+        function ip(s, a, i, n) {
+          if (split(s,a,".") != 4) return -1
+          for (i=1;i<=4;i++) {
+            if (a[i] !~ /^[0-9]+$/ || a[i]>255) return -1
+            n=n*256+a[i]
+          }
+          return n
+        }
+        BEGIN {
+          split(block,c,"/"); h=ip(host); b=ip(c[1])
+          if (h<0 || b<0 || c[2]!~/^[0-9]+$/ || c[2]>32) exit 1
+          d=2^(32-c[2]); exit int(h/d)!=int(b/d)
+        }
+      '; then pl_match=1; break; fi ;;
+    esac
+  done
+  if [ "$pl_reverse" = true ] || [ "$pl_reverse" = 1 ]; then
+    if [ -z "$pl_match" ]; then printf 'DIRECT\n'; exit; fi
+  elif [ -n "$pl_match" ]; then
+    printf 'DIRECT\n'; exit
+  fi
+  if [ -z "$pl_server" ]; then printf 'DIRECT\n'; exit; fi
+  case "$pl_server" in *://*) ;; *) pl_server="http://$pl_server" ;; esac
+  # Do not accept credentials, metacharacters, paths, or multiple entries as an endpoint.
+  if printf '%s\n' "$pl_server" | LC_ALL=C awk '
+    NR == 1 && /^(https?|socks4|socks5h?):\/\/([a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\]):[0-9]+$/ {
+      address=$0; sub(/^.*:/,"",address); port=address+0; valid=(port>0 && port<=65535)
+    }
+    END { exit !(NR==1 && valid) }
+  '; then
+    case "$pl_server" in socks5://*) pl_server="socks5h://${pl_server#*://}" ;; esac
+    printf '%s\n' "$pl_server"
+  else
+    printf 'FAILED\n'
+  fi
+)
 
 proxy_route() { # url; writes DIRECT, ENV, MAC or an ordered list of validated endpoints
   pr_url=$1
@@ -588,6 +724,8 @@ proxy_route() { # url; writes DIRECT, ENV, MAC or an ordered list of validated e
       rm -f "$proxy_dir/target"
     fi
     cat "$pr_file"
+  elif [ "$proxy_platform" = Linux ]; then
+    proxy_linux "$pr_url"
   else
     printf 'DIRECT\n'
   fi
@@ -635,7 +773,7 @@ proxy_transfer() { # url, one route, then original curl arguments
     pt_windows_out=$(wslpath -w "$proxy_dir/download") && pt_windows_head=$(wslpath -w "$proxy_dir/headers") ||
       { printf '000 0'; return 5; }
     printf '%s\n' "$pt_url" "${WSL_PAC_URL:-}" "${CURL_DATA:-}" "$pt_windows_out|$pt_windows_head|$pt_method $pt_timeout" |
-      PX_SCRIPT='H4sIAAAAAAAC/7Vaa3fbuBH9rl+BODyHZCMxsrPZbq2qteJH4m4Sq5a8bldRU5qCLK4pUguQdtSs/3vvAOBLD9u73eqcWCIBzAxm7ryAPGdnMWd/G5x9ZFGIXwsumOAyibI0TGJ2N+MxmyUy5RN2tWT9ZTpLYo+9SZJUpsJfsMCPIi4kvmP1m53T4lveGs54MkkE74vky5JNQsGDNFp6DetYiET0AiLfF3zKBY8DzrrMHqTJwm70JpPWcLngrNWTks+vouVHf87ZYAkZ5t55FqfhnHuXYTxJ7qR5bFhxBtZdNjLvvY88vUvETRhfe4dJHIN3eBumy/z9aTxNxNwnGZqPLGniIeVxSjJ162zHDSslSZ/AV2kBb6bhdSZ+B76+HPryhjgbxdRn6JfHX0BAgpcce295+oHDeBPpuOwXdjmD3ltnVz+BHfvaYPhYnz2l6Rb/mdk9Rd9mLT+e0MipfMtjLsJAEyneg2zfF1iWAgSOix1AAEViV83JKa/MG7XHXvFMO6ywPu3JZRycAYhKT//etRv3kHjAI8iai9w6CYVM2W5FE+aX98G/4TVhHWUlt0TWgd3IJPRtQNWpPRUQO4X6RbIYcHEbBlx2GovsKgoDJlPIFbAg8qVkOcqh/ndpujCqHA1SkQXpe3+ZZKmjv76HgbwB/zmDTUM/cscgRJPYhYTL6XX0MVxCqPEI2gnSzuoQBOungvX9oMkUrprszXIBafTM+18vArnDZhFIX1sF+B94N9nhzBcDnnbNt3cRh0Ey4aVQvSzdItRJ5F/L5jb1YDlZE+rZJjhCFIzKJ51NxPPBvSZ7n1yHcW1jR1F0Ol8kInV27sJ4BovvNIFMbFWmKq51IbvegwIJhweKmF0lScQMROAJp8eVcHCSiMNMIAimBAQHqtKICNSo2/k9GR/xqZ9F6XowUmwVCp7AdovlNsqjyNRlMkYwUsHPY8eYzL+GFprKCn4Al4ONzchCQ808XSnE6YlTwsL/U9wVFSrdwWYXInLMTiQkpYCei5cJwBuZTSPYx58mK/Qb4s8D4j5owcMokfwdomrEc94z9fRbCUIDQ4Q6CCfrBLVuhU7l+iHQuUk/SB5P8jkBD283SXADbjx6tbcugmH1Nkqu/OhE8GI3i1QYQmaB0egQIb06pxIWUrFkXyFFmoHwB1/ImR95mDdMBmotrO0ossaF6TMNY1QqtC6cMhplz7pGKO9HxHy3Klp1sf5bzwNaxNGY4JTil3SUhjP4cFVO4rT6jj7K17NO7R3NfXq0yFy3tpo+Rh8xvyvk+5p5OmB6uWoct6k1myEXB5UHYlc+6vju3pcy3jMeSb6yEYXu+UMbeTj6zJ+4Dar0mkz/VRLO6wLPNwnc2E7xm3HncduSJ59DSu5UfTwPTpSIyRfmsmrdenRAgVKNeFr+3Xwj+m/b7dTwUixdQecmtexM/TDikx1Nq7J35SA1zW5w/iKEzWX1n1s3p4pnyYJMJrEf4q+TtErIeANNkLCqGP8rKsB9tpen6bXRVxhtNylN6yGTbvHQvu+sI4vi5jq4nm0OzMV2ilBspNaBWMXgp6Etjyhvda4Au1d7KmGg1q360YrSdQgrUlfISTsKnsTbALY+vRw1+K0Pb7R5cgN7GwY1/ywj3IbUYbRTiWr3Dfug0ZhmserKGJzzlou03sI5I813bN36EXKlAZWygn5F7Uvqh7F07P2XL20XU5geoe6OshG9Zi/yl5q7taAu5kKEhnBB1Vp4g2DGqS2IE0RWduAoInZTfUl8yyS4kd8UP/z81+vix8x2WSsRhWpAlAKnghTe0/PfMw4XMQ8nwr+ec2ph9HPvSrXCvO+ns4ocoP9ynfI79MlqEjrLYMbsf416rR/91n/arT95n0afxvufW+MXlk16SWciuUOvE2PP4UTXNwxJdZEgkNiFapBIqbNZeH38qmiG3rci9D8VWh9CKYtaidGUnI7Bzo5V6tSFKdQjyezuK4o7wEEJAiC+AMBAhUPHUpWxgBdZeQmmDZflaEBXzX1s3bGgQ2gV2nLMXNaSiyhMmT3qfJLjFwoetWiXr1FN4J+jJPCjv5gG9JmVKUErCPOIQFX/9ClI0CLHLIKiwhvO8iGya+Yhbs0SgTa7NuoqzBp16TOFauLfuDujk0e398ywAAOUUsBR4QGFWY2EJYC6dkWejV6Zb6ukZEllYNhIS0b4MYSNhF27yfbqnKVxNKgeyjEQeZS1YVBVUVV3NThtPBZyDHyAozy4JKAowglX3e0IzjC2yrRq6e6EAsZK4z3e3y/qL0vV8saDVHox60a749KHKoxUoDIzK69zL9SZFYMHX/XPruLQoazVpXV6Xj3RapPXmdSwaiX5CcdvO7fCjvOsVyum1OkJsF/Pb1ZaPyRB4EmQbyxdeBw4pTQriVHvg1Z7l36YOmQNpa9igXfoxwGPHOST3PpGY/d1EdBOoPwjIRS5c/W4MoVqLMqVkEhP17kSMJHsF4b0fgwHLM6ttgHzcxG3sZDdr+/IMNLHVauWKSdpCbA/Y4sjc4qpFGBkfdGtRYoNOfvgq57aNUs6przsQrGEOn2WZiDaHiMAcGbv2m6d4P36JsySvXEeJUtqD4q+KteBxoFbCKbwfb+B5bPthNdlWN9RJbiuQWQlFioyFKsrVCgxKCo1uZ6zo1CS52ehnDE/RpeJOBcg0vV7h4z4ZIKzqUjmzGcyUwcL0yxSo0en58eHQwY+l/3eEbsLkeXjhMlAhIvUq2Mzhmpu+ebYU/YHlFtK7CEKO/l2ILcKFqgWyYnWzakZFDtNbuxNyKz6yHoNuzFFGcK74weT1Jo8lXSs9WQ/Eff0oQ6xpLKy8ImpbDP0K1isO3E9fChE/xqnrEfzB9yugGbFYArge7vftZ8K8ud1xE1CGVCywGwNPjbzJQ0gyrYuzt+jngOmlx7y6BQuOGOwYkLtgEoLLJj58TUnHAP8oViW0LXmgANd7DySM6c+DOY2tmnpwHHWC8KCOIWg4vcr/M7c1WCiawQWqMJmg4a2lZ7aq8o6YaUieM4C9HggizQLy6czzvwFub9/FXFzOYW6+jYUSTw3p4tBlE2oUA5TyZK7mH08+9w/P/vHP5nIIsCpUamiNDChuuOShE68lRc/+CIkdk5ROqHHsT+rOtx2GytFliap8AO59nvv32vumwOzffzxB2SCtQI0TPlcOzcRKXZQ+Hdz3b8B1znBQK31hiKcw4oiVaV0YyUQUS2oa+i4uJf5g50Xz7qqplpRj5ZvveN4Ii+BaaJKnR5NcNfCzLYEtOoo+u/mG0UrY7ZNkRTQec7gIk0V0clXSPKrZLJkPgI/3Wq2JjwK5yFdYsoUtm8yuoUQHFlL8oWPOsYkCMKP8b+Uf0EGsMDsGg4nV64qgdoYSe/QVPL2o9eaENe0uSMswoY4cHTO/cl7yIdAburPLYNqN1tHp5CGop6zcbwAxadfUPi/wnwoHTlohhn4CtUtI+FCkWlYc3VphhGlMgUYPSWnw1T/YOmIhPGt9lF7+vZ1u90wXasKYdrlCe4VcS/Ri3Elr91ut9nryh20jVDCv4BxG3goPUCq+0BYFF6Qk9Zwqh9N5PMeZthmeYqrMNMdhKk/i1OKnGDDVPH5cdhBiXE93co6LA8gBRnz6kJycxx6iJiv78SkKo2FOQIxh8NvfBkGfV+o1t6Md9gH/0s4z+bnXN+r6yai3WHmQG/AFZZUrFRWLCia61sQ0mauuJmy0dxc75LD988Gw1oJkm/We2PgOCQfOY6DhOIplHoxPPmOjsreLGEGR6HWXV9dudgm/zDxmsZe/iRh720yUY59d9w7sk3/oamdZekJAKV6tyztlAN9X8rhTGS51lilTUOpwOhQlZqg1iW/OqeLSQS1g9yceq7JVuUWVDf92Tv+EnA1kZqYBebzlb5v7ZhfbaS6kDJoJllLnycpTNAV+HkB+xNduMLXbFNp52/cLWcID/Ihgw5FJksq2/xhh/zh27Y5R6JDIgPd8tDE3Vl1k/yzneLrbx+hWKOjiW9rDjYhol6sTzUkRqdnHqED4sDPfKrPAZI6qxwQBNzcnIMUs+fq/zMslsPEUfTc2sGqeuWh9VgkkqLs5txlSa3/3BuFMchhMtGYsSg/6ZJ1591w2H+56+3mq4xOyph3w1VFDyrvELy5kN73fCmVO2gyqK13rK+Ydr9Pei7mjWjp2N3J77FLtSgr9aKIDAWXNUlBUdPcN1s031f7KUY1xrxvbEfHHx+j8198YrMeqCQAAA==' WSLENV="PX_SCRIPT:${WSLENV:-}" pn_wait=$((pt_timeout + 8)) \
+      PX_SCRIPT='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' WSLENV="PX_SCRIPT:${WSLENV:-}" pn_wait=$((pt_timeout + 8)) \
         proxy_native powershell.exe -NoLogo -NoProfile -NonInteractive -Command '$m=[IO.MemoryStream]::new([Convert]::FromBase64String($env:PX_SCRIPT)); $g=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Decompress); . ([ScriptBlock]::Create([IO.StreamReader]::new($g).ReadToEnd()))' \
         >"$proxy_dir/result" 2>/dev/null
     pt_rc=$?
@@ -671,7 +809,7 @@ proxy_curl() { # Preserve the original direct curl invocation.
 
 routed_head() (
   rh_url=$1; shift
-  if [ "$proxy_platform" != Darwin ] && [ -z "${WSL_PAC_URL:-}${WSL_INTEROP:-}" ]; then
+  if [ "$proxy_platform" != Darwin ] && [ "$proxy_platform" != Linux ] && [ -z "${WSL_PAC_URL:-}${WSL_INTEROP:-}" ]; then
     "${CURL:-curl}" "$@" "$rh_url"
     exit $?
   fi

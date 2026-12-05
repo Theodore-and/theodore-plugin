@@ -4,16 +4,44 @@ set "PX_URL=%~1"
 set "PX_ROUTE="
 set "PX_STATUS="
 set "PX_ENDPOINT="
+set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if defined HTTPS_PROXY if /i "%PX_URL:~0,8%"=="https://" goto :proxy_env
 if defined HTTP_PROXY if /i "%PX_URL:~0,7%"=="http://" goto :proxy_env
 if defined ALL_PROXY goto :proxy_env
+call :proxy_policy
+if not defined PX_POLICY (
+  set "PX_STATUS=DIRECT"
+  exit /b 0
+)
 set "PX_SCRIPT=@@WIN_HELPER@@"
-set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 rem Keep the destination in the environment, never interpolate it into executable PowerShell.
 for /f "delims=" %%P in ('""%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "@@WIN_COMMAND@@" 2^>nul"') do call :proxy_route_line "%%P"
 if "%PX_ROUTE%"==" DIRECT" set "PX_ROUTE="
 if not defined PX_ROUTE if not defined PX_STATUS set "PX_STATUS=FAILED"
 set "PX_SCRIPT="
+exit /b 0
+
+:proxy_policy
+set "PX_POLICY="
+set "PX_KEY=HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+for /f "tokens=1,2,*" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%" 2^>nul"') do (
+  if /i "%%P"=="ProxyEnable" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
+  if /i "%%P"=="AutoDetect" if /i "%%Q"=="REG_DWORD" if not "%%R"=="0x0" set "PX_POLICY=1"
+  if /i "%%P"=="AutoConfigURL" if /i "%%Q"=="REG_SZ" if not "%%R"=="" set "PX_POLICY=1"
+)
+if defined PX_POLICY exit /b 0
+rem WinINET normally stores the auto-detect bit in DefaultConnectionSettings.
+for /f "tokens=2,3" %%P in ('""%SYS32%\reg.exe" query "%PX_KEY%\Connections" /v DefaultConnectionSettings 2^>nul"') do if /i "%%P"=="REG_BINARY" call :proxy_flags %%Q
+if defined PX_POLICY exit /b 0
+rem The WinHTTP dump uses command names even on localized versions of Windows. Never run the output.
+"%SYS32%\netsh.exe" winhttp dump 2>nul | "%SYS32%\findstr.exe" /i /r /c:"^[ ]*set proxy " /c:"^[ ]*set advproxy " >nul && set "PX_POLICY=1"
+exit /b 0
+
+:proxy_flags
+set "PX_FLAGS=%~1"
+if "%PX_FLAGS:~17,1%"=="" exit /b 0
+set /a "PX_FLAGS=0x%PX_FLAGS:~16,2% & 14" >nul 2>&1
+if not "%PX_FLAGS%"=="0" set "PX_POLICY=1"
 exit /b 0
 
 :proxy_env
@@ -46,20 +74,32 @@ call :curl_once --retry 0 --proxy "%~1" --noproxy ""
 if "%CRC%"=="5" exit /b 0
 if "%CRC%"=="7" exit /b 0
 set "PX_DONE=1"
+goto :proxy_challenge
+
+:proxy_env_transfer
+call :curl_once --retry %CH_RETRY%
+
+:proxy_challenge
 rem Retry only a CONNECT challenge, before the origin has seen this request.
-"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul || exit /b 0
 if not "%HTTP%"=="000" exit /b 0
+"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul || exit /b 0
 set "PX_AUTH="
 "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" "%WORK%\headers.txt" >nul && set "PX_AUTH=negotiate"
 if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" "%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
 if not defined PX_AUTH exit /b 0
 "%CURL%" -q -V | "%SYS32%\findstr.exe" /i /l "SSPI" >nul || goto :proxy_powershell
 "%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--proxy-%PX_AUTH%" >nul || goto :proxy_powershell
-call :curl_once --retry 0 --proxy "%~1" --noproxy "" --proxy-%PX_AUTH% --proxy-user :
+if "%PX_STATUS%"=="ENV" goto :proxy_env_authenticated
+call :curl_once --retry 0 --proxy "%~1" --noproxy "" --proxy-%PX_AUTH% -U :
 if "%CRC%"=="0" if not "%HTTP%"=="407" (
   set "PX_AUTH_ENDPOINT=%~1"
   set "PX_AUTH_METHOD=%PX_AUTH%"
 )
+exit /b 0
+
+:proxy_env_authenticated
+rem Let curl keep using the effective environment endpoint and its bypass rules.
+call :curl_once --retry 0 --proxy-%PX_AUTH% -U :
 exit /b 0
 
 :proxy_try_direct

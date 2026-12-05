@@ -959,11 +959,14 @@ class InstallPage(unittest.TestCase):
         self.assertIsNotNone(page_fetches)
         powershell, cmd = (next(line for line in lines if line.strip().startswith(label))
                            for label in ("Windows PowerShell:", "Windows cmd:"))
+        # The published payload omits standalone comments to leave room for cmd's expanded paths.
+        resolver = "\n".join(line for line in sync_launchers.windows_resolver().splitlines()
+                             if not line.lstrip().startswith("#"))
         for line in (*page_fetches.groups(), powershell, cmd):
             payload = re.search(r"PX_SCRIPT[=]('?)([A-Za-z0-9+/=]+)\1", line.removeprefix("$env:"))
             self.assertIsNotNone(payload)
             helper = gzip.decompress(base64.b64decode(payload[2])).decode()
-            self.assertIn(sync_launchers.windows_resolver(), helper)
+            self.assertTrue(helper.startswith(resolver), "the download uses the shared Windows resolver")
             self.assertIn("$rc -eq 35 -and !$revoked", helper)
             self.assertIn("0x8009201[23]|CRYPT_E_(NO_REVOCATION_CHECK|REVOCATION_OFFLINE)", helper)
             self.assertEqual(helper.count("--ssl-revoke-best-effort"), 1)
