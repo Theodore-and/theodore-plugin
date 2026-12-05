@@ -3,7 +3,7 @@
 # skill arguments or nested objects cannot stand in for the tool or skill name.
 LC_ALL=C
 export LC_ALL
-max_input_bytes=65536
+max_input_bytes=8192
 if [ -n "${BASH_VERSION:-}" ]; then
   # Success means read found a raw NUL or reached one byte past the limit.
   IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
