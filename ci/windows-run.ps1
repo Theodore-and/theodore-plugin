@@ -6,12 +6,13 @@
 # C:\theodore-ci-cache, when it exists (ci/run.sh makes it on a throwaway Azure machine), holds the pinned CPython and
 # the bundle download cache instead of C:\theodore-ci: it outlives the run, so a prepared image (ci/azure-windows.sh
 # capture) carries them (the CPython archive's sha256 was checked when it was put there).
-# -Part k -Parts n (0 <= k < n; the GitHub Actions gate, .github/workflows/gate.yml): one machine of n. Every group of
+# -PartIndex k -PartCount n (0 <= k < n; the GitHub Actions gate, .github/workflows/gate.yml): one machine of n. Every group of
 # the side-by-side run below is made n times smaller (n times as many groups of each kind), and this machine runs the
 # groups whose number modulo n is k, so the n machines together run every test once; its shim and runtime results are
-# its part's. -Parts 1 (the default) is the whole run, as before.
-param([string]$Release, [string]$File, [string]$Sha256, [string]$Mode = '', [int]$Part = 0, [int]$Parts = 1)
-if ($Parts -lt 1 -or $Part -lt 0 -or $Part -ge $Parts) { throw "-Part $($Part) -Parts $($Parts) needs 0 <= Part < Parts" }
+# its part's. -PartCount 1 (the default) is the whole run, as before.
+param([string]$Release, [string]$File, [string]$Sha256, [string]$Mode = '', [int]$PartIndex = 0, [int]$PartCount = 1)
+# (not $Part: PowerShell names ignore case, and the log loop below has its own $part)
+if ($PartCount -lt 1 -or $PartIndex -lt 0 -or $PartIndex -ge $PartCount) { throw "-PartIndex $($PartIndex) -PartCount $($PartCount) needs 0 <= PartIndex < PartCount" }
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $base = 'C:\theodore-ci'
@@ -79,7 +80,7 @@ print("\n".join(ids(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))))
     $launcherIds = @(& "$env:SystemRoot\System32\cmd.exe" /d /s /c "`"`"$py`" `"$lister`" tests.test_launcher 2>nul`"" | Where-Object { $_ -match '^tests\.test_launcher\.[A-Za-z0-9_.]+$' })
     # (CPUs / 2) - 1 launcher groups: with 6 on 8 vCPU, the first-run tests' 60 s wait for the background stage 2
     # ran out under the load (4 failures); with 5 processes in all, none did.
-    $n = [Math]::Max(1, [Math]::Floor([Environment]::ProcessorCount / 2) - 1) * $Parts
+    $n = [Math]::Max(1, [Math]::Floor([Environment]::ProcessorCount / 2) - 1) * $PartCount
     $groups = [ordered]@{}
     for ($i = 0; $i -lt $n; $i++) { $groups["launcher-$i"] = @() }
     for ($i = 0; $i -lt $launcherIds.Count; $i++) { $groups["launcher-$($i % $n)"] += $launcherIds[$i] }
@@ -87,24 +88,24 @@ print("\n".join(ids(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))))
     # The installer suite in two groups the same way (one group of it was the long pole once the rest was split)
     $installerIds = @(& "$env:SystemRoot\System32\cmd.exe" /d /s /c "`"`"$py`" `"$lister`" tests.test_installer 2>nul`"" | Where-Object { $_ -match '^tests\.test_installer\.[A-Za-z0-9_.]+$' })
     if ($installerIds.Count) {
-        for ($i = 0; $i -lt 2 * $Parts; $i++) { $groups["installer-$i"] = @() }
-        for ($i = 0; $i -lt $installerIds.Count; $i++) { $groups["installer-$($i % (2 * $Parts))"] += $installerIds[$i] }
+        for ($i = 0; $i -lt 2 * $PartCount; $i++) { $groups["installer-$i"] = @() }
+        for ($i = 0; $i -lt $installerIds.Count; $i++) { $groups["installer-$($i % (2 * $PartCount))"] += $installerIds[$i] }
     } else { $groups['installer-0'] = @('tests.test_installer') }  # could not list: the suite whole
     $slow = @('tests.test_launcher', 'tests.test_installer')
     # The other suites in two groups, largest module first into the lightest group (by file size): one 'rest' group
     # was itself the long pole once the launcher suite was split; with the installer suite in two groups, three 'rest'
     # groups made 8 processes on 8 vCPU (they end within about 200 s; the launcher and installer groups take 400 to 600).
     $restFiles = @(Get-ChildItem "$repo\tests" -Filter 'test_*.py' | Where-Object { $slow -notcontains ('tests.' + $_.BaseName) } | Sort-Object Length -Descending)
-    $m = 2 * $Parts; $load = @(0) * $m
+    $m = 2 * $PartCount; $load = @(0) * $m
     for ($i = 0; $i -lt $m; $i++) { $groups["rest-$i"] = @() }
     foreach ($f in $restFiles) {
         $k = 0; for ($i = 1; $i -lt $m; $i++) { if ($load[$i] -lt $load[$k]) { $k = $i } }
         $groups["rest-$k"] += 'tests.' + $f.BaseName; $load[$k] += $f.Length
     }
-    # this machine's groups: those whose number modulo -Parts is -Part (every group when -Parts is 1)
-    if ($Parts -gt 1) {
-        foreach ($g in @($groups.Keys)) { if ([int]($g -replace '^.*-', '') % $Parts -ne $Part) { $groups.Remove($g) } }
-        [IO.File]::AppendAllText("$out\shim.log", "===== part $($Part + 1) of $($Parts): groups $(@($groups.Keys) -join ', ')`r`n")
+    # this machine's groups: those whose number modulo -PartCount is -PartIndex (every group when -PartCount is 1)
+    if ($PartCount -gt 1) {
+        foreach ($g in @($groups.Keys)) { if ([int]($g -replace '^.*-', '') % $PartCount -ne $PartIndex) { $groups.Remove($g) } }
+        [IO.File]::AppendAllText("$out\shim.log", "===== part $($PartIndex + 1) of $($PartCount): groups $(@($groups.Keys) -join ', ')`r`n")
     }
     $shimSync = Step "$out\shim.log" "tools\sync_launchers.py --check"
     $procs = [ordered]@{}

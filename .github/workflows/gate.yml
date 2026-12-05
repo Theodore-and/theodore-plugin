@@ -124,7 +124,7 @@ jobs:
           $a = $p.assets.'win32-x64'
           $k, $n = '${{ matrix.part }}'.Split('/')
           $t0 = Get-Date
-          & powershell -NoProfile -ExecutionPolicy Bypass -File C:\theodore-ci\repo\ci\windows-run.ps1 $p.pbs_release $a.file $a.sha256 '' -Part ([int]$k - 1) -Parts ([int]$n)
+          & powershell -NoProfile -ExecutionPolicy Bypass -File C:\theodore-ci\repo\ci\windows-run.ps1 $p.pbs_release $a.file $a.sha256 '' -PartIndex ([int]$k - 1) -PartCount ([int]$n)
           "windows-run.ps1 part ${{ matrix.part }}: $([int]((Get-Date) - $t0).TotalSeconds) s" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           New-Item -ItemType Directory -Force ci\out\windows-x64 | Out-Null
           Copy-Item C:\theodore-ci\out\*.log, C:\theodore-ci\out\*.result, C:\theodore-ci\out\*.txt ci\out\windows-x64\ -ErrorAction SilentlyContinue

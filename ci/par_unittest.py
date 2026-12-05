@@ -79,6 +79,9 @@ def main() -> int:
         discovered = list(ids(unittest.defaultTestLoader.loadTestsFromNames([f"tests.{m}" for m in sorted(only)])))
     else:
         prefix, mode = "", "discover"
+        # the repository too, as `python -m unittest discover` has it (the current folder): a module that imports
+        # `tests.support` must import here as it does in the serial run, or the whole suite falls back to one process
+        sys.path.insert(0, str(ROOT))
         discovered = list(ids(unittest.defaultTestLoader.discover("tests")))
     # a module that fails to import shows up as unittest.loader._FailedTest: run the suite itself then, serially
     if any(i.startswith("unittest.loader") for i in discovered):
