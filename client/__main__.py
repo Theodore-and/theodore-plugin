@@ -27,4 +27,7 @@ if code is None:
 _faults = sys.modules.get("theodore_client.faults")
 if _faults is not None:         # a fault filed by this command goes before it ends (at most a few seconds, after its answer)
     _faults.wait_idle(3.0)
+if sys.argv[1:2] == ["mcp"]:
+    from theodore_client.mcp import exit_process
+    exit_process(code)
 sys.exit(code)

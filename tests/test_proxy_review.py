@@ -287,7 +287,7 @@ function Invoke-WebRequest {
             # curl stands in for itself: it records its URL argument and writes the page
             fixture = folder / "curl-stand-in.py"
             fixture.write_text("import os, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
-                               "Path(os.environ['TH_TRACE']).write_text(args[args.index('-o') + 2])\n"
+                               "Path(os.environ['TH_TRACE']).write_text(args[args.index('-o') + 2], encoding='utf-8')\n"
                                "Path(args[args.index('-o') + 1]).write_text('page')\n", encoding="ascii")
             page = page.replace("curl.exe", '"%TH_TEST_PY%" "%TH_TEST_SCRIPT%"', 1)
             env = {**os.environ, "LOCALAPPDATA": str(folder), "TH_TRACE": str(trace),
@@ -295,7 +295,7 @@ function Invoke-WebRequest {
             cmd = subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/v:off", "/c"]) + f' "{page}"'
             result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(trace.read_text(), f"https://theodoreand.ai/install.md?code={CODE}")
+            self.assertEqual(trace.read_text(encoding="utf-8"), f"https://theodoreand.ai/install.md?code={CODE}")
             self.assertEqual((folder / "Theodore-install" / "install.md").read_text(), "page")
 
     @unittest.skipUnless(os.name == "nt", "runs the published command in cmd.exe")
@@ -306,7 +306,7 @@ function Invoke-WebRequest {
             fixture.write_text('''import os, sys
 from pathlib import Path
 mode, *args = sys.argv[1:]
-with Path(os.environ['TH_TRACE']).open('a') as log: print(mode, file=log)
+with Path(os.environ['TH_TRACE']).open('a', encoding='utf-8') as log: print(mode, file=log)
 if mode == 'native':
     Path(os.environ['TH_FILE']).write_text('native fixture page')
 else:
@@ -327,14 +327,15 @@ else:
             env = {**os.environ, "LOCALAPPDATA": str(profile), "TH_TRACE": str(trace),
                    "TH_TEST_PY": sys.executable, "TH_TEST_SCRIPT": str(fixture)}
             cmd = subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/v:off", "/c"]) + f' "{page}"'
-            for code, http, expected in ((0, "", "direct"), (7, "", "native"), (22, "407", "native"),
-                                         (22, "403", ""), (60, "", "")):
-                with self.subTest(curl_exit=code, http=http):
+            for code, http_status, expected in ((0, "", "direct"), (7, "", "native"), (22, "407", "native"),
+                                                (22, "403", ""), (60, "", "")):
+                with self.subTest(curl_exit=code, http=http_status):
                     trace.unlink(missing_ok=True)
-                    result = subprocess.run(cmd, env={**env, "TH_TEST_RC": str(code), "TH_TEST_HTTP": http},
+                    result = subprocess.run(cmd, env={**env, "TH_TEST_RC": str(code), "TH_TEST_HTTP": http_status},
                                             capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode == 0, bool(expected), result.stdout + result.stderr)
-                    self.assertEqual(trace.read_text().splitlines(), ["curl", "native"] if expected == "native" else ["curl"])
+                    self.assertEqual(trace.read_text(encoding="utf-8").splitlines(),
+                                     ["curl", "native"] if expected == "native" else ["curl"])
                     if expected:
                         self.assertEqual(target.read_text(), expected + " fixture page")
                     else:
@@ -350,10 +351,10 @@ else:
     @unittest.skipUnless(os.name == "nt", "runs the actual Windows batch labels")
     def test_wpad_only_runs_release_curl_first_and_resolves_only_route_failures(self):
         for source in (ROOT / "install" / "install.cmd", support.LAUNCHER_DIR / "theodore.cmd"):
-            for rc, http in ((0, 200), (5, 0), (6, 0), (7, 0), (28, 0), (56, 0),
-                             (56, 407), (0, 407), (0, 403), (35, 0), (60, 0)):
-                with self.subTest(source=source, exit=rc, http=http), tempfile.TemporaryDirectory() as temp:
-                    self.run_batch(source, "wpad", Path(temp), rc, http)
+            for rc, http_status in ((0, 200), (5, 0), (6, 0), (7, 0), (28, 0), (56, 0),
+                                    (56, 407), (0, 407), (0, 403), (35, 0), (60, 0)):
+                with self.subTest(source=source, exit=rc, http=http_status), tempfile.TemporaryDirectory() as temp:
+                    self.run_batch(source, "wpad", Path(temp), rc, http_status)
 
     def run_batch(self, source, mode, folder, direct_rc=0, direct_http=200):
         fixture = folder / "curl-fixture.py"
@@ -375,7 +376,7 @@ elif '-V' in args:
 elif '--help' in args:
     print('--proxy-negotiate --proxy-ntlm')
 else:
-    with (work / 'calls').open('a') as log: print(' '.join(args), file=log)
+    with (work / 'calls').open('a', encoding='utf-8') as log: print(' '.join(args), file=log)
     headers = Path(args[args.index('-D') + 1])
     if mode == 'wpad' and '--proxy' not in args:
         http = int(os.environ['REVIEW_HTTP'])
@@ -423,7 +424,7 @@ exit /b 0
         result = subprocess.run([env["COMSPEC"], "/d", "/c", str(batch)], env=env, timeout=30,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        calls = (folder / "calls").read_text().splitlines()
+        calls = (folder / "calls").read_text(encoding="utf-8").splitlines()
         if mode in ("configured", "machine"):
             self.assertIn("FAILED 000 5", result.stdout)
             self.assertEqual(calls, ["resolver"])
@@ -759,12 +760,18 @@ class BatchProxyPolicy(unittest.TestCase):
                     batch = Path(temp, "resolver.cmd")
                     batch.write_bytes(script.replace("\n", "\r\n").encode("ascii"))
                     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+                    # The resolver reads this computer's own WinHTTP settings, not the scratch key, and a Windows
+                    # account detects proxies automatically by default, so every run asked the network for WPAD (DHCP
+                    # and DNS discovery): a CI machine's network decided the answer (release CI, 5 Dec 2026: FAILED
+                    # once, not seen on the Windows test machine, where WPAD answered "none" in 25-90 ms). NO_PROXY
+                    # names the address, which the resolver answers DIRECT before any discovery; the batch line,
+                    # PowerShell, the compiled helper, the watchdog and the answer's parsing all still run.
+                    env["NO_PROXY"] = "theodore.invalid"
                     result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", str(batch)], capture_output=True,
                                             text=True, timeout=60, env=env)
                     said = result.stdout + result.stderr
                     self.assertNotIn("unexpected at this time", said)
                     self.assertEqual(result.returncode, 0, said)
-                    # this computer's own settings answer: DIRECT, or its proxy endpoints; never no answer at all
-                    self.assertRegex(result.stdout, r"STATUS=\[DIRECT\]|ROUTE=\[ https?://", said)
+                    self.assertIn("STATUS=[DIRECT] ROUTE=[]", result.stdout, said)
                 finally:
                     subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)

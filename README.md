@@ -146,7 +146,13 @@ speeds up `render` and project sync), for up to 30 idle minutes. It also stops w
 cache is cleared. The plugin has four hooks (`hooks/hooks.json`). The fourth runs before each call to one of Theodore's own tools (its
 server's guide, specimen, search, list, pptx and theodore, and no other tool) and answers that the call is allowed:
 Claude Code keeps a skill's permission only for the turn that loaded it, so in a later turn these tools would ask again.
-It runs no program, and a rule you wrote that denies or asks for one of them still applies. The first: Claude Code runs it when it compacts a conversation or resumes one, and only then. It runs the launcher's
+It runs no program, and a rule you wrote that denies or asks for one of them still applies.
+
+The plugin also has a `Skill` hook that runs in Bash and allows Theodore skill names. Claude Code follows its normal
+permission flow in other shells, for input larger than 2,048 bytes, for bytes outside printable ASCII and JSON
+whitespace, and for Unicode or control escapes in keys or in the tool or skill name. CR counts as JSON whitespace.
+
+Claude Code runs the first hook when it compacts a conversation or resumes one, and only then. It runs the launcher's
 `session-start`, which reads Theodore's own small record of the instructions it served to that session
 (`state/sessions.json`: the session id Claude Code gives, the skill, its version and when; never the conversation, which
 Theodore does not open) and prints one paragraph telling the assistant to load Theodore's instructions again: after a

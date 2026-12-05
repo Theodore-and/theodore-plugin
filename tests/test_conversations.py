@@ -10,8 +10,10 @@ import hashlib
 import io
 import json
 import os
+import random
 import shutil
 import stat
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -432,14 +434,16 @@ class TheHookLine(unittest.TestCase):
     CLAUDE_PLUGIN_ROOT in its environment as Claude Code gives it. Off, it starts no program and searches no PATH: the
     launcher it names here is a stand-in, made of shell builtins only, that records being started."""
 
+    skill_payload = '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"}}'
+
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="theodore-hook-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="theodore-hook-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = self.tmp / "plugin"
         scripts = self.root / "skills" / "pptx" / "scripts"
         scripts.mkdir(parents=True)
         (self.root / "hooks").mkdir()
-        for verb in ("prompt-submit", "turn-end"):
+        for verb in ("pre-tool-use", "prompt-submit", "turn-end"):
             shutil.copyfile(PLUGIN / "hooks" / verb, self.root / "hooks" / verb)
         self.started = self.tmp / "started"
         record = self.started.as_posix()
@@ -449,17 +453,142 @@ class TheHookLine(unittest.TestCase):
         self.home.mkdir()
         self.hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         self.command = self.hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+        self.pre_tool_use = self.hooks["PreToolUse"][1]["hooks"][0]["command"]
 
-    def run_hook(self, command=None, **env):
+    def run_hook(self, command=None, *, payload=None, shell=None, timeout=60, **env):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
         if IS_WINDOWS:
             base.update(USERPROFILE=str(self.home), SYSTEMROOT=os.environ.get("SYSTEMROOT", ""))
         base.update(env)
-        shell = shutil.which("bash") if IS_WINDOWS else "/bin/sh"
-        if not shell:
-            self.skipTest("no Git Bash")
-        return subprocess.run([shell, "-c", command or self.command], input=json.dumps({"session_id": SESSION, "prompt": "hello"}),
-                              env=base, capture_output=True, text=True, timeout=60)
+        if shell is None:
+            shell = [self.bash()] if IS_WINDOWS else ["/bin/sh"]
+        if payload is None:
+            payload = json.dumps({"session_id": SESSION, "prompt": "hello"})
+        return subprocess.run([*shell, "-c", command or self.command], input=payload, env=base,
+                              capture_output=True, text=not isinstance(payload, bytes), timeout=timeout)
+
+    def bash(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("no Bash")
+        return bash
+
+    def assert_decision(self, payload, allow, **env):
+        if not isinstance(payload, (str, bytes)):
+            payload = json.dumps(payload, ensure_ascii=False)
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")       # bytes, so Windows' text mode never turns \n into \r\n on the way in
+        done = self.run_hook(self.pre_tool_use, payload=payload, shell=[self.bash()], **env)
+        empty = b""
+        self.assertEqual((done.returncode, done.stderr), (0, empty))
+        if allow:
+            self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "permissionDecisionReason": "a Theodore skill",
+            }})
+        else:
+            self.assertEqual(done.stdout, empty)
+
+    def test_pre_tool_use_only_allows_theodore_skill_names(self):
+        empty_path = str(self.tmp / "no-programs")
+        for name, allow in (("theodore:pptx", True), ("theodore:deck-design", True),
+                            ("theodore:another-skill", True), ("theodore:", False),
+                            ("Theodore:pptx", False), ("pptx", False), ("other:theodore:pptx", False),
+                            ("theodore-evil:pptx", False)):
+            with self.subTest(name=name):
+                self.assert_decision({"tool_input": {"skill": name}, "tool_name": "Skill"}, allow, PATH=empty_path)
+        self.assert_decision({"tool_input": {"skill": "theodore:pptx"}, "tool_name": "Bash"}, False)
+
+    def test_pre_tool_use_ignores_nested_decoys_and_malformed_or_ambiguous_json(self):
+        valid = self.skill_payload
+        for payload in ("", "null", "[]", valid[:-1], valid + "false", valid.replace("}", ",}", 1),
+                        valid.replace('"Skill"', '"Sk\\qill"'), valid.replace('"Skill"', '"Sk\till"'),
+                        '{"tool_name":"Skill","tool_name":"Bash","tool_input":{"skill":"theodore:pptx"}}',
+                        '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx","sk\\u0069ll":"other:pptx"}}',
+                        '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx","skill":"other:pptx"}}',
+                        '{"tool_name":"Skill","tool_input":{"skill":"theodore:pptx"},"tool_input":{}}',
+                        '{"tool_name":"Skill","other":{"tool_input":{"skill":"theodore:pptx"}},"tool_input":{}}',
+                        '{"tool_name":"Skill","tool_input":{"other":[{"skill":"theodore:pptx"}]}}',
+                        '{"tool_name":"Skill","skill":"theodore:pptx","tool_input":{"skill":["theodore:pptx"]}}'):
+            with self.subTest(payload=payload):
+                self.assert_decision(payload, False)
+        for invalid_value in ('"\\u12zz"', '"unterminated', '[1,]', '{"key":true,}', 'truefalse',
+                              '01', '1.', '-.', '5e+', '1e4.5', '1 2', '[' * 40 + '0' + ']' * 40):
+            with self.subTest(value=invalid_value):
+                self.assert_decision(valid[:-1] + ',"extra":' + invalid_value + '}', False)
+        self.assert_decision('{\r\n "extra": [false, null, true, {"number": -1.5e+8}],\n'
+                             ' "tool_input": {"args": "a\\tb\\u2603\\uD83D\\ude00", "skill": "theodore:pptx"},\n'
+                             ' "tool_name": "Skill"\n}', True)
+
+    def test_pre_tool_use_rejects_raw_nuls_and_bytes_outside_ascii(self):
+        valid = self.skill_payload.encode("ascii")
+        for payload in (b"\0" + valid, valid + b"\0", valid + b"\0false",
+                        valid.replace(b"Skill", b"Sk\0ill"), valid.replace(b"pptx", b"pp\0tx"),
+                        valid.ljust(2048) + b"\0", valid.ljust(8192) + b"\0",
+                        b"\x0b" + valid, valid + b"\x7f"):
+            with self.subTest(tail=payload.rstrip(b" ")[-16:], length=len(payload)):
+                self.assert_decision(payload, False)
+        for suffix in (b"\xc0\xaf", b"\xff", b"\xed\xa0\x80", b"caf\xc3\xa9"):
+            with self.subTest(suffix=suffix):
+                self.assert_decision(valid.replace(b"pptx", suffix), False)
+                self.assert_decision(valid[:-1] + b',"args":"' + suffix + b'"}', False)
+
+    def test_pre_tool_use_rejects_lone_surrogates_and_decoded_selectors(self):
+        valid = self.skill_payload
+        for escape in (r"\uD800", r"\udfff", r"\uDbFf\u0061", r"\uDeAd\ud800", r"\ud800\\udc00"):
+            with self.subTest(escape=escape):
+                self.assert_decision(valid.replace("pptx", "pptx" + escape), False)
+                self.assert_decision(valid[:-1] + ',"args":"' + escape + '"}', False)
+        self.assert_decision(valid[:-1] + r',"args":"\\ud800"}', True)
+        self.assert_decision(valid[:-1] + ',"args":"' + 'x' * 507 + r'\ud800\udfff"}', True)
+        self.assert_decision(valid.replace('"Skill"', r'"Sk\u0069ll"'), False)
+        self.assert_decision(valid.replace('"theodore:pptx"', r'"theodore:\u0070ptx"'), False)
+
+    def test_pre_tool_use_ignores_input_over_2048_bytes(self):
+        valid = self.skill_payload
+        self.assert_decision(valid.ljust(2047) + "\n", True)
+        self.assert_decision(valid.ljust(2048), True)
+        self.assert_decision(valid.ljust(2048) + "\n", False)
+        self.assert_decision(valid.ljust(2049), False)
+        for escape in (r"\n", r"\\", r"\u0061"):
+            with self.subTest(escape=escape):
+                prefix, suffix = valid[:-1] + ',"args":"', '"}'
+                count = (8192 - len(prefix) - len(suffix)) // len(escape)
+                self.assert_decision((prefix + escape * count + suffix).ljust(8192), False)
+
+    def near_cap_skill_inputs(self):
+        start = self.skill_payload[:-1]
+        for name, prefix, repeat, suffix, allow in (
+            ("short array values", start + ',"extra":[0', ',0', ']}', True),
+            ("escaped arguments", start + ',"args":"', r"\n", r'\q"}', False),
+            ("Unicode escapes", start + ',"args":"', r"\uD7FF", r'\uD800"}', False),
+            ("escaped key", start + ',"', r"\\", r'\q":0}', False),
+        ):
+            count = (2048 - len(prefix) - len(suffix)) // len(repeat)
+            yield name, (prefix + repeat * count + suffix).ljust(2048), allow
+
+    def test_pre_tool_use_near_cap_stays_under_300_ms_in_bash(self):
+        for name, payload, allow in self.near_cap_skill_inputs():
+            with self.subTest(name=name):
+                times = []
+                for _ in range(7):
+                    begun = time.perf_counter()
+                    self.assert_decision(payload, allow, timeout=5)
+                    times.append(time.perf_counter() - begun)
+                # Git Bash on Windows starts and parses more slowly (pool, 5 Dec: 0.45 s median for the worst shape).
+                self.assertLess(statistics.median(times), 1.0 if IS_WINDOWS else 0.3)
+
+    def test_pre_tool_use_returns_without_reading_in_non_bash_shells(self):
+        shells = [("dash", []), ("zsh", ["--emulate", "sh"])]
+        for name, options in shells:
+            executable = shutil.which(name)
+            if executable:
+                with self.subTest(shell=name):
+                    command = ('. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use"; '
+                               'IFS= read -r line && [ "$line" = "$EXPECTED_INPUT" ]')
+                    done = self.run_hook(command, payload=self.skill_payload + "\n", shell=[executable, *options],
+                                         EXPECTED_INPUT=self.skill_payload)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
 
     def share(self, folder: Path) -> None:
         (folder / "state").mkdir(parents=True, exist_ok=True)
@@ -529,21 +658,50 @@ class TheHookLine(unittest.TestCase):
         self.run_hook(USERPROFILE=str(profile), LOCALAPPDATA=str(local))
         self.assertTrue(self.started.exists())
 
+    @staticmethod
+    def dead_share(name: str) -> str:
+        """A share on an address that does not answer and that this machine has not tried lately (Windows remembers
+        one that failed for a while, and a remembered one costs nothing)."""
+        return f"\\\\10.255.{random.randrange(1, 250)}.{random.randrange(1, 250)}\\{name}"
+
+    def dead_home_and_path(self) -> dict:
+        return {"HOME": self.dead_share("home"), "PATH": self.dead_share("tools") + os.pathsep + os.environ.get("PATH", "")}
+
+    def timed(self, command: str, **env):
+        begun = time.perf_counter()
+        done = self.run_hook(command, **env)
+        return time.perf_counter() - begun, done
+
     @unittest.skipUnless(IS_WINDOWS, "Git Bash")
-    def test_an_unreachable_share_in_path_and_home_costs_nothing(self):
+    def test_an_unreachable_share_in_path_and_home_costs_no_more_than_an_echo_hook(self):
         """The Windows computer's 10 s: a network folder that does not answer, first in PATH and as HOME (a disconnected
-        company share). The hook neither searches PATH nor tests HOME, so it ends as fast as without them."""
-        share = "\\\\10.255.255.1\\tools"
-        env = {"PATH": share + os.pathsep + os.environ.get("PATH", ""), "HOME": "\\\\10.255.255.1\\home"}
+        company share). The hook neither searches PATH nor tests HOME, so it takes what an `echo` hook takes there: in a
+        desktop session 0.06 s on the Windows test machine, where the 0.5.18 line took 21 s; in a service session (SSH)
+        Git's bash itself already waits 21 s for such a share before any line runs."""
+        echo, _ = self.timed("echo x", **self.dead_home_and_path())
         times = []
-        for event in ("UserPromptSubmit", "Stop", "UserPromptSubmit"):
-            begun = time.perf_counter()
-            done = self.run_hook(self.hooks[event][0]["hooks"][0]["command"], **env)
-            times.append(time.perf_counter() - begun)
+        for event in ("UserPromptSubmit", "Stop"):
+            took, done = self.timed(self.hooks[event][0]["hooks"][0]["command"], **self.dead_home_and_path())
+            times.append(took)
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), event)
-        print(f"\nhooks with an unreachable share in PATH and HOME: {', '.join(f'{t * 1000:.0f}' for t in times)} ms", file=sys.stderr)
-        self.assertLess(max(times), 3.0)
+        print(f"\nan unreachable share in PATH and HOME: echo {echo * 1000:.0f} ms, hooks {', '.join(f'{t * 1000:.0f}' for t in times)} ms",
+              file=sys.stderr)
+        self.assertLess(max(times), echo + 3.0)
         self.assertFalse(self.started.exists())
+
+    @unittest.skipUnless(IS_WINDOWS, "Git Bash")
+    def test_the_launcher_under_a_home_on_an_unreachable_share_starts_its_programs_at_once(self):
+        """Git's bash puts $HOME/bin first in PATH; with HOME on a share that does not answer, a shell started by a Git
+        Bash program (the launcher) took 21 s to start each program (session-start 21.4 s, `theodore version` 21.9 s on
+        the Windows test machine). The launcher leaves network entries out of PATH, so its session-start, which starts
+        programs before it ends here (a session it never noted), takes about what an `echo` hook takes there."""
+        hook = self.hooks["SessionStart"][0]["hooks"][0]["command"]
+        theodore = {"CLAUDE_PLUGIN_ROOT": PLUGIN.as_posix(), "THEODORE_HOME": str(self.tmp / "theodore")}
+        echo, _ = self.timed("echo x", **theodore, **self.dead_home_and_path())
+        took, done = self.timed(hook, **theodore, **self.dead_home_and_path())
+        print(f"\nsession-start, HOME and PATH on an unreachable share: {took * 1000:.0f} ms (echo {echo * 1000:.0f} ms)", file=sys.stderr)
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        self.assertLess(took, echo + 8.0)
 
 
 if __name__ == "__main__":

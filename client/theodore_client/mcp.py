@@ -365,6 +365,7 @@ class Relay:
         self.lock = threading.Lock()
         self.pending: dict[str, _Pending] = {}
         self.by_request: dict = {}
+        self._writing_replies = 0
         self.counter = 0
         self.names: dict | None = None
         self.listed: dict | None = None         # the names the last tools/list carried
@@ -539,18 +540,26 @@ class Relay:
                 self.write({"jsonrpc": "2.0", "method": "notifications/progress", "params": params})
         elif kind in ("done", "error"):
             with self.lock:
-                self.pending.pop(call_id, None)
+                if self.pending.pop(call_id, None) is None:
+                    return
                 if waiting.request_id is not None:
                     self.by_request.pop(json.dumps(waiting.request_id), None)
+                reply = waiting.tool != "names" and not waiting.cancelled
+                if reply:
+                    self._writing_replies += 1
             if waiting.tool == "names":
                 self._names_answer(waiting, frame)
                 return
-            if waiting.cancelled:
+            if not reply:
                 return                  # MCP: no answer to a request the host cancelled
-            done = time.perf_counter()
-            written = self.write({"jsonrpc": "2.0", "id": waiting.request_id, "result": self._result(waiting, frame)})
-            if RELAY_TIMINGS:
-                self._log_timing(waiting, frame, done, written)
+            try:
+                done = time.perf_counter()
+                written = self.write({"jsonrpc": "2.0", "id": waiting.request_id, "result": self._result(waiting, frame)})
+                if RELAY_TIMINGS:
+                    self._log_timing(waiting, frame, done, written)
+            finally:
+                with self.lock:
+                    self._writing_replies -= 1
 
     def _log_timing(self, waiting: _Pending, frame: dict, done: float, written: int) -> None:
         """`relay: <tool> <label>: <total> ms = forwarded F + first frame +X + done +Y + written +Z; <bytes>`: where a
@@ -718,8 +727,8 @@ class Relay:
         self._send(frame, _Pending(ident, frame["tool"], token, many, label))
 
     def close(self) -> None:
-        """The host closed our input: answer what is about to be answered (the first tools/list, calls finishing),
-        a moment at most, then leave. The first tools/list is always answered: its own wait for the names is bounded
+        """The host closed our input: give calls a moment to finish and flush their replies, then leave.
+        The first tools/list gets its own deadline: its wait for the names is bounded
         (NAMES_WAIT_S), and on a slow computer building and writing it can take longer than the moment calls get (a
         Windows test machine, 29 Nov: the list was dropped at 2.0 s). `listed_once` is set before the list is written,
         so the wait is on `_list_waiting`, which ends only once it is."""
@@ -728,7 +737,7 @@ class Relay:
         while True:
             now = time.monotonic()
             with self.lock:
-                waiting = [w for w in self.pending.values() if w.tool != "names" and not w.cancelled]
+                waiting = self._writing_replies or any(w.tool != "names" and not w.cancelled for w in self.pending.values())
             if (not waiting or now >= deadline) and (not self._list_waiting or now >= list_deadline):
                 break
             time.sleep(0.02)
@@ -819,3 +828,52 @@ def serve(stdin=None, stdout=None, blocked=None, for_host: str | None = None, pl
             with contextlib.suppress(OSError):
                 marker.unlink()
     return 0
+
+
+def _flush_handler(handler) -> None:
+    if not getattr(handler, "flushOnClose", True):
+        return
+    lock = handler.lock
+    if lock is not None and not lock.acquire(blocking=False):
+        return
+    try:
+        handler.flush()
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def exit_process(code: int) -> None:
+    """Leave after a bounded attempt at cleanup, since daemon threads can still own buffered streams."""
+    from . import proxy
+
+    deadline = time.monotonic() + 1.0
+    workers = []
+
+    def start(action, *args):
+        # Streams and native cleanup calls have no timeout of their own. A stuck operation leaves the others free.
+        def attempt():
+            with contextlib.suppress(Exception):
+                action(*args)
+
+        worker = threading.Thread(target=attempt, name="relay-exit-cleanup", daemon=True)
+        with contextlib.suppress(RuntimeError):  # thread creation can fail at the process's resource limit
+            worker.start()
+            workers.append(worker)
+
+    start(proxy.stop_wsl_resolver, deadline)
+    if sys.platform == "win32":
+        start(proxy.cancel_windows_network_watches)
+    logging = sys.modules.get("logging")
+    if logging is not None:
+        # The same handler list as logging.shutdown, including handlers detached from loggers.
+        for ref in reversed(logging._handlerList[:]):
+            if (handler := ref()) is not None:
+                start(_flush_handler, handler)
+    # The relay redirects sys.stdout to stderr. Include the original protocol stream as well.
+    streams = {id(stream): stream for stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__) if stream is not None}
+    for stream in streams.values():
+        start(stream.flush)
+    for worker in workers:
+        worker.join(timeout=max(0, deadline - time.monotonic()))
+    os._exit(code)

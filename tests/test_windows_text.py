@@ -336,6 +336,19 @@ class LauncherPartialUninstall(unittest.TestCase):
         self.assertNotIn("%HOME_DIR%", line)
         self.assertNotIn("%LEFT", line)
 
+    def test_the_cleanup_block_exits_once_after_printing_the_selected_status(self):
+        text = (support.LAUNCHER_DIR / "theodore.cmd").read_text(encoding="ascii")
+        report = text.split("\n:bare_retry_done\n", 1)[1].split("\n:old_engine_caches\n", 1)[0]
+        # cmd /c can return 0 if exit /b skips commands in the same block.
+        self.assertEqual(re.findall(r"(?im)^ *exit /b\b.*$", report), ["    exit /b !BARE_RC!"])
+        self.assertEqual(report.rstrip().splitlines()[-2:], ["    exit /b !BARE_RC!", ")"])
+        self.assertIn('if defined LEFT (\n        set "BARE_RC=75"\n', report)
+        self.assertIn('    ) else (\n        set "BARE_RC=0"\n', report)
+
+    def test_the_installer_passes_through_the_launchers_uninstall_status(self):
+        text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
+        self.assertIn('call "%%HOME_DIR%%\\bin\\theodore.cmd" uninstall\nexit /b %ERRORLEVEL%\n', text)
+
 
 class PowerShellInstallLine(unittest.TestCase):
     def test_the_powershell_line_reads_the_installers_utf8(self):
@@ -858,6 +871,27 @@ class AccentedFolders(unittest.TestCase):
         batch.write_text(script, encoding="ascii", newline="\r\n")
         return subprocess.run(support.cmd_command(str(batch)), capture_output=True, text=True, timeout=30,
                               env={**os.environ, **env})
+
+    def test_installer_prints_the_arabic_launcher_path_as_utf8(self):
+        text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
+        output_labels = text[text.index("\n:print_stable_launcher\n"):]
+        script = (
+            '@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n'
+            'chcp 437 >nul || exit /b 1\n'
+            'set "SYS32=%SystemRoot%\\System32"\n'
+            'set "T=%USERPROFILE%\\.theodore\\bin\\theodore.cmd"\n'
+            'call :print_stable_launcher\nexit /b\n' + output_labels
+        )
+        with self.accented("اختبار ł") as root:
+            batch = root / "Temp" / "launcher-output.cmd"
+            batch.write_text(script, encoding="ascii", newline="\r\n")
+            result = subprocess.run(support.cmd_command(str(batch)), capture_output=True, timeout=30,
+                                    creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=root,
+                                    env={**os.environ, "USERPROFILE": str(root)})
+            self.assertEqual(0, result.returncode, result.stderr)
+            launcher = root / ".theodore" / "bin" / "theodore.cmd"
+            self.assertEqual(f'theodore-install: the stable launcher is "{launcher}"\r\n'.encode("utf-8"),
+                             result.stdout)
 
     def test_env_proxy_challenge_with_negotiate_and_ntlm(self):
         from tests.test_proxy_review import WindowsFirstHop

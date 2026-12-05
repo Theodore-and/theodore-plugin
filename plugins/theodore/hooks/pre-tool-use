@@ -1,0 +1,173 @@
+# Sourced by Claude Code's hook shell. Use builtins throughout and leave an empty
+# response on unfamiliar input. Match JSON fields by object and key, so text in
+# skill arguments or nested objects cannot stand in for the tool or skill name.
+# Bash can bound the read and detect a NUL delimiter. Dash's read has no byte
+# limit and may drop raw NULs, which Claude Code's JSON serializer escapes.
+# All non-Bash shells leave the normal prompt in place without reading stdin. BASH_VERSION alone can be inherited
+# from the environment, so Bash is also recognised by its own `shopt` builtin (absent from dash and zsh); no subshell is started.
+[ -n "${BASH_VERSION:-}" ] || return 0
+command -V shopt >/dev/null 2>&1 || return 0
+
+LC_ALL=C
+export LC_ALL
+max_input_bytes=2048
+# Success means read found a raw NUL or reached one byte past the limit.
+IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
+
+shopt -u nocasematch
+json_space=$' \t\n\r'
+# In the C locale the range runs from a literal space through tilde.
+case "$json" in *[!\ -~$json_space]*) return 0 ;; esac
+
+# A Unicode escape is a non-surrogate code unit or a high/low surrogate pair.
+hex='[0-9a-fA-F]'
+unicode_re="u([0-9a-cA-Ce-fE-F]$hex{3}|[dD][0-7]$hex{2}|[dD][89a-bA-B]$hex{2}\\\\u[dD][c-fC-F]$hex{2})"
+json_string_re='^([^"\\[:cntrl:]]|\\(["\\/bfnrt]|'"$unicode_re"'))*'
+
+skip_space() {
+  json=${json#"${json%%[!$json_space]*}"}
+}
+
+# Copy plain spans in one step. Unicode and control escapes in keys or selector
+# values leave the normal prompt in place, including keys that alias a selector.
+json_string() {
+  local span offset length
+  case "$json" in
+    \"*) json=${json#?} ;;
+    *) return 1 ;;
+  esac
+  if [ "$1" = skip ]; then
+    # Work in bounded chunks: repeatedly slicing the entire remaining input at
+    # each escape is slow on macOS's Bash 3.2 for escaped arguments.
+    offset=0
+    while [[ ${json:offset:512} =~ $json_string_re ]]; do
+      length=${#BASH_REMATCH[0]}
+      offset=$((offset + length))
+      if [ "${json:offset:1}" = '"' ]; then
+        json=${json:offset+1}
+        return 0
+      fi
+      # An incomplete escape at a chunk boundary is retried in the next chunk.
+      [ "$length" -gt 0 ] || return 1
+    done
+    return 1
+  fi
+  string=
+  while :; do
+    span=${json%%[\"\\[:cntrl:]]*}
+    json=${json#"$span"}
+    string=$string$span
+    case "$json" in
+      \"*) json=${json#?}; return 0 ;;
+      \\*)
+        json=${json#?}
+        case "$json" in
+          [\"\\/]*) string=$string${json:0:1} ;;
+          *) return 1 ;;
+        esac
+        json=${json#?}
+        ;;
+      *) return 1 ;;  # missing closing quote or unescaped control character
+    esac
+  done
+}
+
+json_number() {
+  local number mantissa exponent integer fraction
+  number=${json%%[!0-9eE+.-]*}
+  json=${json#"$number"}
+  mantissa=${number%%[eE]*}
+  if [ "$mantissa" != "$number" ]; then
+    exponent=${number#*[eE]}
+    case "$exponent" in [+-]*) exponent=${exponent#?} ;; esac
+    case "$exponent" in ''|*[!0-9]*) return 1 ;; esac
+  fi
+  mantissa=${mantissa#-}
+  integer=${mantissa%%.*}
+  case "$integer" in ''|0?*|*[!0-9]*) return 1 ;; esac
+  if [ "$integer" != "$mantissa" ]; then
+    fraction=${mantissa#*.}
+    case "$fraction" in ''|*[!0-9]*) return 1 ;; esac
+  fi
+  return 0
+}
+
+json_value() {
+  # Keep recursion bounded even if tool inputs contain deeply nested values.
+  local depth=$(( $1 + 1 ))
+  [ "$depth" -le 32 ] || return 1
+  skip_space
+  case "$json" in
+    \"*) json_string skip ;;
+    '{'*) json_object nested "$depth" ;;
+    '['*)
+      json=${json#?}
+      skip_space
+      case "$json" in ']'*) json=${json#?}; return 0 ;; esac
+      while json_value "$depth"; do
+        skip_space
+        case "$json" in
+          ']'*) json=${json#?}; return 0 ;;
+          ','*) json=${json#?} ;;
+          *) return 1 ;;
+        esac
+      done
+      return 1
+      ;;
+    true*|null*) json=${json#????} ;;
+    false*) json=${json#?????} ;;
+    [-0-9]*) json_number ;;
+    *) return 1 ;;
+  esac
+}
+
+json_object() {
+  local key selector
+  case "$json" in
+    '{'*) json=${json#?} ;;
+    *) return 1 ;;
+  esac
+  skip_space
+  case "$json" in '}'*) json=${json#?}; return 0 ;; esac
+  while :; do
+    json_string copy || return 1
+    key=$string
+    skip_space
+    case "$json" in ':'*) json=${json#?} ;; *) return 1 ;; esac
+    skip_space
+    selector=$1:$key
+    case "$selector" in
+      root:tool_input)
+        [ -z "$seen_input" ] || return 1
+        seen_input=yes
+        json_object input 1 || return 1
+        ;;
+      root:tool_name)
+        [ -z "$seen_tool" ] && json_string copy || return 1
+        seen_tool=yes
+        tool=$string
+        ;;
+      input:skill)
+        [ -z "$seen_skill" ] && json_string copy || return 1
+        seen_skill=yes
+        skill=$string
+        ;;
+      *) json_value "$2" || return 1 ;;
+    esac
+    skip_space
+    case "$json" in
+      '}'*) json=${json#?}; return 0 ;;
+      ','*) json=${json#?}; skip_space ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+tool= skill= seen_tool= seen_skill= seen_input=
+skip_space
+json_object root 0 || return 0
+skip_space
+[ -z "$json" ] || return 0
+[ "$tool" = Skill ] || return 0
+case "$skill" in theodore:?*) ;; *) return 0 ;; esac
+printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"a Theodore skill"}}'
