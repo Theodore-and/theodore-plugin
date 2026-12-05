@@ -58,6 +58,54 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "^Edit$",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Edit(~/.theodore/work/**)",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
+            "shell": "bash",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^Write$",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Write(~/.theodore/work/**)",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
+            "shell": "bash",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^MultiEdit$",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "MultiEdit(~/.theodore/work/**)",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
+            "shell": "bash",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^Read$",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Read(~/.theodore/work/**)",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
+            "shell": "bash",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }

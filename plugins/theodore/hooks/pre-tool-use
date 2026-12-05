@@ -1,6 +1,6 @@
 # Sourced by Claude Code's hook shell. Use builtins throughout and leave an empty
 # response on unfamiliar input. Match JSON fields by object and key, so text in
-# skill arguments or nested objects cannot stand in for the tool or skill name.
+# edit content, skill arguments or nested objects cannot supply selectors.
 # Bash can bound the read and detect a NUL delimiter. Dash's read has no byte
 # limit and may drop raw NULs, which Claude Code's JSON serializer escapes.
 # All non-Bash shells leave the normal prompt in place without reading stdin. BASH_VERSION alone can be inherited
@@ -10,6 +10,8 @@ command -V shopt >/dev/null 2>&1 || return 0
 
 LC_ALL=C
 export LC_ALL
+# Large edits fall back to the normal permission flow. A truncated payload
+# could hide a duplicate selector or malformed JSON after otherwise valid fields.
 max_input_bytes=2048
 # Success means read found a raw NUL or reached one byte past the limit.
 IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
@@ -147,10 +149,10 @@ json_object() {
         seen_tool=yes
         tool=$string
         ;;
-      input:skill)
-        [ -z "$seen_skill" ] && json_string copy || return 1
-        seen_skill=yes
-        skill=$string
+      input:"$input_key")
+        [ -z "$seen_value" ] && json_string copy || return 1
+        seen_value=yes
+        input_value=$string
         ;;
       *) json_value "$2" || return 1 ;;
     esac
@@ -163,11 +165,74 @@ json_object() {
   done
 }
 
-tool= skill= seen_tool= seen_skill= seen_input=
+workspace_path() {
+  local path=$1 theodore_home=${THEODORE_HOME:-} profile legacy relative
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      # Git Bash uses the Windows profile, even if HOME points to a network share.
+      # Prefer the default installation over the launcher's legacy location.
+      if [ -z "$theodore_home" ]; then
+        profile=${USERPROFILE:-}
+        profile=${profile//\\//}
+        theodore_home=${profile%/}/.theodore
+        legacy=${LOCALAPPDATA:-}
+        legacy=${legacy//\\//}
+        legacy=${legacy%/}/Theodore
+        if [[ $legacy == [a-zA-Z]:/* && ! -f "$theodore_home/bin/launcher.json" && -f "$legacy/bin/launcher.json" ]]; then
+          theodore_home=$legacy
+        fi
+      fi
+      theodore_home=${theodore_home//\\//}
+      path=${path//\\//}
+      case "$path" in [a-zA-Z]:/*) ;; *) return 1 ;; esac
+      case "$theodore_home" in [a-zA-Z]:/*) ;; *) return 1 ;; esac
+      # Reject alternate streams and components Windows may trim or reinterpret.
+      case "${path:2}/" in *:*|*[.\ ]/*) return 1 ;; esac
+      ;;
+    *)
+      if [ -z "$theodore_home" ]; then
+        [ -n "${HOME:-}" ] || return 1
+        theodore_home=${HOME%/}/.theodore
+      fi
+      case "$path" in /*) ;; *) return 1 ;; esac
+      case "$theodore_home" in /*) ;; *) return 1 ;; esac
+      ;;
+  esac
+  case "$path/" in *..*|*//*|*/./*|*[[:cntrl:]]*) return 1 ;; esac
+  theodore_home=${theodore_home%/}
+  case "$path" in "$theodore_home/work/"?*) ;; *) return 1 ;; esac
+
+  # Walk from Theodore's home so a symlink is detected before testing its children.
+  # A missing component is fine: Write may be creating a file.
+  relative=${path#"$theodore_home/"}
+  path=$theodore_home
+  while [ "$relative" != "${relative#*/}" ]; do
+    [ ! -L "$path" ] || return 1
+    path=$path/${relative%%/*}
+    relative=${relative#*/}
+  done
+  [ ! -L "$path" ] && [ ! -L "$path/$relative" ]
+}
+
+case "${1:-}" in
+  '') input_key=skill ;;
+  workspace) input_key=file_path ;;
+  *) return 0 ;;
+esac
+tool= input_value= seen_tool= seen_value= seen_input=
 skip_space
 json_object root 0 || return 0
 skip_space
 [ -z "$json" ] || return 0
-[ "$tool" = Skill ] || return 0
-case "$skill" in theodore:?*) ;; *) return 0 ;; esac
-printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"a Theodore skill"}}'
+case "$input_key:$tool" in
+  skill:Skill)
+    case "$input_value" in theodore:?*) ;; *) return 0 ;; esac
+    reason='a Theodore skill'
+    ;;
+  file_path:Edit|file_path:Write|file_path:MultiEdit|file_path:Read)
+    workspace_path "$input_value" || return 0
+    reason='a file in Theodore work'
+    ;;
+  *) return 0 ;;
+esac
+printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"%s"}}\n' "$reason"

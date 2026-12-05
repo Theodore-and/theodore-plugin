@@ -454,6 +454,8 @@ class TheHookLine(unittest.TestCase):
         self.hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         self.command = self.hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
         self.pre_tool_use = self.hooks["PreToolUse"][1]["hooks"][0]["command"]
+        self.workspace_hook = self.hooks["PreToolUse"][2]["hooks"][0]["command"]
+        self.work = self.home / ".theodore" / "work"
 
     def run_hook(self, command=None, *, payload=None, shell=None, timeout=60, **env):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
@@ -583,12 +585,134 @@ class TheHookLine(unittest.TestCase):
         for name, options in shells:
             executable = shutil.which(name)
             if executable:
-                with self.subTest(shell=name):
-                    command = ('. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use"; '
-                               'IFS= read -r line && [ "$line" = "$EXPECTED_INPUT" ]')
-                    done = self.run_hook(command, payload=self.skill_payload + "\n", shell=[executable, *options],
-                                         EXPECTED_INPUT=self.skill_payload)
-                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+                for hook, payload in ((self.pre_tool_use, self.skill_payload),
+                                      (self.workspace_hook, self.workspace_payload())):
+                    with self.subTest(shell=name, hook=hook):
+                        command = hook.removesuffix("exit 0") + 'IFS= read -r line && [ "$line" = "$EXPECTED_INPUT" ]'
+                        done = self.run_hook(command, payload=payload + "\n", shell=[executable, *options],
+                                             EXPECTED_INPUT=payload, BASH_VERSION="inherited")
+                        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def workspace_payload(self, tool="Edit", path=None, **tool_input):
+        if path is None:
+            path = self.work / "job" / "deck.js"
+        return json.dumps({"tool_name": tool, "tool_input": {"file_path": str(path), **tool_input}})
+
+    def assert_workspace_decision(self, payload, allow, shell=None, **env):
+        if isinstance(payload, str):
+            payload = payload.encode("ascii")
+        done = self.run_hook(self.workspace_hook, payload=payload, shell=shell or [self.bash()],
+                             PATH=str(self.tmp / "no-programs"), timeout=5, **env)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        if allow:
+            self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "permissionDecisionReason": "a file in Theodore work",
+            }})
+        else:
+            self.assertEqual(done.stdout, b"")
+
+    def test_workspace_allows_file_tools_for_jobs_and_renders(self):
+        for tool, file, fields in (
+            ("Edit", "job/deck.js", {"old_string": 'const x = "old";\n', "new_string": 'const x = "new";\n'}),
+            ("Write", "job with spaces/design.md", {"content": "Design\n"}),
+            ("MultiEdit", "job/deck.js", {"edits": [{"old_string": "old", "new_string": "new"}]}),
+            ("Read", "pages/job/slide-1.png", {"offset": 0, "limit": 10}),
+        ):
+            with self.subTest(tool=tool):
+                self.assert_workspace_decision(self.workspace_payload(tool, self.work / file, **fields), True)
+
+    def test_workspace_rejects_other_roots_tools_and_unsafe_paths(self):
+        work = self.work.as_posix()
+        for path in (work, work + "/", work + "-evil/deck.js", self.home / ".theodore-evil/work/deck.js",
+                     self.tmp / "another-home/.theodore/work/deck.js", self.home / ".theodore/state/secrets",
+                     "~/.theodore/work/deck.js", ".theodore/work/deck.js", "deck.js", "",
+                     work + "/../state/deck.js", work + "/job/../../state/deck.js", work + "/job..draft/deck.js",
+                     work + "/job//deck.js", work + "/./deck.js", work + "/job/.", work + "/job/deck.js/",
+                     work + "/job/deck\n.js", work + "/job/deck\x00.js", work + "/job/deck\x7f.js"):
+            with self.subTest(path=path):
+                self.assert_workspace_decision(self.workspace_payload(path=path), False)
+        for tool in ("Bash", "PowerShell", "Glob", "Grep", "NotebookEdit", "edit", "EditSomething", "mcp__other__Edit"):
+            with self.subTest(tool=tool):
+                self.assert_workspace_decision(self.workspace_payload(tool), False)
+        self.assert_workspace_decision(self.skill_payload, False)
+
+    def test_workspace_uses_theodore_home_override_when_invoked(self):
+        custom_home = self.tmp / "theodore custom"
+        custom_file = custom_home / "work/job/design.md"
+        self.assert_workspace_decision(self.workspace_payload(path=custom_file), False)
+        self.assert_workspace_decision(self.workspace_payload(path=custom_file), True, THEODORE_HOME=str(custom_home) + "/")
+        self.assert_workspace_decision(self.workspace_payload(), False, THEODORE_HOME=str(custom_home))
+        self.assert_workspace_decision(self.workspace_payload(), False, THEODORE_HOME="relative")
+
+    @unittest.skipIf(IS_WINDOWS, "creating symlinks on Windows may require privileges")
+    def test_workspace_rejects_symlinks_in_path(self):
+        self.work.mkdir(parents=True)
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.work / "job").symlink_to(outside, target_is_directory=True)
+        (self.work / "deck.js").symlink_to(outside / "deck.js")
+        for file in ("job/new.js", "deck.js"):
+            with self.subTest(file=file):
+                self.assert_workspace_decision(self.workspace_payload("Write", self.work / file), False)
+
+    def test_workspace_rejects_malformed_ambiguous_and_oversized_input(self):
+        valid = self.workspace_payload()
+        file_path = json.dumps(str(self.work / "job" / "deck.js"))
+        for payload in (valid[:-1], valid + "null", valid + "\0", valid.replace('"Edit"', '"Ed\\qit"'),
+                        valid.replace('"file_path"', r'"file_\u0070ath"'),
+                        valid.replace('"tool_name":', '"tool_name":"Read","tool_name":'),
+                        valid.replace('"tool_input":', '"tool_input":{},"tool_input":'),
+                        valid.replace('"file_path":', '"file_path":"outside","file_path":'),
+                        '{"tool_name":"Edit","tool_input":{"file_path":false}}',
+                        '{"tool_name":"Edit","file_path":' + file_path + ',"tool_input":{}}',
+                        '{"tool_name":"Edit","tool_input":{"nested":{"file_path":' + file_path + '}}}',
+                        self.workspace_payload(old_string='"file_path": ' + file_path, path="outside"),
+                        valid[:-1] + ',"other":[1,]}'):
+            with self.subTest(payload=payload):
+                self.assert_workspace_decision(payload, False)
+        self.assert_workspace_decision(valid.ljust(2048), True)
+        self.assert_workspace_decision(valid.ljust(2048) + "\n", False)
+        self.assert_workspace_decision(self.workspace_payload(new_string="x" * 16384), False)
+
+    @unittest.skipUnless(IS_WINDOWS, "Git Bash and Windows file paths")
+    def test_workspace_windows_profile_and_legacy_install_precedence(self):
+        legacy = self.tmp / "Local AppData" / "Theodore"
+        legacy_file = legacy / "work" / "job" / "deck.js"
+        (legacy / "bin").mkdir(parents=True)
+        (legacy / "bin" / "launcher.json").touch()
+        env = {"HOME": str(self.tmp / "git-bash-home"), "LOCALAPPDATA": str(legacy.parent)}
+        self.assert_workspace_decision(self.workspace_payload(path=legacy_file), True, **env)
+        self.assert_workspace_decision(self.workspace_payload(), False, **env)
+        (self.work.parent / "bin").mkdir(parents=True)
+        (self.work.parent / "bin" / "launcher.json").touch()
+        self.assert_workspace_decision(self.workspace_payload(), True, **env)
+        self.assert_workspace_decision(self.workspace_payload(path=legacy_file), False, **env)
+        self.assert_workspace_decision(
+            self.workspace_payload(path=Path(env["HOME"]) / ".theodore/work/job/deck.js"), False, **env)
+
+    @unittest.skipUnless(IS_WINDOWS, "Windows path spelling")
+    def test_workspace_windows_rejects_drive_relative_unc_and_ambiguous_paths(self):
+        for path in (r"C:work\deck.js", r"\\server\share\work\deck.js", r"\\?\C:\work\deck.js",
+                     str(self.work) + r"\job\\deck.js", str(self.work) + r"\job\..\deck.js",
+                     str(self.work) + r"\job\ .\deck.js", str(self.work) + r"\job\deck.js:stream"):
+            with self.subTest(path=path):
+                self.assert_workspace_decision(self.workspace_payload(path=path), False)
+
+    def test_workspace_hook_typical_edit_timing(self):
+        payload = self.workspace_payload(old_string='const title = "Theodore";\n' * 8,
+                                         new_string='const title = "Draft";\n' * 8)
+        for shell in ([self.bash()] if IS_WINDOWS else ["/bin/bash", "/bin/sh"]):
+            probe = subprocess.run([shell, "-c", '[ -n "${BASH_VERSION:-}" ] && command -V shopt'], capture_output=True)
+            samples = []
+            for _ in range(25):
+                begun = time.perf_counter()
+                self.assert_workspace_decision(payload, probe.returncode == 0, shell=[shell])
+                samples.append(time.perf_counter() - begun)
+            median = statistics.median(samples)
+            print(f"\nworkspace Edit ({len(payload)} bytes), {shell}: median {median * 1000:.1f} ms "
+                  "(25 runs, shell start included)", file=sys.stderr)
+            self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
 
     def share(self, folder: Path) -> None:
         (folder / "state").mkdir(parents=True, exist_ok=True)

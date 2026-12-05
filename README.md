@@ -149,6 +149,14 @@ The plugin also has a `Skill` hook that runs in Bash and allows Theodore skill n
 permission flow in other shells, for input larger than 2,048 bytes, for bytes outside printable ASCII and JSON
 whitespace, and for Unicode or control escapes in keys or in the tool or skill name. CR counts as JSON whitespace.
 
+For `Edit`, `Write`, `Read`, and legacy `MultiEdit`, the plugin asks Claude Code to start the same Bash script only
+for `~/.theodore/work/**`. Claude Code's `~/` rule is home-relative and uses forward slashes on all platforms.
+Theodore checks `%USERPROFILE%` on Windows. The script checks the absolute path against the active Theodore work
+folder and applies the same 2,048-byte input limit, including for edit and write content. Requests outside the static
+filter, including work folders at custom `THEODORE_HOME` locations, follow the normal permission flow. The current
+Claude Code hook guide documents file-path filters for `Edit`, `Write`, and `Read`. Legacy `MultiEdit` coverage
+depends on the host supporting a path filter for that tool. See the [Claude Code hook guide](https://code.claude.com/docs/en/hooks-guide#filter-by-tool-name-and-arguments-with-the-if-field).
+
 Claude Code runs the first hook when it compacts a conversation or resumes one, and only then. It runs the launcher's
 `session-start`, which reads Theodore's own small record of the instructions it served to that session
 (`state/sessions.json`: the session id Claude Code gives, the skill, its version and when; never the conversation, which
