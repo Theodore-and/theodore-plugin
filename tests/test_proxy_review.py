@@ -759,12 +759,18 @@ class BatchProxyPolicy(unittest.TestCase):
                     batch = Path(temp, "resolver.cmd")
                     batch.write_bytes(script.replace("\n", "\r\n").encode("ascii"))
                     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+                    # The resolver reads this computer's own WinHTTP settings, not the scratch key, and a Windows
+                    # account detects proxies automatically by default, so every run asked the network for WPAD (DHCP
+                    # and DNS discovery): a CI machine's network decided the answer (release CI, 5 Dec 2026: FAILED
+                    # once, not seen on the Windows test machine, where WPAD answered "none" in 25-90 ms). NO_PROXY
+                    # names the address, which the resolver answers DIRECT before any discovery; the batch line,
+                    # PowerShell, the compiled helper, the watchdog and the answer's parsing all still run.
+                    env["NO_PROXY"] = "theodore.invalid"
                     result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", str(batch)], capture_output=True,
                                             text=True, timeout=60, env=env)
                     said = result.stdout + result.stderr
                     self.assertNotIn("unexpected at this time", said)
                     self.assertEqual(result.returncode, 0, said)
-                    # this computer's own settings answer: DIRECT, or its proxy endpoints; never no answer at all
-                    self.assertRegex(result.stdout, r"STATUS=\[DIRECT\]|ROUTE=\[ https?://", said)
+                    self.assertIn("STATUS=[DIRECT] ROUTE=[]", result.stdout, said)
                 finally:
                     subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)
