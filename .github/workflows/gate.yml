@@ -72,7 +72,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$THEODORE_CI_LOGS"
-          if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
+          if env -u GH_TOKEN sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
           label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
           log="ci/out/${{ matrix.target }}/${{ matrix.job }}.log"; [ -f "$log" ] || log=/dev/null
           tail -n 40 "$log"
@@ -124,12 +124,14 @@ jobs:
           $a = $p.assets.'win32-x64'
           $k, $n = '${{ matrix.part }}'.Split('/')
           $t0 = Get-Date
+          $tok = $env:GH_TOKEN; Remove-Item Env:GH_TOKEN   # the tests never see the token (it only posts the statuses)
           & powershell -NoProfile -ExecutionPolicy Bypass -File C:\theodore-ci\repo\ci\windows-run.ps1 $p.pbs_release $a.file $a.sha256 '' -PartIndex ([int]$k - 1) -PartCount ([int]$n)
           "windows-run.ps1 part ${{ matrix.part }}: $([int]((Get-Date) - $t0).TotalSeconds) s" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           New-Item -ItemType Directory -Force ci\out\windows-x64 | Out-Null
           Copy-Item C:\theodore-ci\out\*.log, C:\theodore-ci\out\*.result, C:\theodore-ci\out\*.txt ci\out\windows-x64\ -ErrorAction SilentlyContinue
           if (Test-Path C:\theodore-ci\out\failed) { Copy-Item -Recurse C:\theodore-ci\out\failed ci\out\windows-x64\ }
           $rc = 0
+          $env:GH_TOKEN = $tok
           foreach ($job in 'shim', 'runtime') {
             $r = (Get-Content "ci\out\windows-x64\$job.result" -ErrorAction SilentlyContinue | Select-Object -First 1)
             $code = if ("$r".Trim() -eq 'pass') { 0 } else { 1 }
@@ -185,7 +187,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$THEODORE_CI_LOGS"
-          if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
+          if env -u GH_TOKEN sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
           label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
           log="ci/out/${{ matrix.target }}/${{ matrix.job }}.log"; [ -f "$log" ] || log=/dev/null
           tail -n 40 "$log"
