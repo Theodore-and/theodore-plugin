@@ -227,6 +227,7 @@ class FakeApi:
         self.studio_puts: list[dict] = []
         self.reports: list[dict] = []
         self.report_delay = 0.0           # seconds each POST /v1/reports waits before it is answered (a slow link)
+        self.report_release: threading.Event | None = None  # hold a report response until a test releases it
         self.path_errors: dict[str, tuple] = {}    # path -> (HTTP status, error code[, headers]) answered instead (an error the client does not know)
         self.heartbeats: list[dict] = []
         self.usage_enabled = None         # what the licence refresh answers as usage_enabled; None: absent (an older server)
@@ -520,8 +521,13 @@ class FakeApi:
             return
         if self.latency and path.startswith("/v1/"):
             time.sleep(self.latency)
-        if path == "/v1/reports" and self.report_delay:
-            time.sleep(self.report_delay)
+        if path == "/v1/reports":
+            release = self.report_release
+            if release is not None:
+                if not release.wait(90):
+                    return
+            elif self.report_delay:
+                time.sleep(self.report_delay)
         with self.lock:
             if path in self.path_errors:     # (status, code) or (status, code, headers)
                 answer = self.path_errors[path]

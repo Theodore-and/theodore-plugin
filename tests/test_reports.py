@@ -7,7 +7,7 @@ import json
 import os
 import subprocess
 import sys
-import time
+import threading
 import unittest
 from pathlib import Path
 
@@ -133,14 +133,17 @@ class AutomaticInternalReports(ClientCase):
         self.assertEqual("TELL THE USER: Theodore hit an internal error and has saved a report that it sends to Theodore by itself.", tell)
         self.api.drop_paths = set()
         self.api.path_errors["/v1/preferences"] = (418, "kettle_boiling")      # another error: another report
-        self.api.report_delay = 30.0
-        self.addCleanup(setattr, self.api, "report_delay", 0.0)
-        started = time.monotonic()
-        result = self.client("prefs", "list")
-        took = time.monotonic() - started
-        self.assertStatus(result, "INTERNAL", 78)
-        self.assertLess(took, 15, "the answer waits for the report at most a few seconds")
-        self.assertIn("Theodore sends it by itself", status_lines(result.stdout)[1])
+        release = threading.Event()
+        self.api.report_release = release
+        self.addCleanup(release.set)
+        before = len(self.api.requests)
+        # The command must finish while the report response is still held.
+        result = self.client("prefs", "list", timeout=60)
+        _f, nxt, _t = self.assertStatus(result, "INTERNAL", 78)
+        self.assertIn("Theodore sends it by itself", nxt)
+        self.assertTrue(any(r["path"] == "/v1/reports" for r in self.api.requests[before:]))
+        queued = (self.box.home / "state" / "outbox").glob("*.json")
+        self.assertTrue(any("kettle_boiling" in path.read_text() for path in queued), "the slow report is on disk")
 
     def test_signed_out_or_switched_off_nothing_is_sent(self):
         from unittest import mock

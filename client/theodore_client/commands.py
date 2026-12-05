@@ -1045,7 +1045,8 @@ def _report_saved(kind: str, origin: str, error: Exception) -> Status:
 
 # --- the report the client files itself on an internal error (the beta terms: technical content only, no question) ----------
 
-AUTO_REPORT_WAIT_S = 5.0          # the answer never waits longer for the report than this
+AUTO_REPORT_SEND_S = 4.25         # budget for preparing and sending the report
+AUTO_REPORT_WAIT_S = 12.0         # allow time for the worker to persist a report after a network timeout
 AUTO_REPORTS_PER_DAY = 5          # from one installation, whatever the errors
 AUTO_REPORTS = "auto-reports.json"   # in state/: {"day", "count", "sent": {fingerprint: reference}}
 
@@ -1097,8 +1098,7 @@ def _auto_report(summary: str, verb: str, *, key: str | None = None, title: str 
             _release_auto_report(path, day, fingerprint)
             return "none", None
         payload = _report_payload("bug", title or f"internal error in {verb}", f"{prefix}{text}", verb, code, None, "automatic")
-        # the answer arrives (or the report is saved) before file_internal_report stops waiting
-        wait = wait_s if wait_s else max(0.5, AUTO_REPORT_WAIT_S - 0.75 - (time.monotonic() - started))
+        wait = wait_s if wait_s else max(0.5, AUTO_REPORT_SEND_S - (time.monotonic() - started))
         try:
             _status, _headers, raw = api.call("reports", bearer=cred["installation_secret"], body=payload, timeout=wait,
                                               exact_timeout=True, learn_refusals=False)
@@ -1158,8 +1158,10 @@ def _remember_auto_report(path: Path, day: str, fingerprint: str, reference: str
 
 
 def file_internal_report(summary: str, verb: str | None = None) -> tuple[str, str | None]:
-    """_auto_report within AUTO_REPORT_WAIT_S: a send still running then is left to finish while the process lives, and
-    counts as not sent. The verb is the command's first word (`setup`, `guide`), when it is one."""
+    """Wait for the worker to send or save the report, up to AUTO_REPORT_WAIT_S.
+
+    A worker still running at the deadline counts as not sent. The verb is the command's first word when available.
+    """
     import threading
     word = verb if verb is not None else (sys.argv[1] if len(sys.argv) > 1 else "")
     word = word if re.fullmatch(r"[a-z][a-z-]{0,31}", word or "") else "command"
