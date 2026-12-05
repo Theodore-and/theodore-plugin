@@ -100,31 +100,60 @@ class _WSLResolver:
     """A single interactive-user resolver for WSL. An exchange owns the pipes until it finishes."""
     def __init__(self):
         self.lock = threading.Lock()
+        self._start_lock = threading.Lock()
+        self._stopping = False
         self.child = None
 
     def close(self):
-        if self.child is not None:
-            child, self.child = self.child, None
-            if child.poll() is None:
-                child.kill()
-            child.wait()
+        child = self.child
+        if child is not None:
+            # Keep the child visible to process shutdown until it has been reaped.
+            try:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+            finally:
+                self.child = None
             child.stdin.close()
             child.stdout.close()
+
+    def stop(self, deadline):
+        """At process exit, stop the helper even if an exchange owns its pipes."""
+        self._stopping = True
+        if not self._start_lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            return
+        try:
+            child = self.child
+        finally:
+            self._start_lock.release()
+        if child is not None:
+            if child.poll() is None:
+                child.kill()
+            # Process exit closes the pipe descriptors; closing the buffered streams here could wait on the exchange.
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+
+    def _start(self, env):
+        with self._start_lock:
+            if self._stopping:
+                raise TimeoutError("Windows proxy resolver is shutting down")
+            if self.child is None:
+                import base64
+                interop = sys.platform != "win32"
+                script = (HELPERS / "proxy-windows.ps1.txt").read_text(encoding="utf-8")
+                encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+                self.child = subprocess.Popen(windows_command(interop) + ["-EncodedCommand", encoded],
+                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                              stderr=subprocess.DEVNULL, env=dict(env))
+            if self._stopping:   # shutdown may have started during Popen; resolve's error path stops the child too
+                raise TimeoutError("Windows proxy resolver is shutting down")
+            return self.child
 
     def resolve(self, url, pac, env, deadline):
         if not self.lock.acquire(timeout=_remaining(deadline)):
             raise TimeoutError("proxy resolver busy")
         worker = None
         try:
-            interop = sys.platform != "win32"
-            if self.child is None:
-                import base64
-                script = (HELPERS / "proxy-windows.ps1.txt").read_text(encoding="utf-8")
-                encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-                self.child = subprocess.Popen(windows_command(interop) + ["-EncodedCommand", encoded],
-                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                              stderr=subprocess.DEVNULL, env=dict(env))
-            child = self.child
+            child = self._start(env)
             answer = queue.Queue(1)
             payload = json.dumps({"url": url, "pac": pac, "ms": int(_remaining(deadline) * 1000)}).encode("ascii")
 
@@ -155,6 +184,10 @@ class _WSLResolver:
 
 _windows = _WSLResolver()
 atexit.register(_windows.close)
+
+
+def stop_wsl_resolver(deadline):
+    _windows.stop(deadline)
 
 
 @lru_cache(maxsize=1)
@@ -221,6 +254,12 @@ _mac_settings = _mac_query if sys.platform == "darwin" else None
 
 
 _windows_epoch = 0
+_windows_watches = []
+
+
+def cancel_windows_network_watches():
+    for cancel, handle, _callback in _windows_watches[:]:
+        cancel(handle)
 
 
 @lru_cache(maxsize=1)
@@ -241,6 +280,7 @@ def _watch_windows_network():
         cancel = ctypes.WinDLL("iphlpapi").CancelMibChangeNotify2
         cancel.argtypes = (ctypes.c_void_p,)
         cancel.restype = ctypes.c_ulong
+        _windows_watches.append((cancel, handle, changed))
         atexit.register(cancel, handle)
         return changed  # keep the native callback alive until registration is cancelled
     return None
