@@ -86,6 +86,19 @@ SHIM_SPLIT="test_client test_launcher test_installer test_service"
 if [ "${CI_SHIM_PROCESSES:-1}" -gt 1 ] 2>/dev/null; then SHIM_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --split $SHIM_SPLIT"
   RUNTIME_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --only test_launcher test_installer --split test_launcher test_installer"
 else SHIM_SUITE="-m unittest discover -s tests -v"; RUNTIME_SUITE="-m unittest -v tests.test_launcher tests.test_installer"; fi
+# One machine of several (the GitHub Actions gate, .github/workflows/gate.yml): CI_JOBS=shim or runtime runs only that job
+# of a platform target (the other's result is not-run), and CI_SHIM_PART=k/n only part k of n of the shim suite
+# (ci/par_unittest.py --part: the n parts are every test module once). Unset, everything runs, as before.
+case "${CI_JOBS:-}" in ''|shim|runtime) ;; *) echo "CI_JOBS is shim or runtime" >&2; exit 64 ;; esac
+[ "${CI_JOBS:-}" != shim ] || CI_SHIM_ONLY=1
+if [ -n "${CI_SHIM_PART:-}" ]; then
+  case "$SHIM_SUITE" in ci/par_unittest.py*) SHIM_SUITE="$SHIM_SUITE --part $CI_SHIM_PART" ;;
+    *) echo "CI_SHIM_PART needs CI_SHIM_PROCESSES above 1 (ci/par_unittest.py)" >&2; exit 64 ;; esac
+fi
+host_key() { # this machine's platform key (darwin-arm64, darwin-x64, linux-arm64, linux-x64)
+  case "$(uname -s):$(uname -m)" in Darwin:arm64) echo darwin-arm64 ;; Darwin:*) echo darwin-x64 ;;
+    Linux:aarch64|Linux:arm64) echo linux-arm64 ;; *) echo linux-x64 ;; esac
+}
 result() { # name job pass|fail|not-run
   mkdir -p "$OUT/$1"; printf '%s\n' "$3" > "$OUT/$1/$2.result"; say "$1 $2: $3"
 }
@@ -108,9 +121,11 @@ run_mac() { # name platform-key arch-prefix
   PY=$("$(host_python)" "$ROOT/ci/bootstrap_python.py" "$key" "$OUT/python-$key" "$CACHE") ||
     { result "$name" shim fail; result "$name" runtime fail; return; }
   say "$name: $($prefix "$PY" -c 'import platform,sys; print(sys.version.split()[0], platform.machine())')"
+  if [ "${CI_JOBS:-}" = runtime ]; then result "$name" shim not-run; else
   ( cd "$ROOT" && export PYTHONDONTWRITEBYTECODE=1 TMPDIR="$dir/tmp" &&
     $prefix "$PY" tools/sync_launchers.py --check && $prefix "$PY" $SHIM_SUITE ) > "$dir/shim.log" 2>&1 \
     && result "$name" shim pass || result "$name" shim fail
+  fi
   [ -n "${CI_SHIM_ONLY:-}" ] && { result "$name" runtime not-run; rm -rf "${dir:?}/work" "${dir:?}/tmp"; return; }
   ( cd "$ROOT" && export PYTHONDONTWRITEBYTECODE=1 TMPDIR="$dir/tmp" &&
     $prefix "$PY" runtime/build/build_bundle.py --platform "$key" --out "$dir/bundle" --work "$dir/work" --cache "$CACHE/bundle-$key" &&
@@ -158,6 +173,11 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   tpid=$!
   wait "$dpid"; rc=$?
   kill "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
+  # On a Linux host the container's chown to its tester user leaves the folders to that uid, which is not this user
+  # (on this Mac, Docker's file sharing maps them back): they come back to this user, so the results can be written.
+  if [ "$(uname -s)" = Linux ] && { [ ! -w "$OUT/$name" ] || [ ! -w "$CACHE" ]; }; then
+    sudo -n chown -R "$(id -u):$(id -g)" "$OUT/$name" "$CACHE" 2>/dev/null || say "$name: the container's files are not this user's (no sudo)"
+  fi
   return $rc
 }
 emulated() { # docker-platform: true when this Mac would run that platform's containers emulated
@@ -169,11 +189,14 @@ run_linux() { # name docker-platform platform-key
   name=$1 dplat=$2 key=$3
   dir="$OUT/$name"
   mkdir -p "$dir"; rm -rf "${dir:?}/bundle"; rm -f "$dir/"*.result
+  # the shim job's line in the container (CI_JOBS=runtime: not run)
+  if [ "${CI_JOBS:-}" = runtime ]; then shimline='echo not-run > $O/shim.result'
+  else shimline='( $PY tools/sync_launchers.py --check && $PY '"$SHIM_SUITE"' ) > $O/shim.log 2>&1 && echo pass > $O/shim.result || echo fail > $O/shim.result'; fi
   in_container "$dplat" "$name" "$SETUP
     chown -R tester /repo/ci/out/$name /repo/ci/out/cache
     su tester -c 'cd /repo; O=ci/out/$name; export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
       PY=\$(python3 ci/bootstrap_python.py $key /home/tester/py ci/out/cache) || exit 1
-      ( \$PY tools/sync_launchers.py --check && \$PY $SHIM_SUITE ) > \$O/shim.log 2>&1 && echo pass > \$O/shim.result || echo fail > \$O/shim.result
+      $shimline
       $( [ -n "${CI_SHIM_ONLY:-}" ] && echo 'exit 0;' )  # shim only: the runner records runtime as not-run
       ( \$PY runtime/build/build_bundle.py --platform $key --out \$O/bundle --work /tmp/work --cache ci/out/cache/bundle-$key &&
         \$PY runtime/build/smoke_test.py --bundle \$O/bundle --platform $key &&
@@ -283,7 +306,7 @@ run_network() {
 # --- secrets: gitleaks over every commit ---------------------------------------------------------------------------------
 run_secrets() {
   dir="$OUT/secrets"; mkdir -p "$dir" "$CACHE"
-  case "$(uname -m)" in arm64) asset=darwin_arm64 ;; *) asset=darwin_x64 ;; esac
+  asset=$(host_key | tr - _)
   tgz="$CACHE/gitleaks_${GITLEAKS_VERSION}_$asset.tar.gz"
   [ -f "$tgz" ] || curl -sSf --proto =https -L --retry 5 --retry-all-errors --retry-delay 2 -C - -o "$tgz" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_$asset.tar.gz"
   # The release's own checksum file names the sha256 of every archive; the archive must match it.
@@ -436,7 +459,7 @@ run_windows_azure() {
 # --- the archives ----------------------------------------------------------------------------------------------------------
 run_archives() {
   dir="$OUT/archives"; fresh "$dir"; commit > "$dir/commit"; mkdir -p "$CACHE"
-  case "$(uname -m)" in arm64) key=darwin-arm64 ;; *) key=darwin-x64 ;; esac
+  key=$(host_key)
   PY=$("$(host_python)" "$ROOT/ci/bootstrap_python.py" "$key" "$OUT/python-$key" "$CACHE") || { result archives build fail; return; }
   ( cd "$ROOT" && export PYTHONDONTWRITEBYTECODE=1 &&
     if "$PY" -c 'import sys; sys.path.insert(0, "tools"); import build_plugin_archives as b; sys.exit(1 if b.placeholder_keys(b.ROOT) else 0)'; then
@@ -463,7 +486,7 @@ run_shipped() {
   { [ "$(cat "$OUT/archives/commit" 2>/dev/null)" = "$(commit)" ] && [ "$(cat "$OUT/archives/build.result" 2>/dev/null)" = pass ]; } ||
     { say "shipped: no passing archives build at this commit (ci/run.sh archives first)"; result shipped check fail; return; }
   [ -n "$PLAN_FROM" ] || { say "shipped: no stamped ancestor"; result shipped check fail; return; }
-  case "$(uname -m)" in arm64) key=darwin-arm64 ;; *) key=darwin-x64 ;; esac
+  key=$(host_key)
   PY=$("$(host_python)" "$ROOT/ci/bootstrap_python.py" "$key" "$OUT/python-$key" "$CACHE") || { result shipped check fail; return; }
   # shellcheck disable=SC2086
   ( set -e; mkdir -p "$dir/tree" "$dir/base/install"; git -C "$ROOT" archive "$PLAN_FROM" | tar -xf - -C "$dir/tree"
@@ -639,7 +662,14 @@ stamp_from_plan() { # dest: true when the commit's recorded plan is complete (th
 require() {
   sha=$(git -C "$ROOT" rev-parse "${REQUIRE:-HEAD}") || exit 2
   if [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
-  echo "no green check for $sha: run ci/run.sh all --azure at that commit (stamps in $LOGS/green/plugin/)" >&2; exit 1
+  # The GitHub Actions gate (.github/workflows/gate.yml: every REQUIRED_PARTS row and the index) stamps the commit itself
+  # with the status gate/plugin; when it is green there, the local stamp is written from it, naming the run.
+  if url=$(bash "$ROOT/.github/ci/gate-status.sh" green "${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}" gate/plugin "$sha" 2>/dev/null); then
+    mkdir -p "$LOGS/green/plugin"
+    printf 'checks green at %s\n%s\n%s (GitHub Actions gate)\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$url" > "$LOGS/green/plugin/$sha"
+    head -n 1 "$LOGS/green/plugin/$sha"; exit 0
+  fi
+  echo "no green check for $sha: run ci/run.sh all --azure at that commit (stamps in $LOGS/green/plugin/), or push it to gate/<name> (the GitHub Actions gate)" >&2; exit 1
 }
 
 # --- which checks a commit needs: one table ---------------------------------------------------------------------------
@@ -695,8 +725,10 @@ class_of() {
 }
 rank_of() { i=0; for c in $CLASS_RANK; do [ "$c" = "$1" ] && { echo $i; return; }; i=$((i + 1)); done; echo 99; }
 stamped_ancestor() {
+  # the nearest stamped ancestor, by a local stamp or by the GitHub Actions gate's status, whichever is nearer
+  gh_hit=$(bash "$ROOT/.github/ci/gate-status.sh" stamped-ancestor "${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}" gate/plugin "$(commit)" 2>/dev/null) || gh_hit=
   for c in $(git -C "$ROOT" rev-list --max-count=300 HEAD); do
-    [ -f "$LOGS/green/plugin/$c" ] && { echo "$c"; return 0; }
+    { [ -f "$LOGS/green/plugin/$c" ] || [ "$c" = "$gh_hit" ]; } && { echo "$c"; return 0; }
   done
   return 1
 }
@@ -940,7 +972,8 @@ esac
 # The exit status says what the results say (see `passed`).
 case "$TARGET" in
   macos-arm64|macos-x64|linux-x64|linux-arm64|windows-x64)
-    if [ -n "${CI_SHIM_ONLY:-}" ]; then passed "$TARGET/shim"; else passed "$TARGET/shim" "$TARGET/runtime"; fi ;;
+    if [ -n "${CI_SHIM_ONLY:-}" ]; then passed "$TARGET/shim"; elif [ "${CI_JOBS:-}" = runtime ]; then passed "$TARGET/runtime"
+    else passed "$TARGET/shim" "$TARGET/runtime"; fi ;;
   network) passed network/job ;;
   secrets) passed secrets/scan ;;
   archives) passed archives/build ;;
