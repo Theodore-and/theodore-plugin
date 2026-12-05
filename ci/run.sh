@@ -525,12 +525,37 @@ REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim
 # tests that wait on a clock, and every connection to a build machine, fail then. True when the power log holds a
 # Sleep entry between the birth of the job's log and the time of its result.
 slept_during() { # <job log> <job result>
+  local from to first_day last_day
   command -v pmset >/dev/null 2>&1 || return 1
   from=$(stat -f %B "$1" 2>/dev/null) && to=$(stat -f %m "$2" 2>/dev/null) || return 1
-  pmset -g log 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} [+-][0-9]{4} Sleep ' | while read -r day clock zone _rest; do
-    at=$(date -j -f '%Y-%m-%d %H:%M:%S %z' "$day $clock $zone" +%s 2>/dev/null) || continue
-    if [ "$at" -ge "$from" ] && [ "$at" -le "$to" ]; then echo slept; break; fi
-  done | grep -q slept
+  [ "$from" -le "$to" ] || return 1
+  # The log uses local dates with a numeric UTC offset. Include a day either side for the date filter,
+  # then compare absolute times so a change in offset during the job (e.g. DST) still works.
+  first_day=$(date -u -r "$((from - 86400))" +%Y-%m-%d) &&
+    last_day=$(date -u -r "$((to + 86400))" +%Y-%m-%d) || return 1
+  pmset -g log 2>/dev/null | LC_ALL=C awk -v from="$from" -v to="$to" -v first="$first_day" -v last="$last_day" '
+    function previous_leap_years(y) {
+      return int((y - 1) / 4) - int((y - 1) / 100) + int((y - 1) / 400)
+    }
+    BEGIN {
+      split("0 31 59 90 120 151 181 212 243 273 304 334", month_start)
+    }
+    $4 == "Sleep" && $1 >= first && $1 <= last &&
+      $0 ~ /^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4} Sleep / {
+      split($1, day, "-")
+      split($2, time, ":")
+      year = day[1] + 0
+      month = day[2] + 0
+      days = (year - 1970) * 365 + previous_leap_years(year) - previous_leap_years(1970)
+      days += month_start[month] + day[3] - 1
+      if (month > 2) days += previous_leap_years(year + 1) - previous_leap_years(year)
+      offset = (substr($3, 2, 2) * 60 + substr($3, 4, 2)) * 60
+      if (substr($3, 1, 1) == "-") offset = -offset
+      at = days * 86400 + time[1] * 3600 + time[2] * 60 + time[3] - offset
+      if (at >= from && at <= to) { found = 1; exit }
+    }
+    END { exit !found }
+  '
 }
 note_parts() { # record this run's results as per-target records for the commit
   sha=$(commit); dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no)
