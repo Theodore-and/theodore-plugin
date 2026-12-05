@@ -128,11 +128,13 @@ def _parser():
     tl.add_argument("--job", action="store_true")
     su = sub.add_parser("setup", add_help=False)
     su.add_argument("--job", action="store_true")
+    su.add_argument("--background", action="store_true")
     su.add_argument("--wait", type=float, default=0.0)
     hs = sub.add_parser("hosts", add_help=False)
     hs.add_argument("action", choices=("register", "unregister", "settings"))
     hs.add_argument("--apply", action="store_true")
     hs.add_argument("--remove", action="store_true")
+    hs.add_argument("--local", action="store_true", help=argparse.SUPPRESS)
     ac = sub.add_parser("activate", add_help=False)
     grant = ac.add_mutually_exclusive_group(required=True)
     grant.add_argument("--grant", help="'-': read the grant from standard input")
@@ -247,9 +249,11 @@ def _dispatch(argv: list[str]) -> int:
     if cmd == "tools":
         return commands.tools(args.name, args.background, args.job, args.if_needed)
     if cmd == "setup":
+        if args.background:
+            return commands.setup_background()
         return commands.setup_job() if args.job else commands.setup(args.wait)
     if cmd == "hosts":
-        return commands.hosts(args.action, args.apply, args.remove)
+        return commands.hosts(args.action, args.apply, args.remove, local=args.local)
     if cmd == "activate":
         return core.emit(account.activate_grant(account.read_grant(args.grant, args.grant_file)))
     if cmd == "uninstall":

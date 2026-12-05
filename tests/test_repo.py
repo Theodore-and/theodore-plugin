@@ -464,7 +464,7 @@ class HostLimits(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "client"))
         from theodore_client import mcp
         entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
-        self.assertEqual(len(entries), 2)
+        self.assertEqual(len(entries), 5)
         matcher = re.compile(entries[0]["matcher"])
         own = [f"mcp__plugin_theodore_theodore__{name}" for name in mcp.PLUGIN_TOOLS]
         for name in own:
@@ -499,6 +499,17 @@ class HostLimits(unittest.TestCase):
             "shell": "bash", "timeout": 5,
         }])
 
+    def test_workspace_hooks_filter_each_file_tool_before_starting_bash(self):
+        entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(entries[2:], [
+            {"matcher": f"^{tool}$", "hooks": [{
+                "type": "command", "if": f"{tool}(~/.theodore/work/**)",
+                "command": '. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use" workspace; exit 0',
+                "shell": "bash", "timeout": 5,
+            }]}
+            for tool in ("Edit", "Write", "Read")
+        ])
+
     def test_every_file_is_text_and_under_256_kib_and_there_are_few(self):
         files = repo_files()
         self.assertLess(len(files), 5000)
@@ -512,47 +523,16 @@ class HostLimits(unittest.TestCase):
             self.assertNotIn(b"\x00", data, f"{path.relative_to(ROOT)} is not text")
             data.decode("utf-8")
 
-    def test_both_installers_wait_for_the_background_setup_only_briefly_and_keep_a_saved_login(self):
-        # ACCEPT-RC8 D1, also where install.cmd cannot run (Windows runs test_installer's end-to-end cases in CI): the
-        # long downloads are a background job waited for a few minutes at most, below a host's 10-minute command limit;
-        # the plugin is registered also when that job is still running; doctor's "run the same command again" is
-        # replaced by a status naming doctor; a refused code never touches state/activation.pending.
+    def test_both_installers_register_before_detached_setup_and_keep_a_saved_login(self):
         sh = (ROOT / "install" / "install.sh").read_text(encoding="utf-8")
         cmd = (ROOT / "install" / "install.cmd").read_text(encoding="utf-8")
-        self.assertNotIn("--wait 1800", sh + cmd)
-        self.assertIn('SETUP_WAIT_DEFAULT=180\n[ -n "${CODEX_THREAD_ID:-}" ] && SETUP_WAIT_DEFAULT=540\nSETUP_WAIT=${THEODORE_INSTALL_WAIT:-$SETUP_WAIT_DEFAULT}', sh)
-        # Codex (lane CHATGPT): no 10-minute command limit, and every command of the install session asks first: it
-        # waits up to 9 minutes and, still downloading, ends with nothing to poll.
-        # Lane ONBOARD: in both installers the client's welcome is the last status when every assistant was registered;
-        # its Codex form says to run nothing more (tests/test_welcome.py).
-        self.assertIn('if [ "$HOSTS_RC" -eq 0 ] && welcome --downloading; then', sh)
-        self.assertIn('call "%%T%%" welcome %WELCOME_ARG% >"%WORK%\\welcome.txt"', cmd)
-        # The welcome never changes the set-up's exit code (lead, 2026-11-19: a ready set-up on a loaded Windows machine
-        # ended 67): 0 when ready; 67 only from the still-downloading form, as before the welcome; any other answer,
-        # a launcher's 67 to the plain welcome included, leaves the old ending. Runtime cases: test_installer (the
-        # slow-link test pins 67 with the welcome on both installers; the install tests pin 0).
-        self.assertIn('  [ "$welcome_rc" -eq 0 ] && return 0\n  [ "$welcome_rc" -eq 67 ] && [ "${1:-}" = --downloading ] && return 0\n  return 1\n', sh)
-        self.assertNotIn("0|67)", sh)
-        self.assertIn('if "%WRC%"=="0" goto :welcome_given\nif not "%WRC%"=="67" exit /b 1\n'
-                      'if not "%WELCOME_ARG%"=="--downloading" exit /b 1\n:welcome_given\n', cmd)
-        self.assertNotIn('if not "%WRC%"=="0" if not "%WRC%"=="67" exit /b 1', cmd)
-        self.assertIn('set "SETUP_WAIT_DEFAULT=180"', cmd)
-        for text, setup, marker, register, doctor in (
-                (sh, 'sh "$LAUNCHER" setup --wait "$SETUP_WAIT"', 'state/hosts.pending', "\nhosts_out=$(theodore hosts register)\n", "doctor_out=$(theodore doctor)"),
-                (cmd, 'call "%%LAUNCHER%%" setup --wait %SETUP_WAIT% >"%WORK%\\setup.txt"', 'state\\hosts.pending', '\ncall "%%T%%" hosts register',
-                 'call "%%T%%" doctor >"%WORK%\\doctor.txt"')):
-            self.assertLess(text.index(marker), text.index(setup), "the marker is written before the long step")
-            self.assertLess(text.index(setup), text.index(register))
-            self.assertLess(text.index(register), text.index(doctor))
-            self.assertIn("run the same command again", text[text.index(doctor):], "doctor's in-progress status is replaced")
-            self.assertIn(" status --wait 100 (it waits for the download and returns as soon as it is done), again while it says "
-                          "SETUP_IN_PROGRESS (not this installer), then report its last line.", text)
-            self.assertNotIn("in 20 seconds", text[text.index(doctor):], "no sleeping between checks: one waiting command")
-        # 67 (still downloading) goes on to the registration; 68 is reported after it.
-        self.assertIn('  67) say "the download goes on in the background after this installer has ended" ;;', sh)
-        self.assertIn('  68) SETUP_FAILED_OUT=$setup_out ;;', sh)
-        self.assertIn('if "%RC%"=="67" goto :setup_background', cmd)
-        self.assertIn('if "%RC%"=="68" goto :setup_failed_later', cmd)
+        self.assertIn("alarm 350;", sh)
+        self.assertIn("timeout -k 2 350", sh)
+        self.assertIn("WaitForExit(350000)", cmd)
+        for source in (sh, cmd):
+            self.assertNotIn("SETUP_WAIT", source)
+            self.assertLess(source.index("hosts register --local"), source.index("setup --background"))
+            self.assertLess(source.index("setup --background"), source.index('welcome ', source.index("setup --background")))
         # The activation answer: written beside, moved into place only when the code was accepted.
         self.assertNotIn(': > "$pending"', sh)
         self.assertNotIn('rm -f "$pending"', sh)
@@ -591,7 +571,9 @@ class HostLimits(unittest.TestCase):
                 for call in re.findall(r"curl(?:\.exe)?\"? +(-\S*)", line):
                     if not line.lstrip().startswith(("#", "rem ")):
                         self.assertEqual(call, "-q", f"{path.name}: -q must be curl's first argument (no .curlrc): {line}")
-            self.assertIn("--speed-limit 1024 --speed-time 60", text, path.name)
+            low_speed = ("--speed-limit 51200 --speed-time 30" if path.parent == ROOT / "install"
+                         else "--speed-limit 1024 --speed-time 60")
+            self.assertIn(low_speed, text, path.name)
             self.assertIn("--proto", text, path.name)
         sh = (SCRIPTS / "theodore").read_text()
         self.assertIn("--max-redirect=0", sh)
@@ -940,7 +922,7 @@ class InstallPage(unittest.TestCase):
         self.assertNotIn("then: ", text, "no second command: each line downloads, checks and runs")
         # In the foreground (lane onetap, 3 Dec 2026): Claude Code 2.1.330 on Windows never reported the end of the line
         # run as a background task, and the set-up conversation waited for it until it was cut off.
-        self.assertIn("run it in the foreground, not in the background", text)
+        self.assertIn("Run it in the foreground with a 10-minute tool timeout.", text)
         self.assertNotIn("run\n   it in the background", text)
         self.assertIn("checks it against the SHA-256 written\n   in the line and runs it only when they match", text)
         runs = 0

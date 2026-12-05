@@ -17,8 +17,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import zipfile
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +34,7 @@ sys.path.insert(0, str(ROOT / "runtime" / "build"))
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(CLIENT_DIR))
 
-from fake_api import FakeApi, sha256_hex  # noqa: E402
+from fake_api import FakeApi  # noqa: E402
 
 # The tests never inherit the identity of the host that launched them (WHOLETEXT2, 2026-11-15): run from a Claude Code
 # or Codex session, CLAUDECODE and the like would change what the client prints. Every variable the client reads to
@@ -125,6 +127,7 @@ def zip_bytes(files: dict[str, bytes], prefix: str = "") -> bytes:
     return raw.getvalue()
 
 
+@lru_cache(maxsize=32)
 def engine_zip(version: str, skill_text: str | None = None, broken: bool = False, prefix: str = "") -> bytes:
     files = {
         "VERSION": version.encode(),
@@ -139,6 +142,7 @@ def engine_zip(version: str, skill_text: str | None = None, broken: bool = False
     return zip_bytes(files, prefix)
 
 
+@lru_cache(maxsize=32)
 def pack_zip(pack_id: str, version: str, prefix: str = "") -> bytes:
     return zip_bytes({"pack.json": json.dumps({"schema": "pptx-asset-pack-v1", "id": pack_id, "version": version}).encode(),
                       "catalog.json": b"{}", "data/one.txt": b"1"}, prefix)
@@ -161,10 +165,14 @@ def fake_runtime_parts() -> dict[str, tuple[str, bytes | Path]]:
         return {p["part"]: (p["file"], Path(REAL_BUNDLE) / p["file"]) for p in _manifest["parts"] if p["part"] != "client"}
     if IS_WINDOWS:
         raise unittest.SkipTest("on Windows the tests need the real runtime bundle: set THEODORE_TEST_BUNDLE")
+    return dict(_fake_runtime_parts(shutil.which("node")))
+
+
+@lru_cache(maxsize=4)
+def _fake_runtime_parts(node: str | None) -> dict[str, tuple[str, bytes]]:
     # The runtime's python names itself to what it runs (THEODORE_TEST_STARTED_BY), so a test can tell it from the
     # engine's venv, whose interpreter is the test's own Python directly.
     wrapper = f'#!/bin/sh\nTHEODORE_TEST_STARTED_BY=runtime-python exec "{sys.executable}" "$@"\n'.encode()
-    node = shutil.which("node")
     node_script = (f'#!/bin/sh\nexec "{node}" "$@"\n' if node else '#!/bin/sh\necho v24.0.0-fake\n').encode()
     return {
         "python": ("python.tar.gz", tar_bytes({"python/bin/python3": (wrapper, 0o755)})),
@@ -313,6 +321,52 @@ class AddressBench:
 SITE = "https://site.example.test"       # the stamped site base of the test build: texts must name it, never production
 
 
+@lru_cache(maxsize=1)
+def client_archive() -> tuple[str, bytes]:
+    """The checkout's deterministic client tar, shared as immutable bytes within a test process."""
+    with tempfile.TemporaryDirectory(prefix="test-client-archive-") as tmp:
+        archive = build_client.build(Path(tmp))
+        return archive.stem.removeprefix("client-"), archive.read_bytes()
+
+
+def _extract_runtime_fixture(root: Path) -> None:
+    from theodore_client.install import extract_tar
+
+    for _, archive in fake_runtime_parts().values():
+        extract_tar(archive, root)
+    for path in root.rglob("*"):
+        if not path.is_symlink() and path.is_file():
+            path.chmod(path.stat().st_mode & ~0o222)
+
+
+@lru_cache(maxsize=1)
+def _local_runtime_fixture() -> tempfile.TemporaryDirectory:
+    scratch = tempfile.TemporaryDirectory(prefix="test-installed-runtime-")
+    _extract_runtime_fixture(Path(scratch.name))
+    return scratch
+
+
+@lru_cache(maxsize=1)
+def _unpacked_runtime() -> Path:
+    """Keep one read-only runtime per suite, with a process-local fallback for direct unittest runs."""
+    shared = os.environ.get("THEODORE_TEST_FIXTURES")
+    if not shared:
+        return Path(_local_runtime_fixture().name)
+    import fcntl
+
+    folder = Path(shared)
+    folder.mkdir(parents=True, exist_ok=True)
+    root = folder / "runtime"
+    with (folder / "runtime.lock").open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not root.exists():
+            with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                staged = Path(tmp) / "runtime"
+                _extract_runtime_fixture(staged)
+                staged.rename(root)
+    return root
+
+
 class Sandbox:
     """One scratch directory holding a clean user home, a Theodore home and a copy of the plugin wired to a fake API."""
 
@@ -322,13 +376,6 @@ class Sandbox:
         self.user_home = self.tmp / "user"
         self.home = self.tmp / home_name          # a space in the path on purpose
         self.user_home.mkdir()
-        self.tree = self.tmp / "plugin copy"          # a marketplace tree, as the repository is
-        self.plugin = self.tree / "plugins" / "theodore"
-        shutil.copytree(PLUGIN, self.plugin)
-        for rel in (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"):
-            (self.tree / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / rel, self.tree / rel)
-        self.launcher = self.plugin / "skills" / "pptx" / "scripts" / ("theodore.cmd" if IS_WINDOWS else "theodore")
         self.env = {
             "HOME": str(self.user_home), "USERPROFILE": str(self.user_home), "THEODORE_HOME": str(self.home),
             "CLAUDE_CONFIG_DIR": str(self.user_home / ".claude"), "CODEX_HOME": str(self.user_home / ".codex"),
@@ -353,21 +400,39 @@ class Sandbox:
                     self.env[key] = os.environ[key]
             self.env["APPDATA"] = str(self.user_home / "AppData" / "Roaming")     # Claude Desktop's folder: never the real one
         (self.tmp / "tmp").mkdir()
-        if api:
-            self.write_launcher_json()
+        self._initial_launcher_config = self.launcher_config() if api else None
+
+    @cached_property
+    def tree(self) -> Path:
+        """A private marketplace tree, needed only by tests that use the plugin or launcher."""
+        tree = self.tmp / "plugin copy"
+        plugin = tree / "plugins" / "theodore"
+        shutil.copytree(PLUGIN, plugin)
+        for rel in (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"):
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / rel, tree / rel)
+        if self._initial_launcher_config is not None:
+            self._write_launcher_json(self._initial_launcher_config, self._script_folders(plugin))
+        return tree
+
+    @property
+    def plugin(self) -> Path:
+        return self.tree / "plugins" / "theodore"
+
+    @property
+    def launcher(self) -> Path:
+        return self.plugin / "skills" / "pptx" / "scripts" / ("theodore.cmd" if IS_WINDOWS else "theodore")
 
     # --- configuration -----------------------------------------------------------------------------------------------
     def launcher_config(self, generation: int = 1) -> dict:
         api = self.api
-        client_tar = build_client.build(self.tmp / "dist")
-        client_bytes = client_tar.read_bytes()
-        version = build_client.client_version()
+        version, client_bytes = client_archive()
         api.publish_client(version, client_bytes)
         config = {"launcher_generation": generation, "shim_version": json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())["version"], "api_base": api.base, "dl_base": f"{api.base}/dl",
                   "marketplace_url": f"{api.base}/marketplace.json", "site_base": SITE, "manifest_key_1_kid": api.MANIFEST_KID,
                   "manifest_key_1_x": api.manifest_public_key(), "stage1_runtime_id": (api.runtime or {}).get("runtime_id", RUNTIME_ID),
                   "stage1_client_version": version, "stage1_client_url": f"{api.base}/dl/client/client-{version}.tar",
-                  "stage1_client_sha256": sha256_hex(client_bytes), "stage1_client_size": len(client_bytes)}
+                  "stage1_client_sha256": api.client["sha256"], "stage1_client_size": len(client_bytes)}
         python = next((p for p in (api.runtime or {}).get("parts", []) if p["part"] == "python"), None)
         if python:
             for key in ("darwin_arm64", "darwin_x64", "linux_x64", "linux_arm64", "win32_x64"):
@@ -379,12 +444,19 @@ class Sandbox:
     def write_launcher_json(self, generation: int = 1, into: Path | None = None, **overrides) -> dict:
         config = self.launcher_config(generation)
         config.update(overrides)
+        self._write_launcher_json(config, [into] if into else self._script_folders(self.plugin))
+        return config
+
+    @staticmethod
+    def _script_folders(plugin: Path) -> list[Path]:
+        return [plugin / "skills" / skill / "scripts" for skill in ("pptx", "deck-design")]
+
+    @staticmethod
+    def _write_launcher_json(config: dict, folders: list[Path]) -> None:
         text = "{\n" + ",\n".join(f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in config.items()) + "\n}\n"
-        targets = [into] if into else [self.plugin / "skills" / s / "scripts" for s in ("pptx", "deck-design")]
-        for folder in targets:
+        for folder in folders:
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "launcher.json").write_text(text, encoding="utf-8")
-        return config
 
     def serve_plugin_archive(self) -> dict:
         """Build the plugin archives from this sandbox's tree (test launcher.json inside) and serve them under /dl/plugin/,
@@ -412,6 +484,44 @@ class Sandbox:
         """Skip the launcher: put launcher.json where the client looks for it, so `run_client` works alone."""
         self.write_launcher_json(into=self.home / "bin")
         (self.home / "bin" / "theodore").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    def seed_installed_runtime(self) -> None:
+        """Use the installed runtime for warm launcher tests, with private state and client files."""
+        if not REAL_BUNDLE or IS_WINDOWS:
+            return
+        from theodore_client import core
+        from theodore_client.install import _finalize_runtime
+
+        root = _unpacked_runtime()
+        runtime = self.home / "runtime"
+        base = runtime / RUNTIME_ID
+        base.mkdir(parents=True)
+        python = root / "python"
+
+        def copy_python_file(source, destination):
+            # Concurrent macOS launches of a hard-linked executable can resolve its path in another
+            # sandbox. Python uses that path to locate its standard library, which teardown can remove.
+            if sys.platform == "darwin" and Path(source).parent == python / "bin":
+                return shutil.copy2(source, destination)
+            return os.link(source, destination)
+
+        shutil.copytree(python, base / "python", symlinks=True, copy_function=copy_python_file)
+        for name in ("node", "node_modules", "licenses"):
+            (base / name).symlink_to(root / name, target_is_directory=True)
+        system, arch = core.platform_arch()
+        manifest = self.api._runtime_manifest(self.api.runtime, system, arch)
+        parts = base / ".parts"
+        parts.mkdir()
+        for part in self.api.runtime["parts"]:
+            (parts / part["part"]).write_text(part["sha256"] + "\n")
+        _finalize_runtime(base, manifest)
+        (runtime / "current.txt").write_text(RUNTIME_ID)
+        version, archive = client_archive()
+        client = self.home / "client"
+        client.mkdir()
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(client, filter="data")
+        (client / "current.txt").write_text(version)
 
     # --- runners ---------------------------------------------------------------------------------------------------------
     def run_launcher(self, *args: str, env: dict | None = None, timeout: float = 180, launcher: Path | None = None):
@@ -578,6 +688,17 @@ def _alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
+
+
+def wait_until(condition, timeout: float, interval: float = 0.05) -> bool:
+    """Observe a condition in another process, checking immediately and stopping at the deadline."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(interval, remaining))
+    return True
 
 
 def status_lines(output: str) -> tuple[str, str, str]:

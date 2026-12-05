@@ -1,6 +1,6 @@
 # Sourced by Claude Code's hook shell. Use builtins throughout and leave an empty
 # response on unfamiliar input. Match JSON fields by object and key, so text in
-# skill arguments or nested objects cannot stand in for the tool or skill name.
+# edit content, skill arguments or nested objects cannot supply selectors.
 # Bash can bound the read and detect a NUL delimiter. Dash's read has no byte
 # limit and may drop raw NULs, which Claude Code's JSON serializer escapes.
 # All non-Bash shells leave the normal prompt in place without reading stdin. BASH_VERSION alone can be inherited
@@ -10,7 +10,13 @@ command -V shopt >/dev/null 2>&1 || return 0
 
 LC_ALL=C
 export LC_ALL
-max_input_bytes=2048
+# File tools carry edit and write content in the payload. Reject oversized
+# input as a whole: a truncated payload could hide a duplicate selector.
+case "${1:-}" in
+  '') input_key=skill; max_input_bytes=2048; remaining_values=2048 ;;
+  workspace) input_key=file_path; max_input_bytes=65536; remaining_values=32 ;;
+  *) return 0 ;;
+esac
 # Success means read found a raw NUL or reached one byte past the limit.
 IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
 
@@ -25,7 +31,10 @@ unicode_re="u([0-9a-cA-Ce-fE-F]$hex{3}|[dD][0-7]$hex{2}|[dD][89a-bA-B]$hex{2}\\\
 json_string_re='^([^"\\[:cntrl:]]|\\(["\\/bfnrt]|'"$unicode_re"'))*'
 
 skip_space() {
-  json=${json#"${json%%[!$json_space]*}"}
+  # Match a run of whitespace in one pass, including a whitespace-only tail.
+  if [[ ${json:0:1} == [$json_space] && $json =~ ^[$json_space]+ ]]; then
+    json=${json:${#BASH_REMATCH[0]}}
+  fi
 }
 
 # Copy plain spans in one step. Unicode and control escapes in keys or selector
@@ -93,9 +102,11 @@ json_number() {
 }
 
 json_value() {
-  # Keep recursion bounded even if tool inputs contain deeply nested values.
+  # Limit both nesting and the number of values skipped. Each parse step slices
+  # the remaining input, so a dense array can be expensive even within the byte cap.
   local depth=$(( $1 + 1 ))
-  [ "$depth" -le 32 ] || return 1
+  [ "$depth" -le 32 ] && [ "$remaining_values" -gt 0 ] || return 1
+  remaining_values=$((remaining_values - 1))
   skip_space
   case "$json" in
     \"*) json_string skip ;;
@@ -144,13 +155,15 @@ json_object() {
         ;;
       root:tool_name)
         [ -z "$seen_tool" ] && json_string copy || return 1
-        seen_tool=yes
-        tool=$string
+        case "$input_key:$string" in
+          skill:Skill|file_path:Edit|file_path:Write|file_path:Read) seen_tool=yes ;;
+          *) return 1 ;;
+        esac
         ;;
-      input:skill)
-        [ -z "$seen_skill" ] && json_string copy || return 1
-        seen_skill=yes
-        skill=$string
+      input:"$input_key")
+        [ -z "$seen_value" ] && json_string copy || return 1
+        seen_value=yes
+        input_value=$string
         ;;
       *) json_value "$2" || return 1 ;;
     esac
@@ -163,11 +176,71 @@ json_object() {
   done
 }
 
-tool= skill= seen_tool= seen_skill= seen_input=
+workspace_path() {
+  local path=$1 theodore_home=${THEODORE_HOME:-} profile legacy relative
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      # Git Bash uses the Windows profile, even if HOME points to a network share.
+      # Prefer the default installation over the launcher's legacy location.
+      if [ -z "$theodore_home" ]; then
+        profile=${USERPROFILE:-}
+        profile=${profile//\\//}
+        theodore_home=${profile%/}/.theodore
+        legacy=${LOCALAPPDATA:-}
+        legacy=${legacy//\\//}
+        legacy=${legacy%/}/Theodore
+        if [[ $legacy == [a-zA-Z]:/* && ! -f "$theodore_home/bin/launcher.json" && -f "$legacy/bin/launcher.json" ]]; then
+          theodore_home=$legacy
+        fi
+      fi
+      theodore_home=${theodore_home//\\//}
+      path=${path//\\//}
+      case "$path" in [a-zA-Z]:/*) ;; *) return 1 ;; esac
+      case "$theodore_home" in [a-zA-Z]:/*) ;; *) return 1 ;; esac
+      # Reject alternate streams and components Windows may trim or reinterpret.
+      case "${path:2}/" in *:*|*[.\ ]/*) return 1 ;; esac
+      ;;
+    *)
+      if [ -z "$theodore_home" ]; then
+        [ -n "${HOME:-}" ] || return 1
+        theodore_home=${HOME%/}/.theodore
+      fi
+      case "$path" in /*) ;; *) return 1 ;; esac
+      case "$theodore_home" in /*) ;; *) return 1 ;; esac
+      ;;
+  esac
+  case "$path/" in *..*|*//*|*/./*|*[[:cntrl:]]*) return 1 ;; esac
+  theodore_home=${theodore_home%/}
+  case "$path" in "$theodore_home/work/"?*) ;; *) return 1 ;; esac
+
+  # Walk from the filesystem root (or the Windows drive root) to find links
+  # above Theodore's home as well as within it, before testing their children.
+  # A missing component is fine: Write may be creating a file.
+  relative=${path#*/}
+  path=${path%%/*}
+  while :; do
+    path=$path/${relative%%/*}
+    [ ! -L "$path" ] || return 1
+    case "$relative" in
+      */*) relative=${relative#*/} ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+input_value= seen_tool= seen_value= seen_input=
 skip_space
 json_object root 0 || return 0
 skip_space
-[ -z "$json" ] || return 0
-[ "$tool" = Skill ] || return 0
-case "$skill" in theodore:?*) ;; *) return 0 ;; esac
-printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"a Theodore skill"}}'
+[ -z "$json" ] && [ "$seen_tool" = yes ] || return 0
+case "$input_key" in
+  skill)
+    case "$input_value" in theodore:?*) ;; *) return 0 ;; esac
+    reason='a Theodore skill'
+    ;;
+  file_path)
+    workspace_path "$input_value" || return 0
+    reason='a file in Theodore work'
+    ;;
+esac
+printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"%s"}}\n' "$reason"

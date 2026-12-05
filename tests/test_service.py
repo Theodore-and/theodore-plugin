@@ -18,11 +18,13 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 from service_support import (Collector, alive, children_of, install_engine, make_runtime, start_service,  # noqa: E402
                              wait_gone)
-from support import CLIENT_DIR, ClientCase, sandbox_processes  # noqa: E402
+from support import CLIENT_DIR, ClientCase, sandbox_processes, wait_until  # noqa: E402
 
 from theodore_client.service import client as service_client, endpoint, frames  # noqa: E402
 
@@ -135,6 +137,15 @@ class ServiceCase(ClientCase):
         client.send_call(frame, start=False)
         return collector.wait(call_id, 60) if wait else None
 
+    def hold_call(self, client, collector, call_id: str, seconds: str):
+        """Keep an engine call running until the test has observed work that must overlap it."""
+        release = self.box.tmp / f"{call_id}.release"
+        started = release.with_suffix(".release.started")
+        self.addCleanup(release.touch)
+        self.call(client, collector, call_id, ["sleep", seconds, "--until-released", str(release)], wait=False)
+        self.assertTrue(wait_until(started.is_file, 30), f"the worker did not start {call_id}")
+        return release.touch
+
 
 class Endpoint(ServiceCase):
     def test_modes_secret_and_refusals(self):
@@ -231,19 +242,19 @@ class Pool(ServiceCase):
     def test_short_calls_answered_while_a_long_call_runs_and_fifteen_at_once(self):
         self.service()
         client, got = self.connect()
-        self.call(client, got, "long", ["sleep", "10"], wait=False)
-        time.sleep(0.3)
+        release = self.hold_call(client, got, "long", "10")
         started = time.monotonic()
         for n in range(5):
             self.call(client, got, f"s{n}", ["echo", str(n)], wait=False)
         for n in range(5):
             self.assertEqual(Collector.done(got.wait(f"s{n}"))["exit"], 0)
-        # The long call runs 10 s: the short ones are answered well before it ends, even on a loaded machine.
+        # The long call remains held while the short calls are answered.
         self.assertLess(time.monotonic() - started, 9.0, "short calls do not wait behind the long one")
         self.assertFalse(got.event("long").is_set())
         for n in range(15):
             self.call(client, got, f"p{n}", ["sleep", "0.3"], wait=False)
         self.assertEqual([Collector.done(got.wait(f"p{n}", 90))["exit"] for n in range(15)], [0] * 15)
+        release()
         self.assertEqual(Collector.done(got.wait("long"))["exit"], 0)
 
     def test_a_dead_worker_answers_retry_and_the_next_call_runs_on_a_new_one(self):
@@ -369,8 +380,7 @@ class Pool(ServiceCase):
         client, got = self.connect()
         warm_pid = json.loads(Collector.stdout(self.call(client, got, "w", ["echo"])))["pid"]
         self.assertIn("warm: its warm-up ended", self.wait_log(r"warm: its warm-up ended"), "the `warm` frame is read")
-        self.call(client, got, "hold", ["sleep", "3"], wait=False)          # the warm worker, busy
-        time.sleep(0.3)
+        release = self.hold_call(client, got, "hold", "3")                 # the warm worker, busy
         cold_pid = json.loads(Collector.stdout(self.call(client, got, "c1", ["echo"])))["pid"]   # a second one starts
         self.assertNotEqual(cold_pid, warm_pid)
         began = time.monotonic()
@@ -378,6 +388,7 @@ class Pool(ServiceCase):
         waited = time.monotonic() - began
         self.assertEqual(again["pid"], cold_pid, "the warm one busy: the idle one still warming")
         self.assertLess(waited, 0.6, "at once, never waiting for the warm one")
+        release()
         got.wait("hold", 30)
 
     def test_a_session_opened_in_a_folder_primes_it_with_one_answered_call_there(self):
@@ -588,9 +599,9 @@ class FolderWatch(ServiceCase):
         self.assertIn("folder watch: old.pptx is new or changed", self.wait_log(r"old\.pptx is new or changed"))
 
     def test_a_deck_written_while_a_call_ran_is_ours(self):
-        self.call(self.client_, self.got, "busy", ["sleep", "0.6"], wait=False)
-        time.sleep(0.3)
+        release = self.hold_call(self.client_, self.got, "busy", "0.6")
         self.deck("output.pptx", b"what a call wrote", age=0)
+        release()
         self.got.wait("busy", 30)
         log = self.wait_log(r"output\.pptx written by a call of Theodore")
         self.assertIn("folder watch: output.pptx written by a call of Theodore, not news", log)
@@ -641,10 +652,25 @@ class KeyLock(unittest.TestCase):
         self.assertTrue(inside.wait(5))
         return free
 
+    def clock(self):
+        clock = SimpleNamespace(now=100.0)
+        patch = mock.patch.object(self.workers, "time", SimpleNamespace(monotonic=lambda: clock.now))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return clock
+
+    @staticmethod
+    def queued(keys, count):
+        def ready():
+            with keys._cond:
+                return len(keys._held.get("k", ())) == count
+        return wait_until(ready, 5)
+
     def test_a_command_behind_one_past_its_own_bound_is_told_the_engine_is_busy_at_once(self):
         keys = self.workers._KeyLock()                                              # noqa: SLF001
+        clock = self.clock()
         free = self._hold(keys, "render", 0.5)
-        time.sleep(0.6)
+        clock.now += 0.6
         try:
             started = time.monotonic()
             with self.assertRaises(self.workers.KeyBusy) as raised:
@@ -661,8 +687,9 @@ class KeyLock(unittest.TestCase):
 
     def test_a_command_waits_behind_a_long_one_still_within_its_bound_and_says_which_it_waited_for(self):
         keys = self.workers._KeyLock()                                              # noqa: SLF001
+        clock = self.clock()
         free = self._hold(keys, "apply", 900)           # a whole-deck apply: long, and within its own bound
-        time.sleep(0.7)                                 # past the old flat limit of these tests, far inside 900 s
+        clock.now += 0.7                                # past the old flat limit of these tests, far inside 900 s
         got = {}
 
         def second():
@@ -671,9 +698,12 @@ class KeyLock(unittest.TestCase):
 
         waiter = threading.Thread(target=second)
         waiter.start()
-        waiter.join(1.0)
-        self.assertTrue(waiter.is_alive(), "it queued: it was not refused")
-        free.set()
+        try:
+            self.assertTrue(self.queued(keys, 2), "the waiter reached the queue")
+            self.assertTrue(waiter.is_alive(), "it queued: it was not refused")
+            clock.now += 1.0
+        finally:
+            free.set()
         waiter.join(10)
         self.assertEqual(got["behind"], "apply")
         self.assertGreater(got["waited"], 0.5)
@@ -689,19 +719,25 @@ class KeyLock(unittest.TestCase):
     def test_commands_queue_in_order_behind_one_that_is_still_within_its_bound(self):
         keys = self.workers._KeyLock()                                              # noqa: SLF001
         order = []
+        inside, free = threading.Event(), threading.Event()
 
-        def run(name, hold):
+        def run(name):
             with keys.held("k", "apply", 60):
                 order.append(name)
-                time.sleep(hold)
+                if name == "a":
+                    inside.set()
+                    free.wait(5)
 
-        first = threading.Thread(target=run, args=("a", 0.3))
+        first = threading.Thread(target=run, args=("a",))
         first.start()
-        time.sleep(0.05)
-        rest = [threading.Thread(target=run, args=(n, 0.05)) for n in "bc"]
-        for t in rest:
-            t.start()
-            time.sleep(0.02)
+        rest = [threading.Thread(target=run, args=(n,)) for n in "bc"]
+        try:
+            self.assertTrue(inside.wait(5))
+            for count, t in enumerate(rest, 2):
+                t.start()
+                self.assertTrue(self.queued(keys, count))
+        finally:
+            free.set()
         for t in [first, *rest]:
             t.join(10)
         self.assertEqual(order, ["a", "b", "c"])
@@ -709,16 +745,15 @@ class KeyLock(unittest.TestCase):
 
     def test_the_key_is_free_again_once_the_stuck_command_ends_and_a_busted_one_left_nothing_behind(self):
         keys = self.workers._KeyLock()                                              # noqa: SLF001
+        clock = self.clock()
         free = self._hold(keys, "render", 0.3)
-        time.sleep(0.4)
+        clock.now += 0.4
         ran = []
         with self.assertRaises(self.workers.KeyBusy):
             with keys.held("k", "render", 5):
                 ran.append("x")
         free.set()
-        until = time.monotonic() + 5
-        while keys.busy("k") and time.monotonic() < until:
-            time.sleep(0.01)
+        wait_until(lambda: not keys.busy("k"), 5)
         with keys.held("k", "render", 5):
             ran.append("after")
         self.assertEqual(ran, ["after"])
@@ -1017,8 +1052,6 @@ class AssetPreviewsInline(unittest.TestCase):
 
     def test_the_preview_is_attached_as_an_image_frame(self):
         import tempfile
-        from types import SimpleNamespace
-
         from theodore_client.service import tools
         folder = Path(tempfile.mkdtemp(prefix="theodore-previews-"))
         self.addCleanup(shutil.rmtree, folder, True)
@@ -1048,13 +1081,17 @@ class PicturesOut(unittest.TestCase):
         picture.write_bytes(b"\xff\xd8" + b"x" * 100_000)
         sent = []
 
+        clock = 0.0
+
         def image(mime, path, data):
-            time.sleep(0.05)                # a client reading slowly
+            nonlocal clock
+            clock += 0.05                   # a client reading slowly
             sent.append((mime, path, len(data)))
             return True
         call = SimpleNamespace(args=["apply", str(folder)], cwd=str(folder), image=image, timing={})
-        tools.attach_pictures(call, json.dumps({"ok": True, "rendered_images": [str(picture)],
-                                                "render_summary": {"regenerated_pages": [1]}}))
+        with mock.patch.object(tools, "time", SimpleNamespace(perf_counter=lambda: clock)):
+            tools.attach_pictures(call, json.dumps({"ok": True, "rendered_images": [str(picture)],
+                                                    "render_summary": {"regenerated_pages": [1]}}))
         self.assertEqual(len(sent), 1)
         read_ms, sent_ms = call.timing["pictures"]
         self.assertGreaterEqual(sent_ms, 45)
@@ -1891,14 +1928,14 @@ class BuildAhead(ServiceCase):
         lead = self.prepared(2)
         self.save(lead, "s01", "slide one, saved\n")
         self.assertTrue(self.wait_for(("ahead-start", "s01")), self.events())
-        self.call(self.client_, self.got, "long", ["sleep", "12"], wait=False)    # the other worker, now busy
-        time.sleep(0.5)
+        release = self.hold_call(self.client_, self.got, "long", "12")          # the other worker, now busy
         began = time.monotonic()
         quick = self.call(self.client_, self.got, "quick", ["echo"])
         self.assertEqual(Collector.done(quick)["exit"], 0)
         self.assertLess(time.monotonic() - began, 9.0, "on the ahead's worker, not after the 12 s call or the ahead")
         self.assertTrue(self.wait_for(("ahead-cancelled", "s01")), self.events())
         self.assertIn("cancelling: a call waits for a worker", (self.box.home / "logs" / "service.log").read_text())
+        release()
         self.got.wait("long", 30)
 
     def test_a_bursts_saves_go_out_together_as_several_part_aheads(self):

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines, wait_until
 
 STABLE = "theodore.cmd" if IS_WINDOWS else "theodore"
 # An assistant runs the installer: Claude Code sets its session's id for the commands it runs (a person's terminal has
@@ -57,20 +57,20 @@ class Installer(unittest.TestCase):
         lines = self.calls.read_text().splitlines()
         return [line.replace('"', "") for line in lines] if IS_WINDOWS else lines
 
+    def hold_stage_two(self):
+        return self.api.hold_downloads(*(p["url"].split("/dl/", 1)[1]
+                                         for p in self.api.runtime["parts"] if p["part"] != "python"))
+
     def wait_ready(self, seconds: float = 360.0) -> tuple[bool, str]:
         """Wait for the runtime's .ready file itself. Between two background steps (the launcher's bootstrap, then the
         client's set-up job) no job is running for a moment; on a loaded Windows machine wait_jobs returned in that gap
         and the file was not there yet (2026-11-21). A download that stopped still fails: the wait is bounded. Returns
         whether the file is there and, for a failure's message, what the jobs' records say."""
-        import time
         ready = self.box.home / "runtime" / RUNTIME_ID / ".ready"
-        deadline = time.monotonic() + seconds
-        while not ready.exists() and time.monotonic() < deadline:
-            self.box.wait_jobs(timeout=max(1.0, deadline - time.monotonic()))
-            time.sleep(0.5)
+        reached = wait_until(ready.is_file, seconds)
         jobs = self.box.home / "state" / "jobs"
         said = "; ".join(f"{j.name}: {j.read_text(errors='replace')[:300]}" for j in sorted(jobs.glob("*.json"))) if jobs.exists() else "no job record"
-        return ready.exists(), said
+        return reached, said
 
     def wait_gone(self, path: Path, seconds: float = 30.0, output: str = "") -> float:
         """Wait for the folder the uninstall's cleanup removes; on failure say what is left, what the cleanup wrote and
@@ -78,9 +78,7 @@ class Installer(unittest.TestCase):
         import re
         import time
         began = time.monotonic()
-        while path.exists() and time.monotonic() - began < seconds:
-            time.sleep(0.5)
-        if path.exists():
+        if not wait_until(lambda: not path.exists(), seconds):
             try:
                 left = sorted(p.name for p in path.iterdir())
             except OSError:
@@ -106,16 +104,16 @@ class Installer(unittest.TestCase):
         # the real runtime bundle on Windows, so that Python is there and runs; its child is the same Python.
         python = home / "runtime" / (home / "runtime" / "current.txt").read_text(encoding="utf-8").strip() / "python" / "python.exe"
         self.assertTrue(python.is_file(), python)
+        started = self.box.tmp / "holder-ready"
         holder = subprocess.Popen([str(python), "-I", "-c", "import sys, time; f = open(sys.argv[1], 'wb'); "
                                    "child = __import__('subprocess').Popen([sys.executable, '-c', 'import time; time.sleep(600)']); "
-                                   "time.sleep(600)", str(held)],
+                                   "open(sys.argv[2], 'wb').close(); time.sleep(600)", str(held), str(started)],
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: holder.poll() is None and holder.kill())
-        time.sleep(1)                           # the record is written once the process exists, as Job.spawn does
+        self.assertTrue(wait_until(started.is_file, 30), "the job opened the file and started its child")
         (home / "state" / "jobs").mkdir(parents=True, exist_ok=True)
         (home / "state" / "jobs" / "libreoffice.json").write_text(json.dumps({"pid": holder.pid, "phase": "downloading LibreOffice",
                                                                                 "percent": 30, "started": int(time.time())}))
-        time.sleep(2)
         removed = self.install("--uninstall")
         self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
         self.assertTrue(status_lines(removed.stdout)[0].startswith("THEODORE OK: Theodore was removed"), removed.stdout)
@@ -127,11 +125,8 @@ class Installer(unittest.TestCase):
         import subprocess
         installer = installer or self.box.installer()
         command = cmd_command(str(installer), *args) if IS_WINDOWS else ["/bin/sh", str(installer), *args]
-        # The installer gives the rest of the setup 180 s and then returns 67 (it goes on in the background). On a
-        # loaded test machine the local fake's downloads can take longer (windows-x64, 2026-11-15): tests that expect a
-        # finished install give it time; the slow-link test sets its own two seconds.
-        return subprocess.run(command, env={**self.box.env, "THEODORE_INSTALL_WAIT": "900", **(env or {})}, capture_output=True,
-                              text=True, timeout=1800, stdin=subprocess.DEVNULL, cwd=str(self.box.tmp))
+        return subprocess.run(command, env={**self.box.env, **(env or {})}, capture_output=True, text=True,
+                              timeout=365, stdin=subprocess.DEVNULL, cwd=str(self.box.tmp))
 
     def test_installer_carries_activation_and_pinned_downloads_through_caller_route(self):
         from test_client import _start_proxy
@@ -154,11 +149,8 @@ class Installer(unittest.TestCase):
         self.assertRegex(out.splitlines()[0], r"^theodore-install: installer sha256 [0-9a-f]{64} ")
         self.assertNotIn("ABCD-1234", out + result.stderr)
         first, nxt, tell = status_lines(out)
-        # Lanes ONBOARD and L3: doctor's checks are printed, then the welcome is the only status (doctor's own ready line
-        # is left out), saying Studio's state and the asset packs' state.
-        self.assertRegex(out, r"(?m)^OK +engine: 1\.0\.0-rc\.3")
         self.assertNotIn("THEODORE OK: Theodore is ready", out)
-        self.assertEqual(first, "THEODORE OK: Theodore is set up and signed in (the check above).")
+        self.assertTrue(first.startswith("THEODORE OK: Theodore is set up and signed in"), first)
         self.assertTrue(tell.startswith("TELL THE USER: Welcome to Theodore:"), tell)
         self.assertIn("Studio is on", tell)
         self.assertIn("studio off", nxt)
@@ -175,12 +167,14 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.api.activations[0]["host"], "installer" if IS_WINDOWS else "codex")
         self.assertFalse((home / "state" / "activation.pending").exists(), "the pending answer was moved into the credential store")
         self.assertTrue((home / "state" / "credentials").exists())
+        self.box.wait_jobs()
         self.assertEqual(json.loads((home / "engines" / "current.json").read_text())["version"], "1.0.0-rc.3")
         self.assertTrue((home / "plugin" / ".agents" / "plugins" / "marketplace.json").exists())
         self.assertTrue((home / "plugin" / "plugins" / "theodore" / "skills" / "deck-design" / "SKILL.md").exists())
         self.assertTrue((home / "plugin" / "plugins" / "theodore" / "agents" / "studio.md").exists(), "the whole plugin, its agent too")
         calls = self.host_calls()
-        self.assertIn(f"claude plugin install theodore --marketplace {self.api.base}/marketplace.json", calls)
+        self.assertIn(f"claude plugin marketplace add {home / 'plugin'}", calls)
+        self.assertIn("claude plugin install theodore@theodore", calls)
         self.assertIn(f"codex plugin marketplace add {home / 'plugin'}", calls)
         self.assertIn("codex plugin add theodore@theodore", calls)
         # Lane L3: no permission rule and no other setting goes into Claude Code's settings (the skills carry them).
@@ -200,7 +194,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn("the one-time code was not accepted", again.stdout)
         first, _n, tell = status_lines(again.stdout)
-        self.assertEqual(first, "THEODORE OK: Theodore is set up and signed in (the check above).")
+        self.assertEqual(first, "THEODORE OK: Theodore is set up and signed in.")
         self.assertIn("Studio is on", tell, "every welcome says it")
         self.assertFalse(settings_file.exists() and "permissions" in json.loads(settings_file.read_text()), "still no rule")
         self.box.wait_jobs()
@@ -224,18 +218,16 @@ class Installer(unittest.TestCase):
         """install.cmd as install.sh in Codex (lane WINFIX, mirroring lane CHATGPT): OK with the download going on by
         itself, and the assistant told to run nothing more (no doctor polls)."""
         self.api.issue_activation_code("ABCD-1234")
-        for part in self.api.runtime["parts"]:
-            if part["part"] != "python":
-                self.api.dl_delays[part["url"].split("/dl/", 1)[1]] = 20      # 8 s was over before a loaded machine's installer looked (2026-11-19)
-        result = self.install("--code", "ABCD-1234", env={"THEODORE_INSTALL_WAIT": "2", "CODEX_THREAD_ID": "01a1df00-test"})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        first, nxt, tell = status_lines(result.stdout)
-        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
-        self.assertTrue(first.startswith("THEODORE OK: Theodore is set up and signed in; the rest of its runtime"), first)
-        self.assertIn("Apart from that, run no Theodore command in this session", nxt)
-        self.assertIn("here each Theodore command would ask for approval", nxt)
-        self.assertIn("Start a new session, then ask for your first deck.", tell)
-        self.assertNotIn("SETUP_IN_PROGRESS", first)
+        with self.hold_stage_two():
+            result = self.install("--code", "ABCD-1234", env={"CODEX_THREAD_ID": "01a1df00-test"})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            first, nxt, tell = status_lines(result.stdout)
+            self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
+            self.assertTrue(first.startswith("THEODORE OK: Theodore is set up and signed in; the rest of its runtime"), first)
+            self.assertIn("Apart from that, run no Theodore command in this session", nxt)
+            self.assertIn("here each Theodore command would ask for approval", nxt)
+            self.assertIn("Start a new session, then ask for your first deck.", tell)
+            self.assertNotIn("SETUP_IN_PROGRESS", first)
         ready, jobs = self.wait_ready(360)
         self.assertTrue(ready, "the download went on after the installer ended; the jobs say: " + jobs)
 
@@ -243,12 +235,15 @@ class Installer(unittest.TestCase):
     def test_in_codex_a_ready_install_ends_by_sending_the_deck_to_a_new_session(self):
         """Lane CHATGPT: Codex loads the plugin, its tool and the rules only at a session's start; asked for a deck in the
         install session, every Theodore command asked (30 approvals, measured). The last words send the deck to a new session."""
+        self.box.seed_installed_runtime()
         self.api.issue_activation_code("ABCD-1234")
+        initial = self.install("--code", "ABCD-1234")
+        self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+        self.box.wait_jobs()
         result = self.install("--code", "ABCD-1234", env={"CODEX_THREAD_ID": "01a1df00-test"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertRegex(result.stdout, r"(?m)^OK +engine: ", "doctor's checks are still printed")
         first, nxt, tell = status_lines(result.stdout)
-        self.assertEqual(first, "THEODORE OK: Theodore is set up and signed in (the check above).")
+        self.assertEqual(first, "THEODORE OK: Theodore is set up and signed in.")
         self.assertIn("Apart from that, run no Theodore command in this session", nxt)
         self.assertIn("if they ask for a deck here, ask them to start a new session first", nxt)
         self.assertIn("Start a new session, then ask for your first deck.", tell)
@@ -259,66 +254,82 @@ class Installer(unittest.TestCase):
         """Lane CHATGPT: Codex asks before every command of the install session, so the installer's last words there are
         OK with the download going on by itself, and tell the assistant to run nothing more (no doctor polls)."""
         self.api.issue_activation_code("ABCD-1234")
-        for part in self.api.runtime["parts"]:
-            if part["part"] != "python":
-                self.api.dl_delays[part["url"].split("/dl/", 1)[1]] = 20      # 8 s was over before a loaded machine's installer looked (2026-11-19)
-        result = self.install("--code", "ABCD-1234", env={"THEODORE_INSTALL_WAIT": "2", "CODEX_THREAD_ID": "01a1df00-test"})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        first, nxt, tell = status_lines(result.stdout)
-        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
-        self.assertTrue(first.startswith("THEODORE OK: Theodore is set up and signed in; the rest of its runtime"), first)
-        self.assertIn("Apart from that, run no Theodore command in this session", nxt)
-        self.assertIn("if they ask for a deck here, ask them to start a new session first", nxt)
-        self.assertNotIn("status --wait", nxt)
-        self.assertIn("A last download finishes by itself in the next few minutes. Start a new session, then ask for your first deck.", tell)
-        self.assertNotIn("SETUP_IN_PROGRESS", first)
+        with self.hold_stage_two():
+            result = self.install("--code", "ABCD-1234", env={"CODEX_THREAD_ID": "01a1df00-test"})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            first, nxt, tell = status_lines(result.stdout)
+            self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
+            self.assertTrue(first.startswith("THEODORE OK: Theodore is set up and signed in; the rest of its runtime"), first)
+            self.assertIn("Apart from that, run no Theodore command in this session", nxt)
+            self.assertIn("if they ask for a deck here, ask them to start a new session first", nxt)
+            self.assertNotIn("status --wait", nxt)
+            self.assertIn("A last download finishes by itself in the next few minutes. Start a new session, then ask for your first deck.", tell)
+            self.assertNotIn("SETUP_IN_PROGRESS", first)
         self.box.wait_jobs(timeout=360)
         self.assertTrue((self.box.home / "runtime" / RUNTIME_ID / ".ready").exists(), "the download went on after the installer ended")
 
-    def test_on_a_slow_link_the_installer_returns_and_the_download_goes_on_in_the_background(self):
-        # ACCEPT-RC8 D1: Claude Code stopped the installer at its 10-minute limit while the runtime was still downloading,
-        # before the plugin was registered. The long downloads are a background job the installer waits for only briefly.
+    def test_registration_and_welcome_precede_the_end_of_background_downloads(self):
         import time
         self.api.issue_activation_code("ABCD-1234")
-        for part in self.api.runtime["parts"]:
-            if part["part"] != "python":
-                self.api.dl_delays[part["url"].split("/dl/", 1)[1]] = 20      # 8 s was over before a loaded machine's installer looked (2026-11-19)
-        began = time.monotonic()
-        result = self.install("--code", "ABCD-1234", env={"THEODORE_INSTALL_WAIT": "2", **ASSISTANT})
-        took = time.monotonic() - began
-        # WINHOME: every step of the installer succeeded and only the background download goes on, so the installer exits
-        # 0 (67 showed as "command failed with exit code 67"); the status still says what is arriving and waits for it.
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        first, nxt, tell = status_lines(result.stdout)
-        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
-        self.assertTrue(first.startswith("THEODORE SETUP_IN_PROGRESS: Theodore is installed and signed in; the rest of its runtime"), first)
-        stable = self.box.home / "bin" / STABLE
-        self.assertIn("status --wait 100", nxt)
-        # Lane ONBOARD (lead's staging run, 2026-11-19): the welcome is not given here, where the assistant still has
-        # tool work to do; it is owed, and the first `status` that says OK gives it, once (both installers).
-        self.assertIn("when it says OK, its answer holds a short welcome for the user", nxt)
-        self.assertEqual(tell, "TELL THE USER: Theodore is installed and is finishing a download in the background; this "
-                               "takes a few minutes.")
-        self.assertTrue(json.loads((self.box.home / "state" / "welcome.json").read_text())["owed"])
-        self.assertLess(took, 45, "the installer does not wait for the whole download")
-        self.assertIn(f"claude plugin install theodore --marketplace {self.api.base}/marketplace.json", self.host_calls(),
-                      "the plugin is registered before the installer ends")
-        self.assertFalse((self.box.home / "state" / "hosts.pending").exists())
-        self.box.wait_jobs(timeout=360)
-        self.assertTrue((self.box.home / "runtime" / RUNTIME_ID / ".ready").exists(), "the download went on after the installer ended")
+        with self.hold_stage_two():
+            began = time.monotonic()
+            result = self.install("--code", "ABCD-1234", env=ASSISTANT)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            first, nxt, tell = status_lines(result.stdout)
+            self.assertTrue(first.startswith("THEODORE OK: Theodore is set up and signed in"), first)
+            self.assertIn("A last download finishes by itself", tell)
+            self.assertTrue(tell.startswith("TELL THE USER: Welcome to Theodore:"), tell)
+            self.assertNotIn("status --wait", nxt)
+            self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
+            self.assertLess(time.monotonic() - began, 45)
+            ready = self.box.home / "runtime" / RUNTIME_ID / ".ready"
+            self.assertFalse(ready.exists(), "the welcome came before the runtime was ready")
+            self.assertLess(result.stdout.index("codex: registered"), result.stdout.index("download in the background"))
+            self.assertLess(result.stdout.index("claude-code: registered"), result.stdout.index("download in the background"))
+            for name in (".claude/CLAUDE.md", ".codex/AGENTS.md"):
+                self.assertIn("theodore:begin", (self.box.user_home / name).read_text())
+            self.assertFalse((self.box.home / "state" / "hosts.pending").exists())
+            self.assertFalse(json.loads((self.box.home / "state" / "welcome.json").read_text())["owed"])
+
+            # A new session can call the registered launcher's client while the job is still running.
+            stable = self.box.home / "bin" / STABLE
         given = self.box.run_launcher("status", "--wait", "100", launcher=stable)
         self.assertEqual(given.returncode, 0, given.stdout + given.stderr)
-        first, nxt, tell = status_lines(given.stdout)
-        self.assertTrue(first.startswith("THEODORE OK: ") and "Set-up is finished." in first, first)
-        self.assertTrue(tell.startswith("TELL THE USER: Welcome to Theodore:"), tell)
-        self.assertNotIn("A last download", tell)
-        self.assertTrue(nxt.endswith("This welcome is your whole closing message: say nothing about permissions, settings or "
-                                     "uninstalling unless the user asks."), nxt)
-        again = self.box.run_launcher("status", launcher=stable)
-        self.assertTrue(status_lines(again.stdout)[2].startswith("TELL THE USER: Theodore is ready. Studio is on"), again.stdout)
-        doctor = self.box.run_launcher("doctor", launcher=stable)
-        self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
-        self.assertTrue(status_lines(doctor.stdout)[0].startswith("THEODORE OK: Theodore is ready"), doctor.stdout)
+        self.assertTrue(ready.exists())
+        self.assertTrue(status_lines(given.stdout)[2].startswith("TELL THE USER: Theodore is ready."), given.stdout)
+
+    def test_foreground_deadline_cuts_off_a_slow_bootstrap(self):
+        import time
+        installer = self.box.installer()
+        python_key = next(part["url"].split("/dl/", 1)[1] for part in self.api.runtime["parts"] if part["part"] == "python")
+        self.api.dl_delays[python_key] = 60
+        # Scale down the production watchdog with every network timeout left at its real value.
+        source = installer.read_bytes()
+        if IS_WINDOWS:
+            source = source.replace(b"WaitForExit(350000)", b"WaitForExit(10000)")
+        else:
+            source = source.replace(b"alarm 350;", b"alarm 10;").replace(b"timeout -k 2 350", b"timeout -k 2 10")
+        installer.write_bytes(source)
+        began = time.monotonic()
+        result = self.install(installer=installer)
+        self.assertLess(time.monotonic() - began, 40)
+        self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
+        self.assertIn("cause TIMEOUT", status_lines(result.stdout)[0])
+        self.assertTrue(any(r["path"] == f"/dl/{python_key}" for r in self.api.requests))
+
+    def test_a_stalled_bootstrap_resumes_the_pinned_archive(self):
+        installer = self.box.installer()
+        # Shorten just curl's low-speed interval so the fake can recover in seconds.
+        installer.write_bytes(installer.read_bytes().replace(b"--speed-time 30", b"--speed-time 2"))
+        python_key = next(part["url"].split("/dl/", 1)[1] for part in self.api.runtime["parts"] if part["part"] == "python")
+        self.api.dl_stalls[python_key] = (64, 15)
+        self.api.issue_activation_code("ABCD-1234")
+        result = self.install("--code", "ABCD-1234", env=ASSISTANT, installer=installer)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.api.dl_ranges.get(python_key), ["bytes=64-"])
+        self.assertIn("stopped downloading; resuming it", result.stdout)
+        self.assertIn("TELL THE USER: Welcome to Theodore:", result.stdout)
+        self.box.wait_jobs()
 
     def test_web_filter_during_activation_leaves_pending_login_and_stops_before_downloads(self):
         from unittest.mock import patch
@@ -349,10 +360,28 @@ class Installer(unittest.TestCase):
                 self.assertIn("cause WEB_FILTER", first)
                 self.assertIn("127.0.0.1", tell)
                 self.assertIn("/install/network", tell)
+                self.assertNotIn("/device?code=", result.stdout)
                 for hidden in ("private block text", "secret=hidden", "ABCD-1234", "this computer is signed in"):
                     self.assertNotIn(hidden, result.stdout + result.stderr)
                 self.assertEqual(pending.read_bytes(), saved)
                 self.assertFalse(any(r["path"].startswith("/dl/") for r in self.api.requests))
+
+    def test_proxy_auth_refusal_during_activation_preserves_pending_login(self):
+        state = self.box.home / "state"
+        state.mkdir(parents=True)
+        pending = state / "activation.pending"
+        saved = b'{"installation_id":"saved","installation_secret":"saved","entitlement_token":"saved"}'
+        pending.write_bytes(saved)
+        self.api.cf_ray = False
+        self.api.path_errors["/v1/device/activate"] = (407, "proxy_auth", {"Proxy-Authenticate": 'Basic realm="test"'})
+        result = self.install("--code", "ABCD-1234")
+        self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
+        first, _nxt, tell = status_lines(result.stdout)
+        self.assertIn("cause PROXY_AUTH", first)
+        self.assertIn("407", tell)
+        self.assertNotIn("/device?code=", result.stdout)
+        self.assertEqual(pending.read_bytes(), saved)
+        self.assertEqual([r["path"] for r in self.api.requests], ["/v1/device/activate"])
 
     def test_a_rate_limited_code_is_not_called_bad_and_the_last_status_says_when_to_run_again(self):
         """W-16: the service's per-account sign-in limit (429 rate_limited) is not a wrong code: install.sh and
@@ -400,6 +429,7 @@ class Installer(unittest.TestCase):
         self.assertNotIn("was not accepted", result.stdout, "the code is never reported as invalid")
         self.assertNotIn("SIGN_IN_REQUIRED", result.stdout)
         self.assertNotIn("/device?code=", result.stdout)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
         # The runtime arrives by a background job the installer waits for only so long: under load it can still be
         # running when the installer returns (seen once with 8 suites at once on Windows, 2026-11-17).
         self.box.wait_jobs()
@@ -411,8 +441,36 @@ class Installer(unittest.TestCase):
         self.assertEqual(len(self.api.activations), 1, "the same code works once a computer is removed")
         self.box.wait_jobs()
 
+    def test_an_account_refusal_ends_with_the_saved_reason_and_no_sign_in_link(self):
+        self.api.issue_activation_code("ABCD-1234")
+        self.api.activation_failure = (403, "account_suspended")
+        result = self.install("--code", "ABCD-1234")
+        self.assertEqual(result.returncode, 70, result.stdout + result.stderr)
+        first, nxt, tell = status_lines(result.stdout)
+        self.assertTrue(first.startswith("THEODORE NO_ENTITLEMENT:"), first)
+        self.assertIn("account_suspended", first)
+        self.assertIn("do not retry or start a sign-in", nxt)
+        self.assertIn("suspended", tell)
+        self.assertNotIn("/device?code=", result.stdout)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
+        self.box.wait_jobs()
+
+    def test_an_expired_code_ends_with_a_browser_sign_in_link(self):
+        self.api.issue_activation_code("ABCD-1234", expired=True)
+        result = self.install("--code", "ABCD-1234")
+        self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
+        first, nxt, tell = status_lines(result.stdout)
+        self.assertIn("the one-time code was not accepted (it may have expired or been used)", result.stdout)
+        self.assertTrue(first.startswith("THEODORE SIGN_IN_REQUIRED:"), first)
+        self.assertIn("/device?code=", nxt)
+        self.assertIn("/device?code=", tell)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
+        self.assertEqual(self.api.activations, [])
+        self.box.wait_jobs()
+
     def test_a_failure_of_the_service_is_not_called_a_bad_code(self):
         """W-17: a 5xx answer (and no answer at all) leaves the code unused and is never "not accepted"."""
+        self.box.seed_installed_runtime()
         self.api.issue_activation_code("ABCD-1234")
         self.api.activation_failure = (503, "service_disabled")
         result = self.install("--code", "ABCD-1234")
@@ -439,6 +497,7 @@ class Installer(unittest.TestCase):
         done = self.install("--code", "ABCD-1234", env=ASSISTANT)       # as an assistant runs it: its ending is a status
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(status_lines(done.stdout)[0].startswith("THEODORE OK: Theodore is set up and signed in"), done.stdout)
+        self.assertNotIn("/device?code=", done.stdout)
         self.assertEqual(len(self.api.activations), 1, "one code, one installation")
         self.box.wait_jobs()
 
@@ -514,6 +573,7 @@ class Installer(unittest.TestCase):
         """Lane L3: the set-up of 24 November 2026 was run by the person in a terminal; its ending, written for an
         assistant, never reached the conversation. A person now gets plain words, and the welcome is owed to the
         assistant they go back to (status, doctor or its first instructions give it)."""
+        self.box.seed_installed_runtime()
         self.api.issue_activation_code("ABCD-1234")
         result = self.install("--code", "ABCD-1234")          # no assistant's variables: a person's terminal
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -535,18 +595,22 @@ class Installer(unittest.TestCase):
         # ACCEPT-LOCAL2 observation (b): a second install on the same profile right after an uninstall said "signed in"
         # and ended with SIGN_IN_REQUIRED. On Windows the first uninstall's cleanup was still running and removed the new
         # installation's state (its sign-in) as it was written. Elsewhere the removal is done before uninstall returns.
-        import time
+        import re
         self.api.issue_activation_code("ABCD-1234")
         self.assertEqual(self.install("--code", "ABCD-1234").returncode, 0)
         self.box.wait_jobs()
-        self.assertEqual(self.install("--uninstall").returncode, 0)
+        removed = self.install("--uninstall")
+        self.assertEqual(removed.returncode, 0)
         self.api.issue_activation_code("ABCD-2345")
         again = self.install("--code", "ABCD-2345", env=ASSISTANT)     # as an assistant runs it: its ending is a status
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertTrue(status_lines(again.stdout)[0].startswith("THEODORE OK: Theodore is set up and signed in"), again.stdout)
         self.box.wait_jobs()
         if IS_WINDOWS:
-            time.sleep(150)                     # longer than the first uninstall's cleanup may run
+            found = re.search(r"its result is written to (.+?result\.txt)", removed.stdout)
+            if found:
+                result = Path(found.group(1))
+                self.assertTrue(wait_until(result.is_file, 300), f"the first uninstall is still cleaning up: {result}")
         status = self.box.run_launcher("status", launcher=self.box.home / "bin" / STABLE)
         self.assertTrue(status_lines(status.stdout)[0].startswith("THEODORE OK"), status.stdout + status.stderr)
 
@@ -652,10 +716,8 @@ class Installer(unittest.TestCase):
         self.assertIn("https://theodoreand.ai/device?code=", nxt, "the last block carries the sign-in link for the assistant to relay")
         self.assertIn("https://theodoreand.ai/device?code=", tell)
         self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
-        import time
-        time.sleep(1)
-        self.assertFalse(opened.exists(), "the installer opens no browser")
         self.box.wait_jobs()            # the background job may still be unpacking when the installer returns
+        self.assertFalse(opened.exists(), "the installer opens no browser")
         self.assertTrue((self.box.home / "runtime" / RUNTIME_ID / ".ready").exists(), "the runtime is installed while the user approves")
         self.assertNotIn("/v1/device/activate", [r["path"] for r in self.api.requests])
 
@@ -672,23 +734,19 @@ class Installer(unittest.TestCase):
         self.assertEqual([r for r in self.api.requests if r["path"].startswith("/dl/")], [], "nothing was downloaded")
         self.assertEqual(sorted(p.name for p in self.box.home.iterdir()), ["state"])
 
-    def test_a_failed_engine_set_up_ends_the_installer_with_the_failure_not_in_progress(self):
-        """The first real user's session: 4 min 45 s, exit 67 and "the engine is not installed yet... I am setting it up"
-        while the engine's set-up had failed. Now the closing status says it failed, why, that Theodore reported it by
-        itself and that the next guide tries again; the installer exits non-zero because something failed."""
+    def test_a_failed_background_engine_set_up_is_reported_on_first_use(self):
         self.api.publish_engine("1.0.0-rc.3", engine_zip("1.0.0-rc.3", broken=True))
         self.api.issue_activation_code("ABCD-1234")
-        result = self.install("--code", "ABCD-1234")
+        result = self.install("--code", "ABCD-1234", env=ASSISTANT)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("TELL THE USER: Welcome to Theodore:", result.stdout)
+        self.box.wait_jobs()
+        result = self.box.run_launcher("doctor", launcher=self.box.home / "bin" / STABLE)
         self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
-        first, nxt, tell = status_lines(result.stdout)
-        self.assertEqual(result.stdout.strip().splitlines()[-1], tell)
+        first, nxt, _tell = status_lines(result.stdout)
         self.assertTrue(first.startswith("THEODORE SETUP_FAILED: the engine's set-up failed on this computer (engine 1.0.0-rc.3: "), first)
-        self.assertIn("by itself", first)
         self.assertIn("guide pptx tries the set-up again", first)
         self.assertIn("nothing to report and nothing to ask the user", nxt)
-        for line in (first, nxt, tell):
-            self.assertNotIn("still", line)
-            self.assertNotIn("setting it up", line)
 
     def windows_profile_home(self, local: Path) -> Path:
         """The sandbox without THEODORE_HOME: Theodore's folder by the Windows rule, %USERPROFILE%\\.theodore, with
@@ -826,8 +884,7 @@ class Installer(unittest.TestCase):
     def test_tampered_plugin_archive_is_refused(self):
         """Whoever controls the download host (or an accepted inspecting proxy) cannot substitute the plugin: the
         release document must carry a signature from a pinned key, and the archive must match it."""
-        import base64
-        from fake_api import b64u, public_key, sign
+        from fake_api import b64u, sign
         signed = json.loads(self.api.files["plugin/latest.json"])
         document = json.loads(signed["manifest"])
         other_seed = __import__("hashlib").sha256(b"an attacker's key").digest()

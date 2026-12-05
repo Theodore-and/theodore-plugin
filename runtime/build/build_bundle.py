@@ -263,6 +263,44 @@ def start_pack(python: Path, out_file: Path, entries: list[tuple[str, Path]], sp
     return subprocess.Popen([str(python), "-I", "-B", str(Path(__file__).resolve()), "--pack", str(spec)])
 
 
+def pack_cache_key(entries: list[tuple[str, Path]], recipe: tuple[str, ...]) -> str:
+    """Address an archive by the effective pack inputs, independent of the scratch paths."""
+    key = hashlib.sha256(json.dumps(recipe).encode())
+    for name, source in sorted(entries):
+        if source.is_symlink():
+            member = (name, "link", os.readlink(source))
+        else:
+            executable = os.name != "nt" and bool(source.stat().st_mode & 0o111)
+            member = (name, executable, sha256_file(source))
+        key.update(json.dumps(member).encode() + b"\n")
+    return key.hexdigest()
+
+
+def pack_parts(python: Path, out: Path, work: Path, cache: Path, stem: str, python_sha: str,
+               parts: list[tuple[str, list[tuple[str, Path]]]]) -> None:
+    recipe = (sha256_file(Path(__file__)), python_sha)
+    jobs = []
+    for part, entries in parts:
+        output = out / f"{stem}-{part}.tar.xz"
+        packed = cache / "packed" / pack_cache_key(entries, recipe)
+        found = next((path for path in packed.glob("*.xz") if sha256_file(path) == path.stem), None)
+        if found is not None:
+            log(f"cached   {output.name}")
+            shutil.copyfile(found, output)
+        else:
+            log(f"packing  {output.name} (xz -9e)")
+            jobs.append((start_pack(python, output, entries, work), output, packed))
+    if any([job.wait() != 0 for job, _, _ in jobs]):
+        die("packing failed")
+    for _, output, packed in jobs:
+        packed.mkdir(parents=True, exist_ok=True)
+        saved = packed / f"{sha256_file(output)}.xz"
+        with tempfile.TemporaryDirectory(dir=packed) as tmp:
+            staged = Path(tmp) / saved.name
+            shutil.copyfile(output, staged)
+            os.replace(staged, saved)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Python and the wheels
 
@@ -301,7 +339,17 @@ def build_wheels(python: Path, runtime_root: Path, wheel_dir: Path, tags: list[s
     before = snapshot(python_root)
     wheel_dir.mkdir(parents=True, exist_ok=True)
     platform_args = [arg for tag in tags for arg in ("--platform", tag)]
-    run([*pip, "download", "--dest", wheel_dir, *platform_args, *locks], env=env)
+    download = [*pip, "download", "--dest", wheel_dir, *platform_args, *locks]
+    if any(wheel_dir.glob("*.whl")):
+        # Resolve and verify the hash-locked wheels from disk first. A partial cache still works online.
+        offline = [*download, "--no-index", "--find-links", wheel_dir]
+        checked = subprocess.run([str(arg) for arg in offline], env=env, capture_output=True, text=True)
+        if checked.returncode == 0:
+            log(f"cached   wheels ({wheel_dir.name})")
+        else:
+            run(download, env=env)
+    else:
+        run(download, env=env)
     run([*pip, "install", "--no-compile", "--no-index", "--find-links", wheel_dir, "--no-warn-script-location",
          *locks], env=env)
     # --no-deps installs exactly the two files; `pip check` fails if any declared dependency is absent or at an
@@ -539,6 +587,7 @@ def build_node_modules(node: Path, npm_cli: Path, scratch: Path, cache: Path, pl
     env = {**os.environ,
            "PATH": str(node.parent) + os.pathsep + os.environ.get("PATH", ""),
            "npm_config_cache": str(cache / "npm"),
+           "npm_config_prefer_offline": "true",
            "npm_config_userconfig": str(npmrc["user"]),
            "npm_config_globalconfig": str(npmrc["global"]),
            "npm_config_update_notifier": "false",
@@ -638,10 +687,7 @@ def build(platform_key: str, out: Path, work: Path, cache: Path) -> None:
     stem = f"runtime-{rid}-{platform_key}"
     shutil.copyfile(py_archive, out / py_asset["file"])
     created = [("wheels", wheel_entries), ("node", node_entries), ("node_modules", module_entries)]
-    log("packing three archives (xz -9e)")
-    jobs = [start_pack(python, out / f"{stem}-{part}.tar.xz", entries, build_dir) for part, entries in created]
-    if any(job.wait() != 0 for job in jobs):
-        die("packing failed")
+    pack_parts(python, out, build_dir, cache, stem, py_asset["sha256"], created)
 
     def record(part: str, path: Path, unpacked: int, count: int) -> dict:
         return {"part": part, "file": path.name, "sha256": sha256_file(path), "size": path.stat().st_size,

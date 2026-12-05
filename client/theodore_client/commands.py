@@ -1291,6 +1291,15 @@ def setup(wait: float) -> int:
     return core.emit(Status("OK", "Theodore's runtime is installed.", "continue.", "Theodore's runtime is ready."))
 
 
+def setup_background() -> int:
+    """Start the installer's detached setup, including on a runtime installed before sign-in."""
+    account.import_pending_activation()
+    rid = core.read_text(core.home().runtime / "current.txt")
+    if rid and install.runtime_ready(rid) and install.current_engine():
+        return 0
+    return core.emit(install.setup_status())
+
+
 def _snapshot() -> dict:
     home = core.home()
     rid = core.read_text(home.runtime / "current.txt")
@@ -1991,6 +2000,11 @@ def packs(action: str, name: str | None, everything: bool, background: bool, as_
 def tools(name: str, background: bool, as_job: bool, if_needed: bool = False) -> int:
     if name != "git":
         raise core.usage(f"unknown tool '{name}'. The tool is: git.")
+    if background and not as_job and (not if_needed or needs_git_bash()):
+        job = Job("git")
+        if not job.alive():
+            job.spawn(["tools", "install", "git", *(["--if-needed"] if if_needed else []), "--job"])
+        return core.emit(Status("OK", "Git Bash is downloading in the background.", "continue.", "Git Bash is downloading."))
     return _tools_git(if_needed, as_job)
 
 
@@ -2025,8 +2039,7 @@ def _tools_git(if_needed: bool, as_job: bool = False) -> int:
             Job("git").clear()
         return core.emit(Status("OK", "Git Bash is not needed here: Claude Code is not on this computer or already finds a Git Bash.",
                                 "nothing to do.", "Nothing to install."))
-    # Recorded as a job also when it runs in the foreground (the Windows installer's call), so a fetch that stopped
-    # before it finished is started again by the next guide, skill or doctor.
+    # Record foreground installs too, so a fetch that stopped is restarted by the next guide, skill or doctor.
     job = Job("git")
     job.begin("git")
     try:

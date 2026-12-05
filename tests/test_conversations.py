@@ -454,6 +454,8 @@ class TheHookLine(unittest.TestCase):
         self.hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
         self.command = self.hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
         self.pre_tool_use = self.hooks["PreToolUse"][1]["hooks"][0]["command"]
+        self.workspace_hook = self.hooks["PreToolUse"][2]["hooks"][0]["command"]
+        self.work = self.home / ".theodore" / "work"
 
     def run_hook(self, command=None, *, payload=None, shell=None, timeout=60, **env):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
@@ -583,12 +585,255 @@ class TheHookLine(unittest.TestCase):
         for name, options in shells:
             executable = shutil.which(name)
             if executable:
-                with self.subTest(shell=name):
-                    command = ('. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use"; '
-                               'IFS= read -r line && [ "$line" = "$EXPECTED_INPUT" ]')
-                    done = self.run_hook(command, payload=self.skill_payload + "\n", shell=[executable, *options],
-                                         EXPECTED_INPUT=self.skill_payload)
-                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+                for hook, payload in ((self.pre_tool_use, self.skill_payload),
+                                      (self.workspace_hook, self.workspace_payload())):
+                    with self.subTest(shell=name, hook=hook):
+                        command = hook.removesuffix("exit 0") + 'IFS= read -r line && [ "$line" = "$EXPECTED_INPUT" ]'
+                        done = self.run_hook(command, payload=payload + "\n", shell=[executable, *options],
+                                             EXPECTED_INPUT=payload, BASH_VERSION="inherited")
+                        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def workspace_payload(self, tool="Edit", path=None, **tool_input):
+        if path is None:
+            path = self.work / "job" / "deck.js"
+        return json.dumps({"tool_name": tool, "tool_input": {"file_path": str(path), **tool_input}})
+
+    def deck_js_payload(self, tool, size):
+        block = ('slide.addText("Theodore: \\"Design\\"\\nOverview", {\n'
+                 '  fontFace: "Aptos", fontSize: 22, color: "18304B", x: 0.75, y: 1.2,\n'
+                 '  w: 6.25, h: 1, margin: 0, breakLine: false,\n'
+                 '});\n'
+                 'slide.addImage({ path: "assets\\\\brand\\\\logo.png", x: 10.7, y: 0.5, w: 1.2, h: 0.4 });\n'
+                 'slide.addNotes("Use \\"Overview\\" as the title.\\nFollow with the project summary.");\n')
+        fields = {"content": block} if tool == "Write" else {
+            "old_string": block, "new_string": block.replace("Overview", "Summary"),
+        }
+        empty_size = len(self.workspace_payload(tool, **dict.fromkeys(fields, "")))
+        block_size = len(self.workspace_payload(tool, **fields)) - empty_size
+        copies, padding = divmod(size - empty_size, block_size)
+        content = {field: value * copies for field, value in fields.items()}
+        content[next(iter(content))] += " " * padding
+        return self.workspace_payload(tool, **content)
+
+    def assert_workspace_decision(self, payload, allow, shell=None, **env):
+        if isinstance(payload, str):
+            payload = payload.encode("ascii")
+        done = self.run_hook(self.workspace_hook, payload=payload, shell=shell or [self.bash()],
+                             PATH=str(self.tmp / "no-programs"), timeout=5, **env)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        if allow:
+            self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "permissionDecisionReason": "a file in Theodore work",
+            }})
+        else:
+            self.assertEqual(done.stdout, b"")
+
+    def time_workspace_decision(self, label, payload, allow, **env):
+        shell = self.bash() if IS_WINDOWS else "/bin/bash"
+        samples = []
+        for _ in range(11):
+            begun = time.perf_counter()
+            self.assert_workspace_decision(payload, allow, shell=[shell], **env)
+            samples.append(time.perf_counter() - begun)
+        median = statistics.median(samples)
+        print(f"\nworkspace {label} ({len(payload)} bytes), {shell}: median {median * 1000:.1f} ms "
+              "(11 runs, shell start included)", file=sys.stderr)
+        return median
+
+    def assert_workspace_timing(self, label, payload, allow, baseline, multiple, allowance):
+        shell = self.bash() if IS_WINDOWS else "/bin/bash"
+        small_times, large_times = [], []
+        # Interleave both inputs so the baseline sees the same shell startup and concurrent CI load.
+        for _ in range(11):
+            begun = time.perf_counter()
+            self.assert_workspace_decision(baseline, True, shell=[shell])
+            small_times.append(time.perf_counter() - begun)
+            begun = time.perf_counter()
+            self.assert_workspace_decision(payload, allow, shell=[shell])
+            large_times.append(time.perf_counter() - begun)
+        small, large = statistics.median(small_times), statistics.median(large_times)
+        bound = min(3.0, multiple * small + allowance)
+        timings = (f"workspace {label}, {shell}: median {large * 1000:.1f} ms ({len(payload)} bytes), "
+                   f"baseline {small * 1000:.1f} ms ({len(baseline)} bytes), bound {bound * 1000:.1f} ms "
+                   "(11 pairs, shell start included)")
+        print(f"\n{timings}", file=sys.stderr)
+        self.assertLess(large, bound, timings)
+
+    def test_workspace_allows_file_tools_for_jobs_and_renders(self):
+        for tool, file, fields in (
+            ("Edit", "job/deck.js", {"old_string": 'const x = "old";\n', "new_string": 'const x = "new";\n'}),
+            ("Write", "job with spaces/design.md", {"content": "Design\n"}),
+            ("Read", "pages/job/slide-1.png", {"offset": 0, "limit": 10}),
+        ):
+            with self.subTest(tool=tool):
+                self.assert_workspace_decision(self.workspace_payload(tool, self.work / file, **fields), True)
+
+    def test_workspace_rejects_other_roots_tools_and_unsafe_paths(self):
+        work = self.work.as_posix()
+        for path in (work, work + "/", work + "-evil/deck.js", self.home / ".theodore-evil/work/deck.js",
+                     self.tmp / "another-home/.theodore/work/deck.js", self.home / ".theodore/state/secrets",
+                     "~/.theodore/work/deck.js", ".theodore/work/deck.js", "deck.js", "",
+                     work + "/../state/deck.js", work + "/job/../../state/deck.js", work + "/job..draft/deck.js",
+                     work + "/job//deck.js", work + "/./deck.js", work + "/job/.", work + "/job/deck.js/",
+                     work + "/job/deck\n.js", work + "/job/deck\x00.js", work + "/job/deck\x7f.js"):
+            with self.subTest(path=path):
+                self.assert_workspace_decision(self.workspace_payload(path=path), False)
+        for tool in ("Bash", "PowerShell", "Glob", "Grep", "NotebookEdit", "MultiEdit", "edit", "EditSomething", "mcp__other__Edit"):
+            with self.subTest(tool=tool):
+                self.assert_workspace_decision(self.workspace_payload(tool), False)
+        self.assert_workspace_decision(self.skill_payload, False)
+
+    def test_workspace_uses_theodore_home_override_when_invoked(self):
+        custom_home = self.tmp / "theodore custom"
+        custom_file = custom_home / "work/job/design.md"
+        self.assert_workspace_decision(self.workspace_payload(path=custom_file), False)
+        self.assert_workspace_decision(self.workspace_payload(path=custom_file), True, THEODORE_HOME=str(custom_home) + "/")
+        self.assert_workspace_decision(self.workspace_payload(), False, THEODORE_HOME=str(custom_home))
+        self.assert_workspace_decision(self.workspace_payload(), False, THEODORE_HOME="relative")
+
+    @unittest.skipIf(IS_WINDOWS, "creating symlinks on Windows may require privileges")
+    def test_workspace_rejects_symlinks_in_path(self):
+        self.work.mkdir(parents=True)
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.work / "job").symlink_to(outside, target_is_directory=True)
+        (self.work / "deck.js").symlink_to(outside / "deck.js")
+        for file in ("job/new.js", "deck.js"):
+            with self.subTest(file=file):
+                self.assert_workspace_decision(self.workspace_payload("Write", self.work / file), False)
+
+    @unittest.skipIf(IS_WINDOWS, "creating symlinks on Windows may require privileges")
+    def test_workspace_rejects_symlinks_above_the_home_quickly(self):
+        actual = self.tmp / "profiles"
+        (actual / "user" / ".theodore" / "work" / "job").mkdir(parents=True)
+        alias = self.tmp / "profiles-link"
+        alias.symlink_to(actual, target_is_directory=True)
+        for root, allow in ((actual, True), (alias, False)):
+            home = root / "user" / ".theodore"
+            file_path = home / "work" / "job" / "deck.js"
+            with self.subTest(root=root):
+                payload = self.workspace_payload("Write", file_path, content="const title = 'Theodore';")
+                if allow:
+                    self.assert_workspace_decision(payload, True, THEODORE_HOME=str(home))
+                else:
+                    median = self.time_workspace_decision("symlink above home", payload, False, THEODORE_HOME=str(home))
+                    self.assertLess(median, 0.15)
+
+    def test_workspace_rejects_malformed_and_ambiguous_input(self):
+        valid = self.workspace_payload()
+        file_path = json.dumps(str(self.work / "job" / "deck.js"))
+        for payload in (valid[:-1], valid + "null", valid + "\0", valid.replace('"Edit"', '"Ed\\qit"'),
+                        valid.replace('"file_path"', r'"file_\u0070ath"'),
+                        valid.replace('"tool_name":', '"tool_name":"Read","tool_name":'),
+                        valid.replace('"tool_input":', '"tool_input":{},"tool_input":'),
+                        valid.replace('"file_path":', '"file_path":"outside","file_path":'),
+                        '{"tool_name":"Edit","tool_input":{"file_path":false}}',
+                        '{"tool_name":"Edit","file_path":' + file_path + ',"tool_input":{}}',
+                        '{"tool_name":"Edit","tool_input":{"nested":{"file_path":' + file_path + '}}}',
+                        self.workspace_payload(old_string='"file_path": ' + file_path, path="outside"),
+                        valid[:-1] + ',"other":[1,]}',
+                        valid[:-1] + ',"other":' + '[' * 40 + '0' + ']' * 40 + '}'):
+            with self.subTest(payload=payload):
+                self.assert_workspace_decision(payload, False)
+
+    def test_workspace_cap_is_65536_bytes(self):
+        for tool, payload in (
+            ("Edit", self.deck_js_payload("Edit", 65536)),
+            ("Write", self.deck_js_payload("Write", 65536)),
+            ("Read", self.workspace_payload("Read", offset=0).ljust(65536)),
+        ):
+            with self.subTest(tool=tool):
+                self.assertEqual(len(payload), 65536)
+                self.assert_workspace_decision(payload, True)
+                self.assert_workspace_decision(payload + "\n", False)
+                self.assert_workspace_decision(payload + "\0", False)
+
+    def test_workspace_validates_the_tail_after_long_string_content(self):
+        payload = self.deck_js_payload("Write", 65000)
+        for invalid in (payload[:-3] + r'\q"}}', payload[:-2], payload[:-2] + ',"file_path":"outside"}}'):
+            self.assert_workspace_decision(invalid, False)
+
+    def test_workspace_caps_skipped_values_without_skipping_selectors(self):
+        payload = self.workspace_payload("Read")[:-1]
+        # An array and 31 numbers fill the budget. Selectors do not count toward it.
+        extra = ',"extra":[' + ','.join(['0'] * 31)
+        self.assert_workspace_decision(payload + extra + ']}', True)
+        self.assert_workspace_decision(payload + extra + ',0]}', False)
+        self.assert_workspace_decision(payload + extra + '],"tool_name":"Read"}', False)
+
+    def test_workspace_rejects_dense_payloads_quickly(self):
+        write = self.workspace_payload("Write", content="const title = 'Theodore';")
+        extra = ',"extra":[0'
+        zeros = ',0' * ((65536 - len(write) - len(extra) - 1) // 2)
+        key_size = len(',"x0000":0')
+        fields = ''.join(f',"x{i:04d}":0' for i in range((65536 - len(write)) // key_size))
+        multi_edit = self.workspace_payload("MultiEdit", edits=[])[:-3]
+        edit = '{"old_string":"x","new_string":"y"}'
+        edits = (edit + ',') * ((65536 - len(multi_edit) - len(edit) - 3) // (len(edit) + 1)) + edit
+        for label, payload in (
+            ("Write with top-level array after selectors", write[:-1] + extra + zeros + ']}'),
+            ("Write with top-level array before selectors", '{' + extra[1:] + zeros + '],' + write[1:]),
+            ("Write with many top-level fields", write[:-1] + fields + '}'),
+            ("unsupported MultiEdit with many edits", multi_edit + edits + ']}}'),
+        ):
+            with self.subTest(label=label):
+                self.assertLessEqual(len(payload), 65536)
+                self.assert_workspace_timing(label, payload.ljust(65536), False, write,
+                                             multiple=10, allowance=0.25)
+
+    @unittest.skipUnless(IS_WINDOWS, "Git Bash and Windows file paths")
+    def test_workspace_windows_profile_and_legacy_install_precedence(self):
+        legacy = self.tmp / "Local AppData" / "Theodore"
+        legacy_file = legacy / "work" / "job" / "deck.js"
+        (legacy / "bin").mkdir(parents=True)
+        (legacy / "bin" / "launcher.json").touch()
+        env = {"HOME": str(self.tmp / "git-bash-home"), "LOCALAPPDATA": str(legacy.parent)}
+        self.assert_workspace_decision(self.workspace_payload(path=legacy_file), True, **env)
+        self.assert_workspace_decision(self.workspace_payload(), False, **env)
+        (self.work.parent / "bin").mkdir(parents=True)
+        (self.work.parent / "bin" / "launcher.json").touch()
+        self.assert_workspace_decision(self.workspace_payload(), True, **env)
+        self.assert_workspace_decision(self.workspace_payload(path=legacy_file), False, **env)
+        self.assert_workspace_decision(
+            self.workspace_payload(path=Path(env["HOME"]) / ".theodore/work/job/deck.js"), False, **env)
+
+    @unittest.skipUnless(IS_WINDOWS, "Windows path spelling")
+    def test_workspace_windows_rejects_drive_relative_unc_and_ambiguous_paths(self):
+        for path in (r"C:work\deck.js", r"\\server\share\work\deck.js", r"\\?\C:\work\deck.js",
+                     str(self.work) + r"\job\\deck.js", str(self.work) + r"\job\..\deck.js",
+                     str(self.work) + r"\job\ .\deck.js", str(self.work) + r"\job\deck.js:stream"):
+            with self.subTest(path=path):
+                self.assert_workspace_decision(self.workspace_payload(path=path), False)
+
+    def test_workspace_hook_typical_edit_timing(self):
+        payload = self.workspace_payload(old_string='const title = "Theodore";\n' * 8,
+                                         new_string='const title = "Draft";\n' * 8)
+        for shell in ([self.bash()] if IS_WINDOWS else ["/bin/bash", "/bin/sh"]):
+            probe = subprocess.run([shell, "-c", '[ -n "${BASH_VERSION:-}" ] && command -V shopt'], capture_output=True)
+            samples = []
+            for _ in range(25):
+                begun = time.perf_counter()
+                self.assert_workspace_decision(payload, probe.returncode == 0, shell=[shell])
+                samples.append(time.perf_counter() - begun)
+            median = statistics.median(samples)
+            print(f"\nworkspace Edit ({len(payload)} bytes), {shell}: median {median * 1000:.1f} ms "
+                  "(25 runs, shell start included)", file=sys.stderr)
+            self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
+
+    def test_workspace_escape_heavy_edit_and_write_timing(self):
+        sizes = (65536,) if IS_WINDOWS else (2048, 16384, 65536)
+        for tool in ("Edit", "Write"):
+            baseline = self.deck_js_payload(tool, 2048)
+            for size in sizes:
+                with self.subTest(tool=tool, size=size):
+                    payload = self.deck_js_payload(tool, size)
+                    self.assertEqual(len(payload), size)
+                    if size == 65536:
+                        self.assert_workspace_timing(tool, payload, True, baseline,
+                                                     multiple=16, allowance=0.25)
+                    else:
+                        self.time_workspace_decision(tool, payload, True)
 
     def share(self, folder: Path) -> None:
         (folder / "state").mkdir(parents=True, exist_ok=True)

@@ -12,12 +12,9 @@ rem
 rem What it does, in order: prints its own SHA-256; redeems the one-time code (it lasts an hour); downloads
 rem Theodore's Python and client and checks each against the SHA-256 pinned below; with them, fetches the signed
 rem plugin release document, checks its signature against the keys pinned below, then fetches the plugin archive
-rem it names and checks its SHA-256 and size; starts the rest of the runtime and the engine (about 100 to 130 MB in all
-rem before the first deck) as a background job and waits for it a few minutes at most, so that a host's time limit on
-rem the assistant's command never stops it; registers the plugin in Claude Code and Codex when they are installed;
-rem starts the asset packs (about 95 MB) in the background; ends with "theodore doctor", or with SETUP_IN_PROGRESS while
-rem the background download goes on. Running it again is safe: a code that was already used never removes the sign-in
-rem an earlier run saved.
+rem it names and checks its SHA-256 and size; registers the assistants using those files; starts the remaining runtime,
+rem engine and asset packs as detached jobs and prints the welcome. A code that was already used never removes the
+rem sign-in an earlier run saved.
 rem
 rem Trust: this file is the root. Everything it runs was checked first: Python and the client against the pinned
 rem SHA-256 values (certutil), the plugin against a document signed with a pinned key (verified by that Python:
@@ -63,8 +60,8 @@ set "PIN_API_BASE=https://api.theodoreand.ai"
 set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
-set "PIN_CLIENT_VERSION=0.5.21"
-set "PIN_CLIENT=client/client-0.5.21.tar 9cc4af3b5330ad5b566761cfbcb58d6d7117519e0961c76c33b0f54f0efd49ee"
+set "PIN_CLIENT_VERSION=0.5.22"
+set "PIN_CLIENT=client/client-0.5.22.tar 8490b047971dc0f022b18633485ab3a06a639e217fdd32b3372fb773ac7923cb"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 
@@ -88,11 +85,10 @@ set "RATE_WAIT="
 set "LIMIT_REFUSED="
 set "WORK="
 set "RC=0"
-rem HTTPS only (plain HTTP only for a loopback test server); no -L, so no redirect is ever followed; 20 s to connect,
-rem abort below 1 KB/s for 60 s, 30 minutes at most; three tries (:curl_host, which also tries each address in turn).
+rem HTTPS only (plain HTTP only for a loopback test server); no redirect is followed.
 set "PROTO==https"
 if /i "%API_BASE:~0,17%"=="http://127.0.0.1:" set "PROTO==https,http"
-set "CURL_OPTS=-q -sS --connect-timeout 20 --speed-limit 1024 --speed-time 60 -m 1800"
+set "CURL_OPTS=-q -sS --connect-timeout 20 --speed-limit 51200 --speed-time 30 -m 150"
 set "CURL_BODY="
 set "CH_MEMO="
 
@@ -116,7 +112,7 @@ goto :parse
 
 set "HASH="
 for /f "skip=1 tokens=* delims=" %%H in ('%SYS32%\certutil.exe -hashfile "%SELF%" SHA256 2^>nul') do if not defined HASH set "HASH=%%H"
-if defined HASH echo theodore-install: installer sha256 %HASH: =% (compare with https://theodoreand.ai/install)
+if not defined THEODORE_INSTALL_RUNNING if defined HASH echo theodore-install: installer sha256 %HASH: =% (compare with https://theodoreand.ai/install)
 
 if not defined UNINSTALL goto :env_check
 rem The launcher's uninstall stops Theodore's processes and starts the cleanup that removes the folder once the last
@@ -159,6 +155,23 @@ echo TELL THE USER: Theodore was not installed on this computer.
 exit /b 0
 
 :env_check
+if not defined CODE goto :code_ok
+echo %CODE%| %SYS32%\findstr.exe /r /i "^[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]-[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]$" >nul || goto :bad_code
+:code_ok
+rem Bound the install, including proxy discovery, retries and assistant CLIs. The child inherits the console
+rem handles so the welcome and statuses come through as they are printed.
+if defined THEODORE_INSTALL_RUNNING goto :install_timed
+set "THEODORE_INSTALL_RUNNING=1"
+set "THEODORE_INSTALL_INNER=1"
+"%SYS32%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $q=[char]34; $pct=[char]37; $a=if($env:CODE){' --code '+$env:CODE}else{''}; $i=[Diagnostics.ProcessStartInfo]::new($env:ComSpec,('/d /v:off /s /c '+$q+$q+$pct+'SELF'+$pct+$q+$a+$q)); $i.UseShellExecute=$false; $p=[Diagnostics.Process]::Start($i); if($p.WaitForExit(350000)){exit $p.ExitCode}; & (Join-Path $env:SYS32 'taskkill.exe') /f /t /pid $p.Id | Out-Null; exit 124"
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="124" exit /b %RC%
+echo THEODORE SETUP_FAILED: cause TIMEOUT: Theodore's installer reached its time limit.
+echo NEXT: tell the user the message below.
+echo TELL THE USER: Theodore could not finish installation in time. Please run the same set-up line again.
+exit /b 68
+:install_timed
+set "THEODORE_INSTALL_RUNNING="
 rem An install always goes into %USERPROFILE%\.theodore (or THEODORE_HOME); an earlier one elsewhere is retired below.
 if not defined THEODORE_HOME set "HOME_DIR=%USERPROFILE%\.theodore"
 if "%HOME_DIR%"=="\.theodore" goto :not_writable
@@ -181,9 +194,6 @@ call :print_path_line
 exit /b 64
 
 :install
-if not defined CODE goto :code_ok
-echo %CODE%| %SYS32%\findstr.exe /r /i "^[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]-[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]$" >nul || goto :bad_code
-:code_ok
 rem A build without its release keys (the repository's placeholder) would trust any plugin: it stops here.
 echo.%PIN_MANIFEST_KEYS%| %SYS32%\findstr.exe /c:"manifest-unset" /c:"=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" >nul && goto :no_keys
 if not exist "%CURL%" goto :no_curl
@@ -390,151 +400,47 @@ if not "%RC%"=="0" goto :finish
 set "SCRIPTS=%HOME_DIR%\plugin\plugins\theodore\skills\pptx\scripts"
 set "LAUNCHER=%SCRIPTS%\theodore.cmd"
 if not exist "%LAUNCHER%" goto :no_launcher
-rem Until step 5 has registered the plugin, this marker says so: if this installer is stopped before then, the next
-rem Theodore command registers it (as "theodore hosts register" does, which removes the marker).
+set "T=%HOME_DIR%\bin\theodore.cmd"
+rem Create the stable launcher on a fresh install. Run the verified client for installer-only commands, even when
+rem an earlier installation still selects another client.
+if exist "%T%" goto :launcher_ready
+call "%%LAUNCHER%%" version >nul
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" goto :finish
+:launcher_ready
+set "THEODORE_LAUNCHER=%T%"
+set "THEODORE_SKILL_DIR=%SCRIPTS%\.."
+rem The signed plugin and its stage-1 launcher are ready. Register before starting any remaining downloads.
 if not exist "%HOME_DIR%\state\hosts.pending" type nul >"%HOME_DIR%\state\hosts.pending"
 
-rem --- 4. runtime and engine: a background job, so the first deck request does not wait ----------------------------
-rem The job outlives this installer. It is waited for a few minutes at most: an assistant's command has a time limit
-rem (Claude Code stops a command after 10 minutes), and the job must not be what that limit stops.
-rem Codex (CODEX_THREAD_ID: its CLI, the ChatGPT app's Codex mode, ChatGPT's Work mode) lets a command run longer and asks
-rem before each command of the session that runs this installer (its rules load at the next session): wait longer here,
-rem so the assistant has nothing to poll. As install.sh.
-set "SETUP_WAIT_DEFAULT=180"
-if defined CODEX_THREAD_ID set "SETUP_WAIT_DEFAULT=540"
-set "SETUP_WAIT=%SETUP_WAIT_DEFAULT%"
-if defined THEODORE_INSTALL_WAIT set "SETUP_WAIT=%THEODORE_INSTALL_WAIT%"
-echo.%SETUP_WAIT%| "%SYS32%\findstr.exe" /r /x "[0-9][0-9]*" >nul || set "SETUP_WAIT=%SETUP_WAIT_DEFAULT%"
-echo theodore-install: downloading the rest of Theodore's runtime and its engine (about 100 to 130 MB in all) in the background; this is the long step
-if defined CODEX_THREAD_ID goto :setup_codex_start
-set "THEODORE_BOOTSTRAP_WAIT=%SETUP_WAIT%"
-call "%%LAUNCHER%%" setup --wait %SETUP_WAIT% >"%WORK%\setup.txt"
-set "RC=%ERRORLEVEL%"
-goto :setup_waited
-:setup_codex_start
-rem Codex shows a long command's output as it comes: a line a minute says the download is moving, so the assistant has
-rem no reason to inspect processes (each such command asks first in this session). The wait goes in steps of a minute.
-set /a SETUP_LEFT=SETUP_WAIT
-:setup_codex_step
-set /a SETUP_STEP=60
-if %SETUP_LEFT% LSS 60 set /a SETUP_STEP=SETUP_LEFT
-set "THEODORE_BOOTSTRAP_WAIT=%SETUP_STEP%"
-call "%%LAUNCHER%%" setup --wait %SETUP_STEP% >"%WORK%\setup.txt"
-set "RC=%ERRORLEVEL%"
-set /a SETUP_LEFT-=SETUP_STEP
-if not "%RC%"=="67" goto :setup_waited
-if %SETUP_LEFT% LEQ 0 goto :setup_waited
-set "SETUP_NOW= downloading."
-for /f "tokens=1,* delims=:" %%A in ('^(%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" ^<"%WORK%\setup.txt"^)') do set "SETUP_NOW=%%B"
-setlocal EnableDelayedExpansion
-set "SETUP_NOW=!SETUP_NOW:~1!"
-if "!SETUP_NOW:~-1!"=="." set "SETUP_NOW=!SETUP_NOW:~0,-1!"
-echo theodore-install: still downloading (!SETUP_NOW!); this installer waits at most !SETUP_LEFT! s more, then the download goes on by itself
-endlocal
-goto :setup_codex_step
-:setup_waited
-set "THEODORE_BOOTSTRAP_WAIT="
-set "SETUP_FAILED="
-if "%RC%"=="0" goto :setup_done
-if "%RC%"=="67" goto :setup_background
-rem A failed download (68) is reported after the plugin is registered: the next command resumes it.
-if "%RC%"=="68" goto :setup_failed_later
-type "%WORK%\setup.txt"
-goto :finish
-:setup_background
-echo theodore-install: the download goes on in the background after this installer has ended
-goto :setup_done
-:setup_failed_later
-set "SETUP_FAILED=1"
-:setup_done
-set "RC=0"
-set "T=%HOME_DIR%\bin\theodore.cmd"
-if not exist "%T%" set "T=%LAUNCHER%"
-
-
-rem --- 5. the assistants on this computer ------------------------------------------------------------------------------
+rem --- 4. the assistants on this computer -------------------------------------------------------------------------
 echo theodore-install: registering Theodore in the assistants found on this computer
-rem Its lines say what it registered; its own status block is left out (lane L3), as install.sh.
-call "%%T%%" hosts register >"%WORK%\hosts.txt"
+"%PY%" -I "%HOME_DIR%\client\%CV%" hosts register --local >"%WORK%\hosts.txt"
 set "HOSTS_RC=%ERRORLEVEL%"
 ("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\hosts.txt")
-rem Claude Code on Windows with no Git Bash cannot load the skills: PortableGit into Theodore's folder, Claude Code pointed at it.
-call "%%T%%" tools install git --if-needed
-rem No permission rule goes into an assistant's settings (lane L3, 24 November 2026: the assistant running this declined an
-rem installer that changes its own permissions, in all three real set-ups). Theodore's skills carry the permissions they
-rem need; "theodore hosts settings --apply" adds rules only when the user asks for it. As install.sh.
-if not defined SETUP_FAILED goto :background
-call :print_stable_launcher
-type "%WORK%\setup.txt"
-set "RC=68"
-goto :finish
-:background
 
-rem --- 6. background downloads -------------------------------------------------------------------------------------------
-call "%%T%%" whoami >nul 2>&1
-if errorlevel 1 goto :doctor
-call "%%T%%" guide pptx >nul 2>&1
-echo theodore-install: asset packs (icons, flags, maps, backgrounds; about 95 MB), when published for this channel, download in the background
-call "%%T%%" packs install --all --background >nul 2>&1
-
-:doctor
-rem --- 7. the check the assistant reports: the last line says what failed, if anything did -------------------------
+rem --- 5. start the remaining runtime, engine and packs, then welcome without waiting for the job -------------------
 call :print_stable_launcher
-rem Not signed in (no code, or it was not accepted): the last block carries the sign-in link for the assistant to
-rem relay. The installer never opens a browser; only "theodore login --open", asked for by the user, does.
-call "%%T%%" whoami >nul 2>&1
-if errorlevel 1 goto :sign_in_last
-call "%%T%%" doctor >"%WORK%\doctor.txt"
-set "RC=%ERRORLEVEL%"
-if not "%RC%"=="67" goto :doctor_shown
-("%SYS32%\findstr.exe" /b /c:"NEXT: run the same command again" <"%WORK%\doctor.txt") >nul || goto :doctor_shown
-rem Still downloading in the background: doctor's checks, then a status that names doctor itself (its own status says
-rem "the same command", which here would be this installer).
-("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
-rem The last status is the client's welcome (lanes ONBOARD and L3), as install.sh: a few short lines for the assistant to
-rem give in this conversation, with Studio's state and the asset packs' state, and what this host needs (a new session,
-rem the download going on); run by a person, plain words, and the welcome left owed for the assistant they go back to.
-set "WELCOME_ARG=--downloading"
-call :welcome
-if not errorlevel 1 goto :finish
-rem In Codex every command of this session asks first: nothing to poll. The download finishes by itself, and the first
-rem deck request in a new session waits for it. As install.sh.
-if not defined CODEX_THREAD_ID goto :doctor_in_progress
-if not "%HOSTS_RC%"=="0" goto :doctor_in_progress
-set "WHERE= downloading."
-for /f "tokens=1,* delims=:" %%A in ('^(%SYS32%\findstr.exe /b /c:"THEODORE SETUP_IN_PROGRESS:" ^<"%WORK%\doctor.txt"^)') do set "WHERE=%%B"
-setlocal EnableDelayedExpansion
-set "WHERE=!WHERE:~1!"
-if "!WHERE:~-1!"=="." set "WHERE=!WHERE:~0,-1!"
-echo THEODORE OK: Theodore is installed and signed in; the rest of its runtime and its engine finish downloading by themselves in the background (!WHERE!).
-echo NEXT: run nothing more now, neither doctor nor this installer: the download needs no command. Tell the user to start a new session and ask for a deck. If they ask for a deck in this session anyway, ask them to start a new session first: Codex loads Theodore's tool and permissions only when a session starts, so here each Theodore command would ask for approval.
-echo TELL THE USER: Theodore is installed. It finishes a download by itself in the background for a few minutes; start a new session and ask for a deck.
-endlocal
-set "RC=0"
-goto :finish
-:doctor_in_progress
-echo THEODORE SETUP_IN_PROGRESS: Theodore is installed; the rest of its runtime and its engine are still downloading in the background, which goes on after this installer has ended.
-set "THEODORE_PATH_LINE=NEXT: run "%%T%%" status --wait 100 (it waits for the download and returns as soon as it is done), again while it says SETUP_IN_PROGRESS (not this installer), then report its last line."
-call :print_path_line
-echo TELL THE USER: Theodore is installed and is finishing its download in the background. This takes a few minutes; I will check on it.
-set "RC=0"
-goto :finish
-:doctor_shown
-if not "%RC%"=="0" type "%WORK%\doctor.txt"
-if not "%RC%"=="0" goto :finish
-rem Ready: doctor's checks, then the welcome as the only status (doctor's own ready line would come before it). As install.sh.
-("%SYS32%\findstr.exe" /v /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
+rem PortableGit is also a detached job; its setting points at Git Bash only after it has been installed.
+"%PY%" -I "%HOME_DIR%\client\%CV%" tools install git --if-needed --background >nul
 set "WELCOME_ARG="
-call :welcome
-if not errorlevel 1 goto :finish
-("%SYS32%\findstr.exe" /b /c:"THEODORE " /c:"NEXT: " /c:"TELL THE USER: " <"%WORK%\doctor.txt")
+"%PY%" -I "%HOME_DIR%\client\%CV%" setup --background >"%WORK%\setup.txt"
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" goto :signed_in
+if not "%RC%"=="67" (
+  type "%WORK%\setup.txt"
+  goto :finish
+)
+set "WELCOME_ARG=--downloading"
+echo theodore-install: the rest of Theodore's runtime, its engine and asset packs download in the background
+:signed_in
 if not "%HOSTS_RC%"=="0" goto :hosts_left
-if not defined CODEX_THREAD_ID goto :finish
-rem Codex reads plugins, MCP servers and rules when a session starts: the deck belongs in a new session. As install.sh.
-echo THEODORE OK: Theodore is ready (the check above).
-echo NEXT: run nothing more now. Tell the user to start a new session and ask for a deck. If they ask for a deck in this session anyway, ask them to start a new session first: Codex loads Theodore's tool and permissions only when a session starts, so here each Theodore command would ask for approval.
-echo TELL THE USER: Theodore is ready. Start a new session and ask for your deck there.
+"%PY%" -I "%HOME_DIR%\client\%CV%" whoami >nul 2>&1
+if errorlevel 1 goto :sign_in_last
+"%PY%" -I "%HOME_DIR%\client\%CV%" welcome %WELCOME_ARG%
+set "RC=%ERRORLEVEL%"
 goto :finish
+
 :hosts_left
 echo THEODORE RETRY: Theodore is installed, but it could not be added to every assistant on this computer (see the claude-code and codex lines above).
 echo NEXT: register by hand with the commands under 'Other ways' at https://theodoreand.ai/install, then start a new session.
@@ -551,12 +457,12 @@ echo TELL THE USER: There have been too many Theodore log-ins on your account in
 set "RC=75"
 goto :finish
 :sign_in_link
-call "%%T%%" login --start
+"%PY%" -I "%HOME_DIR%\client\%CV%" login --start
 set "RC=%ERRORLEVEL%"
 goto :finish
 :limit_last
 rem Report the service's refusal instead of starting a browser sign-in. As install.sh.
-call "%%T%%" login --refused "%%LIMIT_REFUSED%%"
+"%PY%" -I "%HOME_DIR%\client\%CV%" login --refused "%LIMIT_REFUSED%"
 set "RC=%ERRORLEVEL%"
 goto :finish
 
@@ -732,19 +638,39 @@ set "SAFE=none"
 exit /b 0
 
 :fetch
-rem %1 url, %2 destination. Errorlevel 0 when the server answered 200 with the file; DETAIL says why not.
+rem %1 url, %2 destination. Retry interrupted transfers without letting curl discard the partial file.
+set "FETCH_TRY=0"
+set "FETCH_RESUME=0"
+:fetch_again
+set /a FETCH_TRY+=1
 set "HTTP=000"
-set "CURL_ARGS=%CURL_OPTS% --proto %PROTO% -o "%~2""
+set "CURL_ARGS=%CURL_OPTS% --proto %PROTO% -C %FETCH_RESUME% -o "%~2""
 set "CURL_ERR=%WORK%\err.txt"
 set "PX_OUT=%~2"
-set "PX_LIMIT=1800"
+set "PX_LIMIT=150"
 type nul >"%WORK%\err.txt"
-call :curl_host 3 "%~1"
+call :curl_host 1 "%~1"
 set "DETAIL=curl exit %CRC%, HTTP %HTTP%"
 call :response_cause "%~2"
 if not "%CAUSE%"=="NETWORK" goto :fetch_delete
 if "%CRC%"=="0" if "%HTTP%"=="200" exit /b 0
+if "%CRC%"=="0" if "%HTTP%"=="206" exit /b 0
 if "%HTTP:~0,1%"=="3" set "DETAIL=it answered with a redirect, which is not followed"
+if %FETCH_TRY% geq 3 goto :fetch_delete
+if "%CRC%"=="33" goto :fetch_fresh
+for %%H in (408 416 429) do if "%HTTP%"=="%%H" goto :fetch_fresh
+if "%HTTP:~0,1%"=="5" goto :fetch_fresh
+for %%C in (18 28 56) do if "%CRC%"=="%%C" for %%H in (200 206) do if "%HTTP%"=="%%H" goto :fetch_partial
+if "%HTTP%"=="000" for %%C in (7 18 28 35 52 55 56) do if "%CRC%"=="%%C" goto :fetch_again
+goto :fetch_delete
+:fetch_partial
+for %%F in ("%~2") do if "%%~zF" neq "" if "%%~zF" neq "0" set "FETCH_RESUME=-"
+if "%FETCH_RESUME%"=="-" echo theodore-install: %WHAT% stopped downloading; resuming it
+goto :fetch_again
+:fetch_fresh
+del /q "%~2" >nul 2>&1
+set "FETCH_RESUME=0"
+goto :fetch_again
 :fetch_delete
 del /q "%~2" >nul 2>&1
 exit /b 1
@@ -1174,23 +1100,6 @@ exit /b 1
 :finish
 if defined WORK if exist "%WORK%" rmdir /s /q "%WORK%" >nul 2>&1
 exit /b %RC%
-
-:welcome
-rem The client's welcome as the last status (lane ONBOARD), only when every assistant was registered. Sets RC and
-rem returns 0 when it printed one; 1 leaves the ending to the caller. Its answer is 0 when ready, and 67 only for the
-rem still-downloading form; any other answer (a launcher that says 67 for a ready set-up included) leaves the ending as
-rem it was. The installer itself exits 0 for both: a download still going on in the background, after every step of
-rem the installer succeeded, is not a failure (a host shows any other exit code as a failed command).
-if not "%HOSTS_RC%"=="0" exit /b 1
-call "%%T%%" welcome %WELCOME_ARG% >"%WORK%\welcome.txt"
-set "WRC=%ERRORLEVEL%"
-if "%WRC%"=="0" goto :welcome_given
-if not "%WRC%"=="67" exit /b 1
-if not "%WELCOME_ARG%"=="--downloading" exit /b 1
-:welcome_given
-type "%WORK%\welcome.txt"
-set "RC=0"
-exit /b 0
 
 rem =====================================================================================================================
 rem Statuses (three lines each, then the exit code)
