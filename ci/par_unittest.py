@@ -1,6 +1,6 @@
 """The shim job's test suite in several processes: what `python -m unittest discover -s tests -v` runs, each test once.
 
-    python ci/par_unittest.py <processes> [--only module ...] [--split module ...]
+    python ci/par_unittest.py <processes> [--only module ...] [--split module ...] [--part k/n]
 
 Every test module under tests/ (test_*.py) is one unit of work (with --only, only the modules named there: the runtime
 job's launcher and installer suites, what `python -m unittest -v tests.<module> ...` runs); a module named with --split
@@ -13,6 +13,12 @@ printed whole, in a fixed order (by name), after the pool ends, then one line th
     par_unittest: <n> units, ran <tests> tests in <s> s (wall), failures <f>, errors <e>, skipped <k>: OK|FAILED
 
 Exit 0 only when every unit exited 0 and the units together ran as many tests as discovery lists (none lost, none twice).
+
+--part k/n (1 <= k <= n): the units are dealt into n parts, longest first into the lightest part (by the same sizes), and
+only part k runs: one machine of n. Every machine computes the same deal from the same discovery, so the n parts are
+every unit once. The count check is then the part's own: its units ran as many tests as those units hold. The last line
+names the part and the totals of the whole discovery ("part k/n: ran <t> of the <d> tests discovered"), so the parts'
+counts can be summed against it.
 """
 from __future__ import annotations
 
@@ -48,9 +54,17 @@ def main() -> int:
     args = sys.argv[1:]
     procs = max(1, int(args[0])) if args else 4
     lists: dict[str, set[str]] = {"--only": set(), "--split": set()}
+    share = None
     cur = None
-    for a in args[1:]:
-        if a in lists:
+    rest = iter(args[1:])
+    for a in rest:
+        if a == "--part":
+            k, n = (int(x) for x in next(rest).split("/"))
+            if not 1 <= k <= n:
+                raise SystemExit(f"par_unittest: --part {k}/{n}: k must be 1 to n")
+            share = (k, n)
+            cur = None
+        elif a in lists:
             cur = a
         elif cur:
             lists[cur].add(a)
@@ -85,7 +99,26 @@ def main() -> int:
                     units.append((f"{m}#{k}", size // procs, part))
         else:
             units.append((m, size, [f"{prefix}{m}"]))
-    order = sorted(units, key=lambda u: -u[1])
+    order = sorted(units, key=lambda u: (-u[1], u[0]))
+    if share:
+        k, n = share
+        load, mine = [0] * n, []
+        for u in order:                      # longest first, each into the lightest part (ties: the lower part)
+            best = min(range(n), key=lambda i: (load[i], i))
+            load[best] += u[1]
+            if best == k - 1:
+                mine.append(u)
+        order = mine
+        # what each unit runs: its names, or every test its module's suite holds (a test class a module imports from
+        # another is discovered under its own module's name, but runs with the importing module too: counting the ids
+        # by module would move those tests between parts)
+        def held(name: str, names: list[str]) -> int:
+            if names[0] != f"{prefix}{name}":
+                return len(names)
+            return sum(1 for _ in ids(unittest.defaultTestLoader.loadTestsFromName(names[0])))
+        expected = sum(held(name, names) for name, _, names in order)
+    else:
+        expected = len(discovered)
     out: dict[str, tuple[int, str, float]] = {}
     base = Path(tempfile.mkdtemp(prefix="par-"))
 
@@ -123,10 +156,11 @@ def main() -> int:
                 skipped += n
         if code != 0:
             bad.append(name)
-    ok = not bad and ran == len(discovered)
-    if ran != len(discovered):
-        print(f"par_unittest: the units ran {ran} tests, discovery lists {len(discovered)}", flush=True)
-    print(f"par_unittest: {len(out)} units, ran {ran} tests in {wall:.0f} s (wall), failures {fails}, errors {errors}, "
+    ok = not bad and ran == expected
+    if ran != expected:
+        print(f"par_unittest: the units ran {ran} tests, {'this part holds' if share else 'discovery lists'} {expected}", flush=True)
+    where = f"part {share[0]}/{share[1]}: ran {ran} of the {len(discovered)} tests discovered; " if share else ""
+    print(f"par_unittest: {where}{len(out)} units, ran {ran} tests in {wall:.0f} s (wall), failures {fails}, errors {errors}, "
           f"skipped {skipped}: {'OK' if ok else 'FAILED ' + ' '.join(bad)}", flush=True)
     return 0 if ok else 1
 
