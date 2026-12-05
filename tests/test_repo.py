@@ -343,7 +343,15 @@ class Workflows(unittest.TestCase):
 
     def test_no_hosted_workflow_starts_on_push_or_pull_request(self):
         for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-            on = workflow.read_text().split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+            text = workflow.read_text()
+            on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+            runs_on = re.findall(r"^\s+runs-on:\s*(.+)$", text, re.M)
+            if runs_on and all("self-hosted" in r for r in runs_on):
+                # the gate on the self-hosted pool (gate.yml): pushes to its own branches start it, a pull request
+                # never does (this repository is public: fork code must not reach the pool), nor a schedule
+                self.assertNotIn("pull_request", on, workflow.name)
+                self.assertNotIn("schedule", on, workflow.name)
+                continue
             self.assertEqual(on.split()[0], "workflow_dispatch:", workflow.name)
             self.assertNotIn("push", on, workflow.name)
             self.assertNotIn("pull_request", on, workflow.name)

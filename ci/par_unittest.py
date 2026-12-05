@@ -112,8 +112,14 @@ def main() -> int:
             if best == k - 1:
                 mine.append(u)
         order = mine
-        expected = sum(len(names) if names[0] != f"{prefix}{name}" else
-                       sum(1 for i in discovered if module_of(i) == name) for name, _, names in order)
+        # what each unit runs: its names, or every test its module's suite holds (a test class a module imports from
+        # another is discovered under its own module's name, but runs with the importing module too: counting the ids
+        # by module would move those tests between parts)
+        def held(name: str, names: list[str]) -> int:
+            if names[0] != f"{prefix}{name}":
+                return len(names)
+            return sum(1 for _ in ids(unittest.defaultTestLoader.loadTestsFromName(names[0])))
+        expected = sum(held(name, names) for name, _, names in order)
     else:
         expected = len(discovered)
     out: dict[str, tuple[int, str, float]] = {}
