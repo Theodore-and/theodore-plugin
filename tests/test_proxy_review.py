@@ -233,7 +233,7 @@ class WindowsFirstHop(unittest.TestCase):
                 line = raw.replace("{{SHA256_INSTALL_CMD}}", "0123456789abcdef" * 4)
                 line = line.replace("{{ACTIVATION_CODE}}", CODE)
                 line = line.replace("%LOCALAPPDATA%", profile).replace("%SystemRoot%", r"C:\Windows")
-                filename, url = re.search(r'for %I in \("([^"]+)"\) do for /f "delims=" %U in \("([^"]+)"\)', line).groups()
+                filename, url = re.search(r'for %I in \("([^"]+)"\) do @for /f "delims=" %U in \("([^"]+)"\)', line).groups()
                 expanded = {"%I": f'"{filename}"', "%~I": filename, "%~dpI": filename.rsplit("\\", 1)[0] + "\\",
                             "%U": url, "%~U": url}
                 line = re.sub(r"%~dpI|%~I|%~U|%I|%U", lambda match: expanded[match[0]], line)

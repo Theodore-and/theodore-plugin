@@ -290,21 +290,25 @@ def windows_first_hop(url: str, file: str, *, cmd_after: str = "") -> tuple[str,
     cmd = (
         # `for /f` binds the URL as a string: a plain `for` set treats `?` and `*` as wildcards, so the page URL's
         # `?code=` matched no file and the line ran nothing (rig proof, 5 Dec 2026).
-        f'for %I in ("{dest}") do for /f "delims=" %U in ("{url}") do ('
-        '(if not exist "%~dpI." mkdir "%~dpI") & set "TH_RETRY=" & '
+        # `@` keeps cmd from echoing the loop bodies (echo is on in cmd /c and at a prompt): the echo carried the
+        # line's own THEODORE SETUP_FAILED text into the output an assistant reads.
+        f'for %I in ("{dest}") do @for /f "delims=" %U in ("{url}") do @('
+        '(if not exist "%~dpI." mkdir "%~dpI") & set "TH_R=" & '
         + ('(if exist %I del /q %I) & ' if page else "")
+        # Every `if a if b ...` stands in its own parentheses: cmd binds a following `& y` to the outer `if`, so
+        # unwrapped, a curl failure outside 35 skipped the fallback and the line still exited 0 (rig proof, 5 Dec 2026).
         + f'(({WINDOWS_CURL} {transfer} || ('
-        'if errorlevel 35 if not errorlevel 36 ('
+        '(if errorlevel 35 if not errorlevel 36 ('
         f'findstr /i /l /c:"0x80092012" /c:"0x80092013" /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"CRYPT_E_REVOCATION_OFFLINE" "{err}" >nul & '
-        f'if errorlevel 1 (cmd /d /c exit 35) else ({WINDOWS_CURL} {REVOCATION_RETRY} {transfer})) & '
+        f'if errorlevel 1 (cmd /d /c exit 35) else ({WINDOWS_CURL} {REVOCATION_RETRY} {transfer}))) & '
         'if errorlevel 1 ('
-        'if errorlevel 5 if not errorlevel 8 set "TH_RETRY=1" & '
-        'if errorlevel 28 if not errorlevel 29 set "TH_RETRY=1" & '
-        'if errorlevel 35 if not errorlevel 36 set "TH_RETRY=1" & '
-        'if errorlevel 56 if not errorlevel 57 set "TH_RETRY=1" & '
-        f'if errorlevel 22 if not errorlevel 23 (findstr /e /l /c:"error: 407" "{err}" >nul && set "TH_RETRY=1") & '
-        f'if defined TH_RETRY ({native}) else (cmd /d /c exit 1)))) || ('
-        + ('if exist %I del /q %I & ' if page else "") + report + "))"
+        '(if errorlevel 5 if not errorlevel 8 set "TH_R=1") & '
+        '(if errorlevel 28 if not errorlevel 29 set "TH_R=1") & '
+        '(if errorlevel 35 if not errorlevel 36 set "TH_R=1") & '
+        '(if errorlevel 56 if not errorlevel 57 set "TH_R=1") & '
+        f'(if errorlevel 22 if not errorlevel 23 (findstr /e /l /c:"error: 407" "{err}" >nul && set "TH_R=1")) & '
+        f'if defined TH_R ({native}) else (cmd /d /c exit 1)))) || ('
+        + ('(if exist %I del /q %I) & ' if page else "") + report + "))"
     )
     return ps, cmd + cmd_after + ")"
 
