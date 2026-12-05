@@ -1,5 +1,15 @@
 # Changes
 
+## 0.5.19
+
+- On Windows, set-up and Theodore's commands work for a profile folder named in any script (Arabic, Cyrillic,
+  Chinese and others). Before, set-up could stop with a wrong message about the network, the disk or the
+  security keys.
+- Behind a proxy that asks for the computer's own sign-in (NTLM or Negotiate), Windows set-up answers it for such a
+  profile folder too.
+- In Claude Code on Windows, Theodore's prompt and turn-end hooks start no program. On a computer whose home folder
+  is a slow network share, they no longer add seconds to every turn.
+
 ## 0.5.18
 
 - Behind a company proxy, set-up, downloads and sign-in use this computer's own proxy settings, an automatic
