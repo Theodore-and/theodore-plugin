@@ -5,6 +5,7 @@ would read from it (a batch file is read in the OEM code page)."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -754,7 +755,7 @@ class InstallCmdRateLimit(unittest.TestCase):
         text = (Path(support.ROOT) / "install" / "install.cmd").read_text(encoding="ascii")
         pattern = '\\"code\\"[ \t]*:[ \t]*\\"rate_limited\\"'
         self.assertIn(r'if "%HTTP%"=="429" "%SYS32%\findstr.exe" /r '
-                      f'/c:"{pattern}" "%ANSWER%" >nul 2>&1 && call :rate_wait', text)
+                      f'/c:"{pattern}" <"%ANSWER%" >nul 2>&1 && call :rate_wait', text)
         self.assertIn('if "%HTTP%"=="429" if not defined RATE_WAIT goto :code_filter', text)
         self.assertIn('for /f "usebackq tokens=7 delims= " %%S in ("%ANSWER%")', text)
         self.assertIn("echo THEODORE RETRY: Theodore is installed, but this computer is not signed in: there have been too many log-ins", text)
@@ -771,7 +772,7 @@ class InstallCmdComputerLimit(unittest.TestCase):
         text = (Path(support.ROOT) / "install" / "install.cmd").read_text(encoding="ascii")
         pattern = '\\"reason\\"[ \t]*:[ \t]*\\"computer_limit\\"'
         self.assertIn(r'if "%HTTP%"=="409" "%SYS32%\findstr.exe" /r '
-                      f'/c:"{pattern}" "%ANSWER%" >nul 2>&1 && '
+                      f'/c:"{pattern}" <"%ANSWER%" >nul 2>&1 && '
                       r'move /y "%ANSWER%" "%WORK%\activation.refused" >nul 2>&1 && set "LIMIT_REFUSED=%WORK%\activation.refused"', text)
         self.assertIn('if "%HTTP%"=="409" if not defined LIMIT_REFUSED goto :code_filter', text)
         self.assertIn(":sign_in_last\nif defined LIMIT_REFUSED goto :limit_last\n", text)
@@ -828,6 +829,104 @@ class InstallCmdRefusalResponses(unittest.TestCase):
                     else:
                         self.assertFalse(saved.exists())
 
+
+
+@unittest.skipUnless(os.name == "nt", "runs cmd.exe on the real batch files")
+class AccentedFolders(unittest.TestCase):
+    r"""findstr and tar.exe convert a file name they are given to the console's OEM code page and open that: a letter
+    outside it is lost (Arabic or Polish with code page 437; è Ü ï on the CI pool's runner), so the file cannot be
+    opened and a test on it reads as "no match". On 5 Dec 2026, set-up under an Arabic profile name stopped at the
+    one-time code with a false WEB_FILTER (and, past that, at Python's archive with a false DISK), and the env-proxy
+    challenge under C:\Tèst Ünï fell through to curl exit 56. The batch files now give findstr and tar each file on
+    stdin, which cmd opens by its Unicode name. Real cmd.exe, with TEMP, TMP, LOCALAPPDATA and APPDATA in such a folder
+    (PYTHONUTF8 for the Python stand-ins, whose own files then carry any name)."""
+
+    NAMES = ("Tèst Ünï", "اختبار ł")
+
+    @contextlib.contextmanager
+    def accented(self, name: str):
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base) / name
+            env = {"TEMP": root / "Temp", "TMP": root / "Temp", "LOCALAPPDATA": root / "Local", "APPDATA": root / "Roaming"}
+            for folder in env.values():
+                folder.mkdir(parents=True, exist_ok=True)
+            with mock.patch.dict(os.environ, {"PYTHONUTF8": "1", **{key: str(value) for key, value in env.items()}}):
+                yield root
+
+    def run_cmd(self, root: Path, script: str, **env: str) -> subprocess.CompletedProcess:
+        batch = root / "Temp" / "case.cmd"
+        batch.write_text(script, encoding="ascii", newline="\r\n")
+        return subprocess.run(support.cmd_command(str(batch)), capture_output=True, text=True, timeout=30,
+                              env={**os.environ, **env})
+
+    def test_env_proxy_challenge_with_negotiate_and_ntlm(self):
+        from tests.test_proxy_review import WindowsFirstHop
+        for name in self.NAMES:
+            for source in (support.ROOT / "install" / "install.cmd", support.LAUNCHER_DIR / "theodore.cmd"):
+                for mode in ("negotiate", "ntlm"):
+                    with self.subTest(folder=name, source=source.name, mode=mode), self.accented(name) as root:
+                        work = root / "Temp" / "review"
+                        work.mkdir()
+                        WindowsFirstHop.run_batch(self, source, mode, work)
+
+    def test_installer_reads_the_activation_answer(self):
+        text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
+        start = text.rindex("\n", 0, text.index('/c:"application/json$"')) + 1
+        checks = text[start:text.index('move /y "%ANSWER%" "%HOME_DIR%\\state\\activation.pending"')]
+        helpers = text[text.index("\n:activation_object\n"):text.index("\n:remove_specimens\n")]
+        script = ('@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\nset "SYS32=%SystemRoot%\\System32"\n'
+                  + checks + 'exit /b 0\n:code_filter\nexit /b 2\n:code_refused\nexit /b 4\n' + helpers)
+        answer = {"installation_id": "i-1", "installation_secret": "s-1", "entitlement_token": "t-1"}
+        for name in self.NAMES:
+            with self.subTest(folder=name), self.accented(name) as root:
+                work = root / "Local" / "work"
+                work.mkdir()
+                (work / "http.txt").write_bytes(b"200 0.1\r\napplication/json\r\n\r\n")   # curl -w, as :curl_host writes it
+                (work / "activation.answer").write_bytes(json.dumps(answer).encode("ascii"))  # no line end, as served
+                result = self.run_cmd(root, script, HTTP="200", WORK=str(work), ANSWER=str(work / "activation.answer"))
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual("", result.stdout + result.stderr)
+
+    def test_installer_unpacks_python_and_the_client(self):
+        import io
+        import tarfile
+        text = (support.ROOT / "install" / "install.cmd").read_text(encoding="ascii")
+        start = text.index('mkdir "%WORK%\\py" 2>nul\n')
+        unpack = text[start:text.index("if errorlevel 1 goto :not_writable\n", start)] + "if errorlevel 1 goto :not_writable\n"
+        helper = text[text.index("\n:untar\n"):text.index("\n:activation_object\n")] if "\n:untar\n" in text else ""
+        script = ('@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\nset "SYS32=%SystemRoot%\\System32"\n'
+                  'set "TAR=%SYS32%\\tar.exe"\nset "RT_DIR=%WORK%\\rt"\n' + unpack
+                  + 'exit /b 0\n:not_writable\nexit /b 2\n' + helper)
+        for name in self.NAMES:
+            with self.subTest(folder=name), self.accented(name) as root:
+                work = root / "Local" / "work"
+                work.mkdir()
+                data = io.BytesIO()
+                with tarfile.open(fileobj=data, mode="w:gz") as archive:
+                    body = b"python stand-in"
+                    entry = tarfile.TarInfo("python/python.exe")
+                    entry.size = len(body)
+                    archive.addfile(entry, io.BytesIO(body))
+                (work / "python.tar.gz").write_bytes(data.getvalue())
+                result = self.run_cmd(root, script, WORK=str(work))
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(b"python stand-in", (work / "py" / "python" / "python.exe").read_bytes())
+
+    def test_launcher_reads_its_keys_and_service(self):
+        text = (support.LAUNCHER_DIR / "theodore.cmd").read_text(encoding="ascii")
+        keys = [line for line in text.splitlines() if "manifest_key_[0-9]*_" in line and line.endswith("goto :no_keys")]
+        self.assertEqual(2, len(keys))
+        jget = text[text.index("\n:jget\n"):]
+        jget = jget[:jget.index("\nexit /b 0\n", jget.index("if not defined JV exit /b 0") + 1) + len("\nexit /b 0\n")]
+        script = ('@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\nset "SYS32=%SystemRoot%\\System32"\n'
+                  + "\n".join(keys) + '\ncall :jget api_base "%CONF%"\necho API=%JV%\nexit /b 0\n:no_keys\nexit /b 2\n' + jget)
+        conf = '{\n  "api_base": "https://api.example.test",\n  "manifest_key_1_kid": "k1",\n  "manifest_key_1_x": "x1"\n}'
+        for name in self.NAMES:
+            with self.subTest(folder=name), self.accented(name) as root:
+                (root / "Roaming" / "launcher.json").write_text(conf, encoding="ascii")
+                result = self.run_cmd(root, script, CONF=str(root / "Roaming" / "launcher.json"))
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual("API=https://api.example.test", result.stdout.strip(), result.stderr)
 
 # theodore.cmd's two lines that start the client: the hot path's (by its main file, 0.5.1) and :run_client's (by its folder).
 RUN_LINES = ('"%PY%" -I -S "%HOME_DIR%\\client\\%CV%\\__main__.py" %* ', '"%PY%" -I "%HOME_DIR%\\client\\%CV%" %* ')

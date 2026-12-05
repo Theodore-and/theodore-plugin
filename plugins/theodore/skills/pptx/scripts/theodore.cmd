@@ -87,8 +87,8 @@ if not exist "%CONF%" goto :no_conf
 rem A plugin built without its release keys (the placeholder: kid manifest-unset, an all-zero key) trusts any
 rem download: it runs nothing but uninstall. The client refuses such keys too, exactly.
 if /i "%~1"=="uninstall" goto :keys_ok
-"%SYS32%\findstr.exe" /r /c:"\"manifest_key_[0-9]*_kid\"" "%CONF%" 2>nul | "%SYS32%\findstr.exe" /v /c:"manifest-unset" >nul 2>&1 || goto :no_keys
-"%SYS32%\findstr.exe" /r /c:"\"manifest_key_[0-9]*_x\"" "%CONF%" 2>nul | "%SYS32%\findstr.exe" /v /c:"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" >nul 2>&1 || goto :no_keys
+("%SYS32%\findstr.exe" /r /c:"\"manifest_key_[0-9]*_kid\"" <"%CONF%") 2>nul | "%SYS32%\findstr.exe" /v /c:"manifest-unset" >nul 2>&1 || goto :no_keys
+("%SYS32%\findstr.exe" /r /c:"\"manifest_key_[0-9]*_x\"" <"%CONF%") 2>nul | "%SYS32%\findstr.exe" /v /c:"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" >nul 2>&1 || goto :no_keys
 :keys_ok
 
 rem --- 1b. a Theodore folder belongs to one service: the one it was set up for (state\environment, one line) ------
@@ -266,7 +266,7 @@ rem ============================================================================
 :jget
 rem %1 key, %2 file. launcher.json is flat on purpose: one "key": value per line. Result in JV.
 set "JV="
-for /f "usebackq tokens=1,* delims=:" %%A in (`%SYS32%\findstr.exe /c:"\"%~1\"" "%~2" 2^>nul`) do if not defined JV set "JV=%%B"
+for /f "usebackq tokens=1,* delims=:" %%A in (`^(%SYS32%\findstr.exe /c:"\"%~1\"" ^<"%~2"^) 2^>nul`) do if not defined JV set "JV=%%B"
 if not defined JV exit /b 0
 set "JV=%JV:"=%"
 if "%JV:~-1%"=="," set "JV=%JV:~0,-1%"
@@ -307,7 +307,7 @@ if /i not "%~1"=="all" exit /b 0
 if exist "%HOME_DIR%\state\specimens.txt" for /f "usebackq tokens=1,*" %%A in ("%HOME_DIR%\state\specimens.txt") do (set "ONE=%%B" & call :remove_one)
 if defined TEMP for /d %%D in ("%TEMP%\theodore-specimens-*") do (set "ONE=%%~fD" & call :remove_one)
 if defined LOCALAPPDATA for /d %%D in ("%LOCALAPPDATA%\Theodore\Cache\specimens\theodore-specimens-*") do (set "ONE=%%~fD" & call :remove_one)
-if exist "%HOME_DIR%\state\specimens.txt" "%SYS32%\findstr.exe" /c:"%%25" /c:"%%0A" /c:"%%0D" "%HOME_DIR%\state\specimens.txt" >nul 2>&1 && set "SPLEFT=%SPLEFT%; specimen folders recorded under an encoded path in %HOME_DIR%\state\specimens.txt (removing them needs PowerShell or Theodore's runtime)"
+if exist "%HOME_DIR%\state\specimens.txt" "%SYS32%\findstr.exe" /c:"%%25" /c:"%%0A" /c:"%%0D" <"%HOME_DIR%\state\specimens.txt" >nul 2>&1 && set "SPLEFT=%SPLEFT%; specimen folders recorded under an encoded path in %HOME_DIR%\state\specimens.txt (removing them needs PowerShell or Theodore's runtime)"
 exit /b 0
 :specimen_left
 set "SPLEFT=%SPLEFT%; the specimen folder %ONE%"
@@ -457,7 +457,7 @@ rem The normal curl path already ran. Discover WPAD only for a route failure or 
 if "%HTTP%"=="407" goto :proxy_wpad_resolve
 if not "%HTTP%"=="000" exit /b 0
 if "%CRC%"=="0" exit /b 0
-"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul 2>&1 && goto :proxy_wpad_resolve
+("%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " <"%WORK%\headers.txt") >nul 2>&1 && goto :proxy_wpad_resolve
 if defined CH_APPC if not "%CH_APPC%"=="0.000000" exit /b 0
 for %%C in (5 6 7 28 56) do if "%CRC%"=="%%C" goto :proxy_wpad_resolve
 exit /b 0
@@ -543,10 +543,10 @@ call :curl_once --retry %CH_RETRY%
 :proxy_challenge
 rem Retry only a CONNECT challenge, before the origin has seen this request.
 if not "%HTTP%"=="000" exit /b 0
-"%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " "%WORK%\headers.txt" >nul || exit /b 0
+("%SYS32%\findstr.exe" /i /r /c:"^HTTP/[^ ]* 407 " <"%WORK%\headers.txt") >nul || exit /b 0
 set "PX_AUTH="
-"%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" "%WORK%\headers.txt" >nul && set "PX_AUTH=negotiate"
-if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" "%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
+("%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*Negotiate" <"%WORK%\headers.txt") >nul && set "PX_AUTH=negotiate"
+if not defined PX_AUTH "%SYS32%\findstr.exe" /i /r /c:"^Proxy-Authenticate:.*NTLM" <"%WORK%\headers.txt" >nul && set "PX_AUTH=ntlm"
 if not defined PX_AUTH exit /b 0
 "%CURL%" -q -V | "%SYS32%\findstr.exe" /i /l "SSPI" >nul || goto :proxy_powershell
 "%CURL%" -q --help all | "%SYS32%\findstr.exe" /l /c:"--proxy-%PX_AUTH%" >nul || goto :proxy_powershell
@@ -739,8 +739,8 @@ set "REVOKE_SUPPORTED=0"
 exit /b 0
 
 :revocation_error
-"%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"0x80092012" "%CURL_ERR%" >nul 2>&1 && set "REVOCATION_ERROR=certificate revocation could not be checked (CRYPT_E_NO_REVOCATION_CHECK)"
-"%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_REVOCATION_OFFLINE" /c:"0x80092013" "%CURL_ERR%" >nul 2>&1 && set "REVOCATION_ERROR=the certificate revocation server was offline (CRYPT_E_REVOCATION_OFFLINE)"
+("%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"0x80092012" <"%CURL_ERR%") >nul 2>&1 && set "REVOCATION_ERROR=certificate revocation could not be checked (CRYPT_E_NO_REVOCATION_CHECK)"
+("%SYS32%\findstr.exe" /i /l /c:"CRYPT_E_REVOCATION_OFFLINE" /c:"0x80092013" <"%CURL_ERR%") >nul 2>&1 && set "REVOCATION_ERROR=the certificate revocation server was offline (CRYPT_E_REVOCATION_OFFLINE)"
 exit /b 0
 
 :curl_transfer
@@ -789,18 +789,18 @@ set "FETCH_HOST="
 for /f "tokens=2 delims=/" %%H in ("%CH_URL%") do for /f "tokens=1 delims=:" %%D in ("%%H") do set "FETCH_HOST=%%D"
 call :edge_response
 if "%HTTP%"=="407" goto :response_proxy
-"%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]407[^0-9]" /c:"CONNECT.*[^0-9:]407$" /c:"HTTP code 407 from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :response_proxy
+("%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]407[^0-9]" /c:"CONNECT.*[^0-9:]407$" /c:"HTTP code 407 from proxy after CONNECT" <"%CURL_ERR%") >nul 2>&1 && goto :response_proxy
 if defined REVOCATION_ERROR set "CAUSE=TLS_INTERCEPT"
 if defined REVOCATION_ERROR set "DETAIL=%REVOCATION_ERROR% for %FETCH_HOST%"
 if defined REVOCATION_ERROR exit /b 0
 for %%C in (51 60 83 90 91) do if "%CRC%"=="%%C" set "CAUSE=TLS_INTERCEPT"
-if not "%CRC%"=="0" "%SYS32%\findstr.exe" /i /l /c:"SEC_E_UNTRUSTED_ROOT" /c:"CERT_E_UNTRUSTEDROOT" /c:"unable to get local issuer certificate" /c:"self signed certificate in certificate chain" "%CURL_ERR%" >nul 2>&1 && set "CAUSE=TLS_INTERCEPT"
+if not "%CRC%"=="0" "%SYS32%\findstr.exe" /i /l /c:"SEC_E_UNTRUSTED_ROOT" /c:"CERT_E_UNTRUSTEDROOT" /c:"unable to get local issuer certificate" /c:"self signed certificate in certificate chain" <"%CURL_ERR%" >nul 2>&1 && set "CAUSE=TLS_INTERCEPT"
 if "%CRC%"=="23" set "CAUSE=DISK"
 if defined EDGE_RESPONSE exit /b 0
 if "%~2"=="activation" if "%HTTP%"=="403" exit /b 0
 if "%HTTP:~0,1%"=="3" call :check_redirect
 if "%CAUSE%"=="WEB_FILTER" exit /b 0
-"%SYS32%\findstr.exe" /i /b /l /c:"text/html" "%WORK%\http.txt" >nul 2>&1 && goto :response_filter
+("%SYS32%\findstr.exe" /i /b /l /c:"text/html" <"%WORK%\http.txt") >nul 2>&1 && goto :response_filter
 call :html_prefix "%~1"
 if not errorlevel 1 goto :response_filter
 exit /b 0
@@ -811,12 +811,12 @@ exit /b 0
 rem Consider only the final response, after any CONNECT, informational response or retry.
 set "EDGE_RESPONSE="
 set "LAST_RESPONSE=0"
-for /f "tokens=1 delims=:" %%N in ('%SYS32%\findstr.exe /i /l /b /n /c:"HTTP/" "%WORK%\headers.txt" 2^>nul') do set "LAST_RESPONSE=%%N"
-for /f "tokens=1 delims=:" %%N in ('%SYS32%\findstr.exe /i /l /b /n /c:"CF-RAY:" "%WORK%\headers.txt" 2^>nul') do if %%N GTR %LAST_RESPONSE% set "EDGE_RESPONSE=1"
+for /f "tokens=1 delims=:" %%N in ('^(%SYS32%\findstr.exe /i /l /b /n /c:"HTTP/" ^<"%WORK%\headers.txt"^) 2^>nul') do set "LAST_RESPONSE=%%N"
+for /f "tokens=1 delims=:" %%N in ('^(%SYS32%\findstr.exe /i /l /b /n /c:"CF-RAY:" ^<"%WORK%\headers.txt"^) 2^>nul') do if %%N GTR %LAST_RESPONSE% set "EDGE_RESPONSE=1"
 exit /b 0
 :check_redirect
 rem Curl resolved a relative Location to an absolute URL. Filter the metadata without expanding the URL in cmd.
-"%SYS32%\findstr.exe" /i /b /r /c:"https*://" "%WORK%\http.txt" | "%SYS32%\findstr.exe" /i /b /v /r /c:"https*://%FETCH_HOST:.=\.%/" /c:"https*://%FETCH_HOST:.=\.%:[0-9][0-9]*/" /c:"https*://theodoreand\.ai/" /c:"https*://[a-z0-9.-]*\.theodoreand\.ai/" >nul
+("%SYS32%\findstr.exe" /i /b /r /c:"https*://" <"%WORK%\http.txt") | "%SYS32%\findstr.exe" /i /b /v /r /c:"https*://%FETCH_HOST:.=\.%/" /c:"https*://%FETCH_HOST:.=\.%:[0-9][0-9]*/" /c:"https*://theodoreand\.ai/" /c:"https*://[a-z0-9.-]*\.theodoreand\.ai/" >nul
 if not errorlevel 1 goto :response_filter
 exit /b 0
 :response_filter
@@ -829,7 +829,7 @@ rem Copy only the first nonblank line in the bounded prefix. Match the doctype w
 setlocal DisableDelayedExpansion
 if not exist "%~1" (endlocal & exit /b 1)
 <"%~1" >"%~1.prefix" call :copy_html_prefix
-"%SYS32%\findstr.exe" /i /b /r /c:"<!doctype[ 	][ 	]*html" /c:"<html" "%~1.prefix" >nul 2>&1
+("%SYS32%\findstr.exe" /i /b /r /c:"<!doctype[ 	][ 	]*html" /c:"<html" <"%~1.prefix") >nul 2>&1
 set "HTML_RC=%ERRORLEVEL%"
 del /q "%~1.prefix" >nul 2>&1
 endlocal & exit /b %HTML_RC%
@@ -879,7 +879,7 @@ set "DETAIL=curl exit %RC%, HTTP %HTTP%"
 if defined PX_ENDPOINT set "DETAIL=%DETAIL%, via %PX_ENDPOINT%"
 call :response_cause "%~2"
 if "%CAUSE%"=="WEB_FILTER" goto :fetch_delete
-if "%CAUSE%"=="NETWORK" if not defined EDGE_RESPONSE if not defined THEODORE_EPHEMERAL "%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]403" /c:"HTTP code 403 from proxy after CONNECT" "%CURL_ERR%" >nul 2>&1 && goto :fetch_filter
+if "%CAUSE%"=="NETWORK" if not defined EDGE_RESPONSE if not defined THEODORE_EPHEMERAL "%SYS32%\findstr.exe" /i /r /c:"CONNECT.*[^0-9:]403" /c:"HTTP code 403 from proxy after CONNECT" <"%CURL_ERR%" >nul 2>&1 && goto :fetch_filter
 if "%CAUSE%"=="TLS_INTERCEPT" goto :fetch_delete
 if "%CAUSE%"=="DISK" goto :fetch_delete
 if "%RC%"=="0" if "%HTTP%"=="200" exit /b 0
@@ -1258,7 +1258,7 @@ rem %1 a name for the message, then the command. A failure other than "there was
 set "UNAME=%~1"
 shift
 call %1 %2 %3 %4 %5 >"%UOUT%" 2>&1 && exit /b 0
-"%SYS32%\findstr.exe" /i /c:"not found" /c:"not installed" /c:"no such" /c:"does not exist" /c:"unknown plugin" /c:"unknown marketplace" /c:"not registered" "%UOUT%" >nul 2>&1 && exit /b 0
+("%SYS32%\findstr.exe" /i /c:"not found" /c:"not installed" /c:"no such" /c:"does not exist" /c:"unknown plugin" /c:"unknown marketplace" /c:"not registered" <"%UOUT%") >nul 2>&1 && exit /b 0
 set "LEFT=%LEFT%; the %UNAME% registration"
 exit /b 0
 
@@ -1273,9 +1273,9 @@ call "%%CODEX_CMD%%" plugin --help <nul >"%CHELP%" 2>&1
 set "CX_HELP="
 set "CX_REMOVE="
 set "CX_MARKET="
-"%SYS32%\findstr.exe" /i /r /c:"^ *usage: *codex" "%CHELP%" >nul 2>&1 && set "CX_HELP=1"
-"%SYS32%\findstr.exe" /r /c:"^  *remove " "%CHELP%" >nul 2>&1 && set "CX_REMOVE=1"
-"%SYS32%\findstr.exe" /i /r /c:"^ *usage: *codex.*plugin" "%CHELP%" >nul 2>&1 && "%SYS32%\findstr.exe" /r /c:"^  *marketplace " "%CHELP%" >nul 2>&1 && set "CX_MARKET=1"
+("%SYS32%\findstr.exe" /i /r /c:"^ *usage: *codex" <"%CHELP%") >nul 2>&1 && set "CX_HELP=1"
+("%SYS32%\findstr.exe" /r /c:"^  *remove " <"%CHELP%") >nul 2>&1 && set "CX_REMOVE=1"
+("%SYS32%\findstr.exe" /i /r /c:"^ *usage: *codex.*plugin" <"%CHELP%") >nul 2>&1 && ("%SYS32%\findstr.exe" /r /c:"^  *marketplace " <"%CHELP%") >nul 2>&1 && set "CX_MARKET=1"
 del /q "%CHELP%" >nul 2>&1
 if not defined CX_HELP goto :codex_unreg_commands
 if defined CX_REMOVE goto :codex_unreg_commands
@@ -1335,10 +1335,10 @@ set "KEEP_CODEX_PLUGIN="
 set "KEEP_CLAUDE_MARKET="
 set "KEEP_CODEX_MARKET="
 set "NOTES="
-if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"claude_registered\": false" "%REC%" >nul 2>&1 && set "KEEP_CLAUDE_PLUGIN=1"
-if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"codex_registered\": false" "%REC%" >nul 2>&1 && set "KEEP_CODEX_PLUGIN=1"
-if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"claude_added_marketplace\": false" "%REC%" >nul 2>&1 && set "KEEP_CLAUDE_MARKET=1"
-if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"codex_added_marketplace\": false" "%REC%" >nul 2>&1 && set "KEEP_CODEX_MARKET=1"
+if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"claude_registered\": false" <"%REC%" >nul 2>&1 && set "KEEP_CLAUDE_PLUGIN=1"
+if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"codex_registered\": false" <"%REC%" >nul 2>&1 && set "KEEP_CODEX_PLUGIN=1"
+if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"claude_added_marketplace\": false" <"%REC%" >nul 2>&1 && set "KEEP_CLAUDE_MARKET=1"
+if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"codex_added_marketplace\": false" <"%REC%" >nul 2>&1 && set "KEEP_CODEX_MARKET=1"
 if defined KEEP_CLAUDE_PLUGIN set "NOTES=%NOTES%; the Claude Code plugin registration was there before Theodore's installer and was kept"
 if defined KEEP_CODEX_PLUGIN set "NOTES=%NOTES%; the Codex plugin registration was there before Theodore's installer and was kept"
 rem Claude Code's Windows installer puts claude.exe in %USERPROFILE%\.local\bin without adding it to PATH.
@@ -1356,8 +1356,8 @@ set "SETTINGS_CHANGED="
 rem A registration Theodore made whose assistant command is nowhere: named, and its record kept.
 set "UNFOUND_CLAUDE="
 set "UNFOUND_CODEX="
-if not defined CLAUDE_CMD if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"claude_registered\": true" /c:"\"claude_added_marketplace\": true" "%REC%" >nul 2>&1 && set "UNFOUND_CLAUDE=1"
-if not defined CODEX_CMD if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"codex_registered\": true" /c:"\"codex_added_marketplace\": true" "%REC%" >nul 2>&1 && set "UNFOUND_CODEX=1"
+if not defined CLAUDE_CMD if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"claude_registered\": true" /c:"\"claude_added_marketplace\": true" <"%REC%" >nul 2>&1 && set "UNFOUND_CLAUDE=1"
+if not defined CODEX_CMD if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"codex_registered\": true" /c:"\"codex_added_marketplace\": true" <"%REC%" >nul 2>&1 && set "UNFOUND_CODEX=1"
 set "CC_DIR=%CLAUDE_CONFIG_DIR%"
 if not defined CC_DIR set "CC_DIR=%USERPROFILE%\.claude"
 set "CX_DIR=%CODEX_HOME%"
@@ -1366,7 +1366,7 @@ if defined UNFOUND_CLAUDE set "LEFT=%LEFT%; Theodore's registration in Claude Co
 if defined UNFOUND_CODEX set "LEFT=%LEFT%; Theodore's registration in Codex, whose codex command was not found: the marketplaces.theodore and plugins.theodore@theodore tables in %CX_DIR%\config.toml; codex plugin remove theodore@theodore removes them"
 if defined UNFOUND_CLAUDE set "SETTINGS_LEFT=1"
 if defined UNFOUND_CODEX set "SETTINGS_LEFT=1"
-if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"rules\":" /c:"\"marketplace\":" /c:"\"created_marketplace\":" /c:"\"set_auto_update\":" /c:"\"created_keys\":" /c:"\"git_bash\":" /c:"\"instructions\":" "%REC%" >nul 2>&1 && set "SETTINGS_CHANGED=1"
+if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"rules\":" /c:"\"marketplace\":" /c:"\"created_marketplace\":" /c:"\"set_auto_update\":" /c:"\"created_keys\":" /c:"\"git_bash\":" /c:"\"instructions\":" <"%REC%" >nul 2>&1 && set "SETTINGS_CHANGED=1"
 if defined SETTINGS_CHANGED set "SETTINGS_LEFT=1"
 if defined SETTINGS_CHANGED set "LEFT=%LEFT%; Theodore's changes to the Claude Code settings.json and its marked lines in CLAUDE.md or AGENTS.md (theodore:begin to theodore:end), which need Theodore's runtime to take back exactly: what it added and the values before are kept in %REC%. To take them back, install Theodore again and run its uninstall, or edit that settings file by that record"
 call :remove_specimens
