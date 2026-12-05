@@ -126,7 +126,24 @@ hot() {
   [ "$hot_rc" -eq 126 ] && return 1
   exit "$hot_rc"
 }
-hot_home= hot_rt= hot_cv= hot_py= hot_client= hot_launcher= hot_value= hot_rc= hot_rest= hot_u= hot_s=
+hot_home= hot_rt= hot_cv= hot_py= hot_client= hot_launcher= hot_value= hot_rc= hot_rest= hot_u= hot_s= hot_e=
+# Git Bash: a shell started by another Git Bash program (this launcher under the Bash tool's or a hook's bash) converts
+# PATH for each program it starts, and an entry on a network share that does not answer (\\server\..., or the $HOME/bin
+# Git's bash puts first when HOME is a share) costs 21 s at each start: on the Windows test machine (5 Dec 2026)
+# `theodore version` took 21.9 s and session-start 21.4 s, and 0.2 to 0.4 s once such entries were left out. Theodore
+# starts its own programs by their paths, so in Git Bash it and what it starts go without them.
+case "${OSTYPE:-}" in
+  msys*|cygwin*)
+    case ":$PATH" in
+      *://*)
+        hot_value= hot_rest=$PATH
+        while [ -n "$hot_rest" ]; do
+          case $hot_rest in *:*) hot_e=${hot_rest%%:*} hot_rest=${hot_rest#*:} ;; *) hot_e=$hot_rest hot_rest= ;; esac
+          case $hot_e in //*) ;; *) hot_value=${hot_value:+$hot_value:}$hot_e ;; esac
+        done
+        PATH=$hot_value; export PATH ;;
+    esac ;;
+esac
 hot "$@"
 
 # `skill <name>` prints a skill's instructions as a skill file's body, for a host that injects a command's output into

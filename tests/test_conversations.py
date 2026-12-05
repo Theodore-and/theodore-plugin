@@ -545,6 +545,22 @@ class TheHookLine(unittest.TestCase):
         self.assertLess(max(times), 3.0)
         self.assertFalse(self.started.exists())
 
+    @unittest.skipUnless(IS_WINDOWS, "Git Bash")
+    def test_the_launcher_under_a_home_on_an_unreachable_share_starts_its_programs_at_once(self):
+        """Git's bash puts $HOME/bin first in PATH; with HOME on a share that does not answer, a shell started by a Git
+        Bash program (the launcher) took 21 s to start each program (session-start 21.4 s, `theodore version` 21.9 s on
+        the Windows test machine). The launcher leaves network entries out of PATH, so its session-start, which starts
+        programs before it ends here (a session it never noted), takes what it takes without the share."""
+        hook = self.hooks["SessionStart"][0]["hooks"][0]["command"]
+        env = {"CLAUDE_PLUGIN_ROOT": PLUGIN.as_posix(), "THEODORE_HOME": str(self.tmp / "theodore"),
+               "HOME": "\\\\10.255.254.1\\home", "PATH": "\\\\10.255.254.2\\tools" + os.pathsep + os.environ.get("PATH", "")}
+        begun = time.perf_counter()
+        done = self.run_hook(hook, **env)
+        took = time.perf_counter() - begun
+        print(f"\nsession-start, HOME and PATH on an unreachable share: {took * 1000:.0f} ms", file=sys.stderr)
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        self.assertLess(took, 8.0)
+
 
 if __name__ == "__main__":
     unittest.main()
