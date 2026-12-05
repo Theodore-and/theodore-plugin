@@ -265,6 +265,8 @@ def windows_first_hop(url: str, file: str, *, cmd_after: str = "") -> tuple[str,
     page = file == "install.md"
     folder = r"%LOCALAPPDATA%\Theodore-install"
     dest = f"{folder}\\{file}"
+    # findstr reads the error file on stdin: given a path holding a letter outside ASCII (a profile folder with an accent) it opens the
+    # name through the OEM code page and finds no file (CI, 5 Dec 2026); cmd opens a redirection by its Unicode name.
     err = r"%~dpIcurl.err"
     host = url.split("/", 3)[2]
     ps = (
@@ -301,14 +303,14 @@ def windows_first_hop(url: str, file: str, *, cmd_after: str = "") -> tuple[str,
         # unwrapped, a curl failure outside 35 skipped the fallback and the line still exited 0 (rig proof, 5 Dec 2026).
         + f'(({WINDOWS_CURL} {transfer} || ('
         '(if errorlevel 35 if not errorlevel 36 ('
-        f'findstr /i /l /c:"0x80092012" /c:"0x80092013" /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"CRYPT_E_REVOCATION_OFFLINE" "{err}" >nul & '
+        f'findstr /i /l /c:"0x80092012" /c:"0x80092013" /c:"CRYPT_E_NO_REVOCATION_CHECK" /c:"CRYPT_E_REVOCATION_OFFLINE" <"{err}" >nul & '
         f'if errorlevel 1 (cmd /d /c exit 35) else ({WINDOWS_CURL} {REVOCATION_RETRY} {transfer}))) & '
         'if errorlevel 1 ('
         '(if errorlevel 5 if not errorlevel 8 set "TH_R=1") & '
         '(if errorlevel 28 if not errorlevel 29 set "TH_R=1") & '
         '(if errorlevel 35 if not errorlevel 36 set "TH_R=1") & '
         '(if errorlevel 56 if not errorlevel 57 set "TH_R=1") & '
-        f'(if errorlevel 22 if not errorlevel 23 (findstr /e /l /c:"error: 407" "{err}" >nul && set "TH_R=1")) & '
+        f'(if errorlevel 22 if not errorlevel 23 (findstr /e /l /c:"error: 407" <"{err}" >nul && set "TH_R=1")) & '
         f'if defined TH_R ({native}) else (cmd /d /c exit 1)))) || ('
         + ('(if exist %I del /q %I) & ' if page else "") + report + "))"
     )
@@ -353,7 +355,7 @@ def install_page(text: str) -> str:
     mismatch = f"SHA-256 mismatch. Nothing ran. See {page_url}"
     cmd_after = (
         ' && (certutil -hashfile %I SHA256 | findstr /l /x /i "{{SHA256_INSTALL_CMD}}" >nul || '
-        '(findstr /i /b /r /c:"[ \t]*<!doctype[ \t][ \t]*html" /c:"[ \t]*<html" %I >nul 2>nul & '
+        '(findstr /i /b /r /c:"[ \t]*<!doctype[ \t][ \t]*html" /c:"[ \t]*<html" <%I >nul 2>nul & '
         f'if errorlevel 1 (echo {mismatch} 1>&2 & cmd /d /c exit 1) else '
         f'(echo THEODORE SETUP_FAILED: cause WEB_FILTER 1>&2 & echo TELL THE USER: {replaced} 1>&2 & cmd /d /c exit 68)))'
         f' && %I --code {code}'

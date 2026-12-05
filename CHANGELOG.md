@@ -5,6 +5,8 @@
 - Behind a company proxy, set-up, downloads and sign-in use this computer's own proxy settings, an automatic
   configuration (PAC) file and the computer's own sign-in to the proxy included, so they work with no IT step. When a
   proxy refuses, the message names the destination and the proxy.
+  The proxy path also works on a Mac whose terminal runs under Rosetta, and from Windows' command prompt for a
+  profile folder whose name has an accent.
 - On a company network that inspects TLS, Windows set-up and Theodore's downloads now work when the inspecting proxy's
   certificates carry no reachable revocation data: Windows' curl tries once more, checking revocation as far as it can,
   and only on that error. A revoked or untrusted certificate still stops it.

@@ -8,6 +8,11 @@ THEODORE_NATIVE_PROXY
 }
 
 proxy_native() (
+  # Under Rosetta (an x86_64 shell on Apple silicon) JXA's ObjC.registerSubclass never returns, so the helper ran
+  # to its deadline (5 Dec 2026). arch execs in place: the watchdog below still kills the helper itself.
+  if [ "$1" = /usr/bin/osascript ] && [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+    set -- /usr/bin/arch -arm64 "$@"
+  fi
   "$@" <&3 3<&- &
   pn_child=$!
   # The helper also enforces a URLSession timeout. Reap it even if the bridge gets stuck.

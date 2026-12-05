@@ -5,6 +5,7 @@ import base64
 import contextlib
 import email.parser
 import errno
+import functools
 import json
 import os
 import re
@@ -69,6 +70,18 @@ def _spec(req, deadline, limit, error_limit):
                 timeout=_wait(deadline), limit=limit, errorLimit=error_limit)
 
 
+@functools.lru_cache(maxsize=1)
+def _native_arch():
+    """Under Rosetta (the x64 runtime on Apple silicon) JXA's ObjC.registerSubclass never returns, so every exchange
+    ran to its deadline (5 Dec 2026). The helper then starts as arm64; on an Intel Mac the name is unknown."""
+    try:
+        out = subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"], stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    return ("/usr/bin/arch", "-arm64") if out.strip() == b"1" else ()
+
+
 @contextlib.contextmanager
 def mac_exchange(req, selected, deadline, limit, error_limit, env, *, dictionary=None, config_host="", expected=None):
     spec = _spec(req, deadline, limit, error_limit)
@@ -83,7 +96,7 @@ def mac_exchange(req, selected, deadline, limit, error_limit, env, *, dictionary
         src, body, result, head = (Path(folder) / name for name in ("request", "body", "result", "headers"))
         src.write_text(json.dumps(spec), encoding="utf-8")
         body.touch()
-        cmd = ["/usr/bin/osascript", "-l", "JavaScript", str(proxy.HELPERS / "proxy-macos.js"),
+        cmd = [*_native_arch(), "/usr/bin/osascript", "-l", "JavaScript", str(proxy.HELPERS / "proxy-macos.js"),
                str(src), str(body), str(result), str(head)]
         child = None
         try:

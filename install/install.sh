@@ -32,7 +32,7 @@ PIN_DL_BASE="https://dl.theodoreand.ai"
 PIN_MANIFEST_KEYS="man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 PIN_RUNTIME_ID="3108bb5a4cd09b58"
 PIN_CLIENT_VERSION="0.5.18"
-PIN_CLIENT="client/client-0.5.18.tar 1caad4ed96cf8147896c49c98f028e0ea4f3e1e5dd94ac68b0647c40ac35892f"
+PIN_CLIENT="client/client-0.5.18.tar f1d452f94595f5488e8bd28fc21baba91109521c72c18f5307ec96138e3ce448"
 PIN_PYTHON_darwin_arm64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-apple-darwin-install_only_stripped.tar.gz 353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e"
 PIN_PYTHON_darwin_x64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-apple-darwin-install_only_stripped.tar.gz 37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734"
 PIN_PYTHON_linux_arm64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d"
@@ -553,6 +553,11 @@ THEODORE_NATIVE_PROXY
 }
 
 proxy_native() (
+  # Under Rosetta (an x86_64 shell on Apple silicon) JXA's ObjC.registerSubclass never returns, so the helper ran
+  # to its deadline (5 Dec 2026). arch execs in place: the watchdog below still kills the helper itself.
+  if [ "$1" = /usr/bin/osascript ] && [ "$(/usr/sbin/sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+    set -- /usr/bin/arch -arm64 "$@"
+  fi
   "$@" <&3 3<&- &
   pn_child=$!
   # The helper also enforces a URLSession timeout. Reap it even if the bridge gets stuck.
