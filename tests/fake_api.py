@@ -438,17 +438,33 @@ class FakeApi:
     # --- request handling ---------------------------------------------------------------------------------------------
     def _send(self, h, status: int, body: bytes | dict | None = None, headers: dict | None = None, content_type: str = "application/json"):
         raw = b"" if body is None else (json.dumps(body).encode("utf-8") if isinstance(body, (dict, list)) else body)
+        self._send_headers(h, status, len(raw), headers, content_type)
+        if h.command != "HEAD":
+            h.wfile.write(raw)
+
+    def _send_headers(self, h, status: int, size: int, headers: dict | None, content_type: str) -> None:
         h.send_response(status)
         if self.cf_ray:
             h.send_header("CF-RAY", f"fake-{next(self._rays)}")
         h.send_header("Content-Type", content_type)
-        h.send_header("Content-Length", str(len(raw)))
+        h.send_header("Content-Length", str(size))
         h.send_header("Cache-Control", "private, no-store")
         for key, value in (headers or {}).items():
             h.send_header(key, value)
         h.end_headers()
-        if h.command != "HEAD":
-            h.wfile.write(raw)
+
+    def _send_file(self, h, path: Path) -> None:
+        with path.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            self._send_headers(h, 200, size, None, "application/octet-stream")
+            if h.command != "HEAD" and size:
+                # Bulk transfers do not need the API state lock or a full Python bytes copy of the bundle.
+                self.lock.release()
+                try:
+                    h.wfile.flush()
+                    h.connection.sendfile(source, count=size)
+                finally:
+                    self.lock.acquire()
 
     def _error(self, h, status: int, code: str, message: str = "", headers: dict | None = None, details: dict | None = None):
         error = {"code": code, "message": message or code, "request_id": uuid.uuid4().hex}
@@ -779,11 +795,13 @@ class FakeApi:
                     self.lock.acquire()
             if content is None:
                 return self._send(h, 404, b"not found", content_type="text/plain")
+            range_ = h.headers.get("Range")
+            if isinstance(content, Path) and not (self.dl_damaged.get(key) or key in self.dl_stalls or range_):
+                return self._send_file(h, content)
             data = content if isinstance(content, bytes) else Path(content).read_bytes()
             if self.dl_damaged.get(key):                # a flaky network: these next answers arrive damaged
                 self.dl_damaged[key] -= 1
                 data = bytes([data[0] ^ 0xFF]) + data[1:] if data else data
-            range_ = h.headers.get("Range")
             if range_:
                 self.dl_ranges.setdefault(key, []).append(range_)
                 start = int(range_.removeprefix("bytes=").removesuffix("-"))
