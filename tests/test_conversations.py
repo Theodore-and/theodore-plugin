@@ -598,6 +598,23 @@ class TheHookLine(unittest.TestCase):
             path = self.work / "job" / "deck.js"
         return json.dumps({"tool_name": tool, "tool_input": {"file_path": str(path), **tool_input}})
 
+    def deck_js_payload(self, tool, size):
+        block = ('slide.addText("Theodore: \\"Design\\"\\nOverview", {\n'
+                 '  fontFace: "Aptos", fontSize: 22, color: "18304B", x: 0.75, y: 1.2,\n'
+                 '  w: 6.25, h: 1, margin: 0, breakLine: false,\n'
+                 '});\n'
+                 'slide.addImage({ path: "assets\\\\brand\\\\logo.png", x: 10.7, y: 0.5, w: 1.2, h: 0.4 });\n'
+                 'slide.addNotes("Use \\"Overview\\" as the title.\\nFollow with the project summary.");\n')
+        fields = {"content": block} if tool == "Write" else {
+            "old_string": block, "new_string": block.replace("Overview", "Summary"),
+        }
+        empty_size = len(self.workspace_payload(tool, **dict.fromkeys(fields, "")))
+        block_size = len(self.workspace_payload(tool, **fields)) - empty_size
+        copies, padding = divmod(size - empty_size, block_size)
+        content = {field: value * copies for field, value in fields.items()}
+        content[next(iter(content))] += " " * padding
+        return self.workspace_payload(tool, **content)
+
     def assert_workspace_decision(self, payload, allow, shell=None, **env):
         if isinstance(payload, str):
             payload = payload.encode("ascii")
@@ -656,7 +673,7 @@ class TheHookLine(unittest.TestCase):
             with self.subTest(file=file):
                 self.assert_workspace_decision(self.workspace_payload("Write", self.work / file), False)
 
-    def test_workspace_rejects_malformed_ambiguous_and_oversized_input(self):
+    def test_workspace_rejects_malformed_and_ambiguous_input(self):
         valid = self.workspace_payload()
         file_path = json.dumps(str(self.work / "job" / "deck.js"))
         for payload in (valid[:-1], valid + "null", valid + "\0", valid.replace('"Edit"', '"Ed\\qit"'),
@@ -671,9 +688,24 @@ class TheHookLine(unittest.TestCase):
                         valid[:-1] + ',"other":[1,]}'):
             with self.subTest(payload=payload):
                 self.assert_workspace_decision(payload, False)
-        self.assert_workspace_decision(valid.ljust(2048), True)
-        self.assert_workspace_decision(valid.ljust(2048) + "\n", False)
-        self.assert_workspace_decision(self.workspace_payload(new_string="x" * 16384), False)
+
+    def test_workspace_cap_is_65536_bytes(self):
+        for tool, payload in (
+            ("Edit", self.deck_js_payload("Edit", 65536)),
+            ("Write", self.deck_js_payload("Write", 65536)),
+            ("MultiEdit", self.workspace_payload("MultiEdit", edits=[]).ljust(65536)),
+            ("Read", self.workspace_payload("Read", offset=0).ljust(65536)),
+        ):
+            with self.subTest(tool=tool):
+                self.assertEqual(len(payload), 65536)
+                self.assert_workspace_decision(payload, True)
+                self.assert_workspace_decision(payload + "\n", False)
+                self.assert_workspace_decision(payload + "\0", False)
+
+    def test_workspace_validates_the_tail_after_long_string_content(self):
+        payload = self.deck_js_payload("Write", 65000)
+        for invalid in (payload[:-3] + r'\q"}}', payload[:-2], payload[:-2] + ',"file_path":"outside"}}'):
+            self.assert_workspace_decision(invalid, False)
 
     @unittest.skipUnless(IS_WINDOWS, "Git Bash and Windows file paths")
     def test_workspace_windows_profile_and_legacy_install_precedence(self):
@@ -713,6 +745,25 @@ class TheHookLine(unittest.TestCase):
             print(f"\nworkspace Edit ({len(payload)} bytes), {shell}: median {median * 1000:.1f} ms "
                   "(25 runs, shell start included)", file=sys.stderr)
             self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
+
+    def test_workspace_escape_heavy_edit_and_write_timing(self):
+        shell = self.bash() if IS_WINDOWS else "/bin/bash"
+        sizes = (65536,) if IS_WINDOWS else (2048, 16384, 65536)
+        for tool in ("Edit", "Write"):
+            for size in sizes:
+                with self.subTest(tool=tool, size=size):
+                    payload = self.deck_js_payload(tool, size)
+                    self.assertEqual(len(payload), size)
+                    samples = []
+                    for _ in range(11):
+                        begun = time.perf_counter()
+                        self.assert_workspace_decision(payload, True, shell=[shell])
+                        samples.append(time.perf_counter() - begun)
+                    median = statistics.median(samples)
+                    print(f"\nworkspace {tool} ({size} bytes), {shell}: median {median * 1000:.1f} ms "
+                          "(11 runs, shell start included)", file=sys.stderr)
+                    if size == 65536:
+                        self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
 
     def share(self, folder: Path) -> None:
         (folder / "state").mkdir(parents=True, exist_ok=True)

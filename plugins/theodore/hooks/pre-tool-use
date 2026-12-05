@@ -10,9 +10,13 @@ command -V shopt >/dev/null 2>&1 || return 0
 
 LC_ALL=C
 export LC_ALL
-# Large edits fall back to the normal permission flow. A truncated payload
-# could hide a duplicate selector or malformed JSON after otherwise valid fields.
-max_input_bytes=2048
+# File tools carry edit and write content in the payload. Reject oversized
+# input as a whole: a truncated payload could hide a duplicate selector.
+case "${1:-}" in
+  '') input_key=skill; max_input_bytes=2048 ;;
+  workspace) input_key=file_path; max_input_bytes=65536 ;;
+  *) return 0 ;;
+esac
 # Success means read found a raw NUL or reached one byte past the limit.
 IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
 
@@ -27,7 +31,10 @@ unicode_re="u([0-9a-cA-Ce-fE-F]$hex{3}|[dD][0-7]$hex{2}|[dD][89a-bA-B]$hex{2}\\\
 json_string_re='^([^"\\[:cntrl:]]|\\(["\\/bfnrt]|'"$unicode_re"'))*'
 
 skip_space() {
-  json=${json#"${json%%[!$json_space]*}"}
+  # Match a run of whitespace in one pass, including a whitespace-only tail.
+  if [[ $json =~ ^[$json_space]+ ]]; then
+    json=${json:${#BASH_REMATCH[0]}}
+  fi
 }
 
 # Copy plain spans in one step. Unicode and control escapes in keys or selector
@@ -214,11 +221,6 @@ workspace_path() {
   [ ! -L "$path" ] && [ ! -L "$path/$relative" ]
 }
 
-case "${1:-}" in
-  '') input_key=skill ;;
-  workspace) input_key=file_path ;;
-  *) return 0 ;;
-esac
 tool= input_value= seen_tool= seen_value= seen_input=
 skip_space
 json_object root 0 || return 0
