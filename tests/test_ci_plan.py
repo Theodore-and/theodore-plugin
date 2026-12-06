@@ -207,6 +207,24 @@ class ExitStatus(unittest.TestCase):
             self.assertNotEqual(done.returncode, 0, target + ": " + done.stdout + done.stderr)
         self.assertIn("checks NOT green", self.run_target("record").stdout)
 
+    def test_a_test_failure_in_the_network_or_archives_log_gets_a_mark(self):
+        """The network job writes network.log and the archives job archives.log, not job.log and build.log: a test
+        failure there was looked up in a file that does not exist, so it never got a mark (review, 6 Dec)."""
+        self.write("client/theodore_client/cli.py", "print('hello')\n")
+        self.commit("a commit without a stamp")
+        sha = self.git("rev-parse", "HEAD")
+        for name, job, log in (("network", "job", "network.log"), ("archives", "build", "archives.log")):
+            out = self.repo / "ci" / "out" / name
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "commit").write_text(sha + "\n")
+            (out / log).write_text("FAIL: test_proxy (tests.test_launcher.CorporateNetwork)\n")
+            (out / (job + ".result")).write_text("fail\n")
+        done = self.run_target("stamp")
+        self.assertNotEqual(done.returncode, 0)
+        parts = self.logs / "green" / "plugin-parts" / sha
+        for part in ("network-job", "archives-build"):
+            self.assertTrue((parts / (part + ".testfail")).is_file(), part + ": " + done.stdout + done.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

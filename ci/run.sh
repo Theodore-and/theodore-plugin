@@ -571,6 +571,15 @@ overloaded_during() { # <load samples> <job log> <job result>
   awk -v from="$from" -v to="$to" -v limit="$limit" '$1 >= from && $1 <= to && $2 + 0 >= limit { found = 1; exit }
     END { exit !found }' "$1"
 }
+# The log a job writes: <name>/<job>.log, but for the network job (network.log) and the archives (archives.log). A test
+# failure is looked up in it, so a wrong name reads nothing and the failure never gets a mark.
+job_log() { # <name> <job>
+  case "$1/$2" in
+    network/job) echo "$OUT/network/network.log" ;;
+    archives/build) echo "$OUT/archives/archives.log" ;;
+    *) echo "$OUT/$1/$2.log" ;;
+  esac
+}
 note_parts() { # record this run's results as per-target records for the commit
   sha=$(commit); dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no)
   [ -z "$dirty" ] || { say "parts: the tree has uncommitted changes; no records"; return 0; }
@@ -579,7 +588,7 @@ note_parts() { # record this run's results as per-target records for the commit
     job=${part##*-}; name=${part%-*}
     [ "$(cat "$OUT/$name/commit" 2>/dev/null)" = "$sha" ] || continue       # a result of another commit never counts
     res=$(tr -d '\r' 2>/dev/null < "$OUT/$name/$job.result")
-    log="$OUT/$name/$job.log"
+    log=$(job_log "$name" "$job")
     case "$res" in
       pass) [ -f "$parts/$part" ] && [ "$OUT/$name/$job.result" -ot "$parts/$part" ] && continue
             { printf 'green at %s\n%s\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; cat "$OUT/$name/"*.log 2>/dev/null; true; } > "$parts/$part.tmp" && mv "$parts/$part.tmp" "$parts/$part" ;;
