@@ -561,6 +561,11 @@ class HostLimits(unittest.TestCase):
         manifest = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())
         # the one drawing module: the style questions' pictures, and nothing else (README, SECURITY)
         self.assertEqual(manifest["modules"], ["./register.tsx"])
+        # Codex reads hooks/hooks.json only for a legacy plugin, or when the root plugin.json declares hooks, and refuses a
+        # hooks file holding a key it does not know (`modules`; codex-rs config hook_config.rs, deny_unknown_fields, 6 Dec).
+        root = json.loads((PLUGIN / "plugin.json").read_text())
+        self.assertNotIn("hooks", root)
+        self.assertNotIn("com.openai.hooks", json.dumps(root.get("extensions", {})))
         module = (PLUGIN / "hooks" / "register.tsx").read_text()
         self.assertEqual(re.findall(r"on\('([a-z.]+)'", module), ["ui.render"])
         self.assertIn("component: 'AskUserQuestion'", module)
