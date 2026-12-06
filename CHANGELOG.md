@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.27
+
+- install page: short, readable install commands; the page-download heading and the held-command passage removed.
+
 ## 0.5.26
 
 - On Windows, set-up, updates and uninstall run their background work with no console windows, and uninstall ends
