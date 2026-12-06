@@ -448,7 +448,7 @@ class Workflows(unittest.TestCase):
             put(f"repos/{slug}/commits/{sha}/statuses?per_page=100", [])
             res = t / "temp" / "gate-results"
             safe = re.sub(r"[:/@]", "_", label)
-            for art, text in (("gate-result-aaa-a1", "all passed\n"), ("gate-result-zzz-a1", "FAILED tests/test_x.py::t\n")):
+            for art, text in (("gate-result-aaa-a1", "all passed\n"), ("gate-result-zzz-a1", "      Tests  \x1b[1m\x1b[31m2 failed\x1b[39m\x1b[22m | 3 passed\n")):
                 (res / art).mkdir(parents=True)
                 (res / art / f"{safe}.log").write_text(text)
             env = dict(os.environ, PATH=f"{t / 'bin'}{os.pathsep}{os.environ['PATH']}", GH_STANDIN=str(api),

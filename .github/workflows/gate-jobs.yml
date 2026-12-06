@@ -480,11 +480,11 @@ jobs:
             # A row in the workflow env's UNMARKED_PARTS never gets the mark: its failure may be the machine's, not the code's.
             case " ${UNMARKED_PARTS:-} " in *" $label "*) continue ;; esac
             # Every log of this row in the run's artifacts, whichever job uploaded it (an artifact's name says nothing of
-            # the job that made it): one that shows a failed test marks the row, so a clean log planted under its name
-            # hides nothing.
+            # the job that made it): one that shows a failed test (colours left out) marks the row, so a clean log
+            # planted under its name hides nothing.
             safe=$(printf '%s' "$label" | tr ':/@' '___') marked=
             for f in "$R"/gate-result-*/"$safe.log"; do
-              [ -f "$f" ] && grep -qE "$TESTFAILED" "$f" && { marked=1; break; }
+              [ -f "$f" ] && sed 's/\[[0-9;]*m//g' "$f" | grep -qE "$TESTFAILED" && { marked=1; break; }
             done
             if [ -n "$marked" ]; then
               post "gate/$GATE_REPO/testfail/$label" failure "a test failed at ${GITHUB_SHA:0:12}: fix it in a new commit"
