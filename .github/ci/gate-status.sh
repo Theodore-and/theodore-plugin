@@ -102,7 +102,7 @@ gate_green() { # <owner/repo> <repo> <sha>: exit 0, printing a run's URL, when e
 }
 # <<< gate rows
 case "${1:-}" in
-  testfailed) sed "s/$(printf '\033')\[[0-9;]*m//g" "$2" | grep -qE "$TESTFAILED" ;;
+  testfailed) sed "s/$(printf '\033')\[[0-9;]*m//g" "$2" | grep -E "$TESTFAILED" >/dev/null ;;
   required) r=$(gr_jobs_file "$2" main | gr_block REQUIRED_PARTS) && [ -n "$r" ] && printf '%s\n' "$r" ;;
   green) gate_green "$2" "${3#gate/}" "$4" ;;
   stamped-ancestor)

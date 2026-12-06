@@ -228,8 +228,8 @@ class ExitStatus(unittest.TestCase):
             self.assertTrue((parts / (part + ".testfail")).is_file(), part + ": " + done.stdout + done.stderr)
 
 
-@unittest.skipIf(os.name == "nt" or not all(shutil.which(tool) for tool in ("sh", "bash", "git", "jq")),
-                 "ci/run.sh runs on the Mac (sh, bash, git, jq)")
+@unittest.skipIf(os.name == "nt" or not all(shutil.which(tool) for tool in ("sh", "bash", "git")),
+                 "ci/run.sh runs on a POSIX host (sh, bash, git; jq, whose absence fails these tests)")
 class PoolRecords(unittest.TestCase):
     """`ci/run.sh require` takes the GitHub Actions gate's rows as records of the commit (the pool's rows) and writes the
     stamp once this Mac holds its own records of the macOS rows; a test failure the gate marked keeps it off. A row is its

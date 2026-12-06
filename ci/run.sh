@@ -141,14 +141,14 @@ run_mac() { # name platform-key arch-prefix
 # --- one platform in a container -------------------------------------------------------------------------------------
 # The prepared image every Linux job runs in: the pinned ubuntu digest with what the old runners had and the jobs use (a
 # Python to bootstrap the pinned one, curl, openssl, xz, git, one font with fontconfig: skia-canvas measures text with
-# the system's fonts, a desktop Linux always has some; tinyproxy for the network job) and the user tester. It is named
+# the system's fonts, a desktop Linux always has some; tinyproxy for the network job; jq for the gate's own tests) and the user tester. It is named
 # after its recipe and platform, built once where the job runs (this Mac's Docker or the standing machine's) and reused:
 # no apt at run time, so no mirror can hold a job; a changed recipe is a new name, so a new image by itself.
 linux_recipe() {
   cat <<DOCKER
 FROM $UBUNTU
 RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80retries && export DEBIAN_FRONTEND=noninteractive && apt-get update -qq >/dev/null \\
-  && apt-get install -y -qq --no-install-recommends python3 curl ca-certificates openssl xz-utils git fontconfig fonts-dejavu-core tinyproxy >/dev/null \\
+  && apt-get install -y -qq --no-install-recommends python3 curl ca-certificates openssl xz-utils git fontconfig fonts-dejavu-core tinyproxy jq >/dev/null \\
   && rm -rf /var/lib/apt/lists/* && useradd -m tester
 DOCKER
 }

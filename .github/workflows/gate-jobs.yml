@@ -481,10 +481,11 @@ jobs:
             case " ${UNMARKED_PARTS:-} " in *" $label "*) continue ;; esac
             # Every log of this row in the run's artifacts, whichever job uploaded it (an artifact's name says nothing of
             # the job that made it): one that shows a failed test (colours left out) marks the row, so a clean log
-            # planted under its name hides nothing.
+            # planted under its name hides nothing. grep reads to the end (no -q): an early exit would end sed with a
+            # broken pipe, which pipefail turns into "no match".
             safe=$(printf '%s' "$label" | tr ':/@' '___') marked=
             for f in "$R"/gate-result-*/"$safe.log"; do
-              [ -f "$f" ] && sed "s/$(printf '\033')\[[0-9;]*m//g" "$f" | grep -qE "$TESTFAILED" && { marked=1; break; }
+              [ -f "$f" ] && sed "s/$(printf '\033')\[[0-9;]*m//g" "$f" | grep -E "$TESTFAILED" >/dev/null && { marked=1; break; }
             done
             if [ -n "$marked" ]; then
               post "gate/$GATE_REPO/testfail/$label" failure "a test failed at ${GITHUB_SHA:0:12}: fix it in a new commit"

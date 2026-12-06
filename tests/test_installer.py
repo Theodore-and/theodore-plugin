@@ -72,9 +72,10 @@ class Installer(unittest.TestCase):
         said = "; ".join(f"{j.name}: {j.read_text(errors='replace')[:300]}" for j in sorted(jobs.glob("*.json"))) if jobs.exists() else "no job record"
         return reached, said
 
-    def wait_gone(self, path: Path, seconds: float = 30.0, output: str = "") -> float:
+    def wait_gone(self, path: Path, seconds: float = 150.0, output: str = "") -> float:
         """Wait for the folder the uninstall's cleanup removes; on failure say what is left, what the cleanup wrote and
-        what the client logged about the processes it stopped. Returns the seconds it took."""
+        what the client logged about the processes it stopped. Returns the seconds it took. The cleanup retries for up to
+        five minutes; 150 s leaves a loaded Windows machine room (30 s did not, review 4) and costs nothing when it is quick."""
         import re
         import time
         began = time.monotonic()

@@ -423,7 +423,13 @@ class Workflows(unittest.TestCase):
         rows = [l.strip().split("|") for l in re.search(r"^  JOB_ROWS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines()]
         self.assertEqual(sorted(label for _, labels in rows for label in labels.split()), sorted(block("REQUIRED_PARTS")))
 
-    @unittest.skipIf(os.name == "nt" or not all(shutil.which(t) for t in ("bash", "jq")), "the status job's lines run on the controller (bash, jq)")
+    @unittest.skipIf(os.name == "nt", "jq is in the Linux image and on the Macs; Windows hosts have none")
+    def test_jq_is_here_so_the_gates_own_tests_run(self):
+        """Review 4: with no jq in the Linux image, the gate's own tests skipped on every pool row."""
+        self.assertIsNotNone(shutil.which("jq"), "jq is missing: the gate's own tests (PoolRecords, the status job) need it")
+        self.assertIn(" jq ", (ROOT / "ci" / "run.sh").read_text().split("linux_recipe() {", 1)[1].split("DOCKER\n}", 1)[0])
+
+    @unittest.skipIf(os.name == "nt", "the status job's lines run on a POSIX controller (bash, jq: a missing jq fails here)")
     def test_a_clean_log_another_job_planted_hides_no_test_failure(self):
         """Review 3: the mark read the first <row>.log in glob order, from any artifact; a job could plant a clean one
         under another row's name. Every log of the row is read now: one that shows a failed test marks it."""
@@ -450,7 +456,7 @@ class Workflows(unittest.TestCase):
             put(f"repos/{slug}/commits/{sha}/statuses?per_page=100", [])
             res = t / "temp" / "gate-results"
             safe = re.sub(r"[:/@]", "_", label)
-            for art, text in (("gate-result-aaa-a1", "all passed\n"), ("gate-result-zzz-a1", "      Tests  \x1b[1m\x1b[31m2 failed\x1b[39m\x1b[22m | 3 passed\n")):
+            for art, text in (("gate-result-aaa-a1", "all passed\n"), ("gate-result-zzz-a1", "      Tests  \x1b[1m\x1b[31m2 failed\x1b[39m\x1b[22m | 3 passed\n" + "\x1b[32mok\x1b[39m a passing test\n" * 20000)):
                 (res / art).mkdir(parents=True)
                 (res / art / f"{safe}.log").write_text(text)
             env = dict(os.environ, PATH=f"{t / 'bin'}{os.pathsep}{os.environ['PATH']}", GH_STANDIN=str(api),
@@ -461,8 +467,12 @@ class Workflows(unittest.TestCase):
             self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
             posted = (api / "posted").read_text()
             self.assertIn(f"context=gate/plugin/testfail/{label}", posted)
+            # gate-status.sh testfailed, the local readers' form of the same test, on the same large log
+            big = res / "gate-result-zzz-a1" / f"{safe}.log"
+            for _ in range(5):
+                self.assertEqual(subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status.sh"), "testfailed", str(big)]).returncode, 0)
 
-    @unittest.skipIf(os.name == "nt" or not all(shutil.which(t) for t in ("bash", "python3")), "the index step runs on a Linux machine (bash, python3)")
+    @unittest.skipIf(os.name == "nt", "the index step runs on a Linux machine (bash, python3)")
     def test_the_index_takes_each_platforms_newest_attempt(self):
         """Review 2: after a rerun of only the failed jobs, the other platforms' bundles are in an earlier attempt."""
         jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
