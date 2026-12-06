@@ -484,7 +484,7 @@ jobs:
             # planted under its name hides nothing.
             safe=$(printf '%s' "$label" | tr ':/@' '___') marked=
             for f in "$R"/gate-result-*/"$safe.log"; do
-              [ -f "$f" ] && sed 's/\[[0-9;]*m//g' "$f" | grep -qE "$TESTFAILED" && { marked=1; break; }
+              [ -f "$f" ] && sed "s/$(printf '\033')\[[0-9;]*m//g" "$f" | grep -qE "$TESTFAILED" && { marked=1; break; }
             done
             if [ -n "$marked" ]; then
               post "gate/$GATE_REPO/testfail/$label" failure "a test failed at ${GITHUB_SHA:0:12}: fix it in a new commit"

@@ -418,6 +418,7 @@ class Workflows(unittest.TestCase):
         between = lambda t: t[t.index("# >>> gate rows"):t.index("# <<< gate rows")]
         self.assertEqual(between(script), between((ROOT / ".github" / "ci" / "gate-status.sh").read_text()))
         self.assertNotIn(".result", script)
+        self.assertIsNone(re.search(r"[\x00-\x08\x0b-\x1f\x7f]", jobs_text), "no control character (YAML refuses the whole file)")
         block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).split()
         rows = [l.strip().split("|") for l in re.search(r"^  JOB_ROWS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines()]
         self.assertEqual(sorted(label for _, labels in rows for label in labels.split()), sorted(block("REQUIRED_PARTS")))
