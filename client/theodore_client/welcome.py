@@ -1,9 +1,11 @@
 """The first words after set-up, and the Studio setting (lanes ONBOARD and L3).
 
-`welcome` is the installers' last status: a short welcome the assistant gives in the same conversation. Every welcome
-says Studio's state (on, off, or not in the plan: a sentence, never a question) and the asset packs' state (ready, or
-finishing by themselves with about how much is left), so nobody has to ask (the set-up of 24 November 2026: three
-questions in thirteen minutes). An installer run by a person, not by an assistant, ends with plain words for that
+`welcome` is the installers' last status: a short welcome the assistant gives in the same conversation, after one
+question it asks with its own question tool, unless it already asked it while the installer ran: Studio is on by
+default, keep it on? (Carl, 6 Dec 2026; a plan without Studio gets a sentence instead). The welcome says the asset
+packs' state (ready, or finishing by themselves with about how much is left), so nobody has to ask (the set-up of
+24 November 2026: three questions in thirteen minutes), and never names the person's style: a computer's first welcome
+leaves the style to be asked once at the first deck (style.mark_pending). An installer run by a person, not by an assistant, ends with plain words for that
 person and leaves the welcome owed: the first `status` or `doctor` that says OK, or the first instructions an assistant
 loads (`guide`, a skill), gives it once (`owed`, `owed_notice`). `studio [on|off]` reads or changes the account's
 Studio setting, the same one the portal's Settings switch changes (GET/PUT /v1/studio, this installation's own account
@@ -103,6 +105,16 @@ def studio_sentence(state: str | None) -> str | None:
     if state == "not_included":
         return "Studio, a deeper design pass for each slide, is not part of your Theodore plan."
     return None
+
+
+def studio_question(state: str) -> str:
+    """The one Studio question of the set-up, as the assistant asks it (header "Studio"; two options; no preference
+    needed: Studio has a default)."""
+    if state == "on":
+        return (f'header "Studio", question "Studio is on by default. Keep it on?", options "Keep it on" ({STUDIO_ON_MEANS}) '
+                f'and "Turn it off" ({STUDIO_OFF_MEANS})')
+    return (f'header "Studio", question "Studio is off for your account. Turn it on?", options "Turn it on" '
+            f'({STUDIO_ON_MEANS}) and "Keep it off" ({STUDIO_OFF_MEANS})')
 
 
 PACKS = "Its icon, flag, map and background libraries"
@@ -232,7 +244,9 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     opened = desktop.open_add_window(host, _in_code_tab())
     chats = desktop.chats_sentence(opened=opened, card=card)
 
-    lines = [WELCOME] + [line for line in (studio_sentence(studio_), packs_sentence()) if line] + [TO_START]
+    # Studio on or off is the person's own answer to one question (STUDIO_QUESTION), not a sentence of the welcome.
+    said_studio = studio_sentence(studio_) if studio_ not in ("on", "off") else None
+    lines = [WELCOME] + [line for line in (said_studio, packs_sentence()) if line] + [TO_START]
     last = []
     if not download_done and (engine_downloading or _downloading()):
         last.append("A last download finishes by itself in the next few minutes.")
@@ -245,6 +259,7 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     if chats:
         lines.append(chats)
 
+    first_set_up = not _remembered().get("given")
     give = ("give the user this welcome now, in this conversation, in at most five short lines, as written or in your "
             "own words without adding to it")
     if desktop.add_window_link() in (chats or ""):
@@ -253,8 +268,12 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
         give += ("; then, if SearchPlugins and SuggestPluginInstall are among your tools, call SearchPlugins with the "
                  "keyword Theodore and show Theodore's card with SuggestPluginInstall")
     give += "; ask nothing else"
-    studio_next = (f"; if they say they want Studio off, run {launcher} studio off ({launcher} studio on turns it back "
-                   "on); otherwise do nothing about it") if studio_ in ("on", "off") else ""
+    if studio_ in ("on", "off"):
+        give = (f"unless you already asked it in this conversation, first ask the user one question with your question tool "
+                f"where you have one (else one short message): {studio_question(studio_)}; if they choose "
+                f"{'to turn it off' if studio_ == 'on' else 'to turn it on'}, run {launcher} studio "
+                f"{'off' if studio_ == 'on' else 'on'}. Then " + give)
+    studio_next = ""
     after = (". Apart from that, run no Theodore command in this session: Codex loads Theodore's tool and permissions "
              "only when a session starts, so here each Theodore command would ask for approval; if they ask for a deck "
              "here, ask them to start a new session first") if host == "codex" else (
@@ -262,6 +281,9 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
         "/reload-plugins first, then make the deck here with Theodore's skills: Claude Code loads a plugin added during a "
         "conversation when the person types that command (where their Claude Code does not know it, a new session does "
         "the same)") if reload_ else ""
+    if first_set_up:
+        from . import style
+        style.mark_pending()        # a computer's first welcome: the style is asked once, at its first deck
     _remember({"owed": False, "given": True})
     return Status(name, summary, give + studio_next + after + ". " + CLOSING, " ".join(lines))
 

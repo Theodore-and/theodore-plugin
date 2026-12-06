@@ -1,5 +1,8 @@
 {
-  "description": "After Claude Code compacts or resumes a conversation that loaded Theodore's instructions, one paragraph saying to load them again. It reads only Theodore's own record of what it served. When the person chose to share their requests with Theodore (off unless they switch it on in Settings), each message they write is kept for Theodore, once Claude Code's own record of the conversation shows they wrote it; otherwise that hook only sees that a file is absent and ends. Theodore's own tools (its server's guide, specimen, search, list, pptx and theodore, nothing else) are allowed without a prompt in every turn: Claude Code keeps a skill's permission only for the turn that loaded it. Read, Edit and Write are also allowed for files in Theodore's home work folder and in managed deck workspaces.",
+  "description": "After Claude Code compacts or resumes a conversation that loaded Theodore's instructions, one paragraph saying to load them again. It reads only Theodore's own record of what it served. When the person chose to share their requests with Theodore (off unless they switch it on in Settings), each message they write is kept for Theodore, once Claude Code's own record of the conversation shows they wrote it; otherwise that hook only sees that a file is absent and ends. Theodore's own tools (its server's guide, specimen, search, list, pptx and theodore, nothing else) are allowed without a prompt in every turn: Claude Code keeps a skill's permission only for the turn that loaded it. Read, Edit and Write are also allowed for files in Theodore's home work folder and in managed deck workspaces. When the assistant asks the person's three style questions, Theodore's module draws two example slides above each question from pictures in the plugin; it changes no other question and sends nothing.",
+  "modules": [
+    "./register.tsx"
+  ],
   "hooks": {
     "SessionStart": [
       {

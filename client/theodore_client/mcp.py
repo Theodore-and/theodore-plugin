@@ -81,7 +81,7 @@ SILENT = False                      # Theodore's entry in an app whose account h
 CLIENT_NAME = ""                    # the client's name at initialize (clientInfo.name)
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
 DESKTOP_ACTIONS = ("begin", "guide", "specimen", "search", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
-                   "preference_list", "preference_add", "preference_remove", "check")
+                   "preference_list", "preference_add", "preference_remove", "check", "style")
 DESKTOP_DESCRIPTION = (
     "Theodore, the presentation designer this user installed. Use it when a presentation, deck or slide is asked for "
     "(to create, restructure, redesign, adapt or critique one), or when the user asks to set up or check Theodore. "
@@ -158,7 +158,8 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
                                       '(sheet); search: Theodore\'s worked slides ranked for each slide described (slides, up to 20 '
                                       'a call); report: a problem or feedback for Theodore '
                                       '(kind, title, details); preference_list, preference_add (text), preference_remove (id): '
-                                      "the user's lasting preferences; check: whether Theodore is set up on this computer. "
+                                      "the user's lasting preferences; check: whether Theodore is set up on this computer; "
+                                      'style: the style questions asked once, and with corners, fills and pictures, the answer saved. '
                                       'manual: the build instructions; run: one Theodore engine command (args, stdin, folder), '
                                       'its output and render images; read, write, edit, list: the deck\'s files (path); '
                                       'reveal: show a file in Finder or Explorer, only when the user asks.'},
@@ -180,7 +181,10 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
             "limit": {"type": "integer", "description": "read: number of lines."},
             "kind": {"type": "string", "enum": ["bug", "feedback"]}, "title": text, "details": text, "verb": text, "code": text,
             "origin": {"type": "string", "enum": ["automatic", "user_requested"]},
-            "text": text, "id": text},
+            "text": text, "id": text,
+            "corners": {"type": "string", "enum": ["soft", "sharp", "any"], "description": "style: the corners chosen (any: no preference)."},
+            "fills": {"type": "string", "enum": ["gradient", "flat", "any"], "description": "style: the fills chosen (any: no preference)."},
+            "pictures": {"type": "string", "enum": ["film", "none", "any"], "description": "style: photos with an overlay (film) or none (any: no preference)."}},
             "required": ["action"], "additionalProperties": False},
         # Not read-only: a report and a preference are written to the user's Theodore account.
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},

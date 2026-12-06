@@ -15,7 +15,9 @@ installer's are in `install/`.
   `state/share-conversations` is absent, and end. A fourth runs before a call to one of Theodore's own tools (its server's guide, specimen, search,
   list, pptx and theodore; never Bash, file edits or another server's tools) and prints that the call is allowed, so
   that they do not ask for permission again in a later turn; it starts no program, and your own deny or ask rules for
-  them still apply. There is no background service and no scheduled task. Background downloads started
+  them still apply. A drawing module (`hooks/register.tsx`) draws two example slides above each of Theodore's three
+  style questions, from the plugin's own pictures (`assets/style`); it draws above no other question, reads no other
+  file, runs no program and sends nothing. There is no background service and no scheduled task. Background downloads started
   during setup end by themselves. One helper of the engine outlives the command that started it and stops by itself:
   its own helper process (it speeds up `render` and project sync), after up to 30 idle minutes. It also stops when
   Theodore is uninstalled or its cache is cleared. On a Mac,
