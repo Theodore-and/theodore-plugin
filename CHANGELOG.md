@@ -1,5 +1,14 @@
 # Changes
 
+## 0.5.26
+
+- On Windows, set-up, updates and uninstall run their background work with no console windows, and uninstall ends
+  with one message instead of failing commands.
+- An engine or client update that was interrupted is retried instead of staying on the old version; update checks
+  time out after 20 seconds and a stalled one is noticed and restarted.
+- Plugin updates are checked per assistant and retried if an assistant still reports the old version; interrupted
+  downloads resume where they stopped.
+
 ## 0.5.25
 
 - On Windows, the installer and the skills' launchers carry their network helpers as readable text, so an assistant

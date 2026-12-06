@@ -1247,17 +1247,21 @@ DOWNLOAD_ATTEMPTS = 3
 
 
 def download(url: str, dest: Path, *, sha256: str, bearer: str | None = None, size: int | None = None,
-             progress=None, timeout: float = 60.0, redirects: bool = True) -> Path:
+             progress=None, timeout: float = 60.0, redirects: bool = True, resume: bool = False) -> Path:
     """Stream `url` to `dest` and check its sha256, fetching it afresh up to three times when the bytes that arrived do
     not match (a flaky network cuts or damages a download: ACCEPT-LOCAL2) or the connection fails on the way; then the
     last failure is raised. An answer of the service (HTTP 4xx), a file larger than published and a full disk are
-    raised at once."""
+    raised at once. Resumable downloads keep partial bytes under their expected checksum and request the remainder."""
+    if resume:
+        with contextlib.suppress(OSError):
+            if dest.is_file() and (size is None or dest.stat().st_size == size) and core.sha256_file(dest) == sha256.lower():
+                return dest
     attempt = 0
     while True:
         attempt += 1
         try:
             return _download_once(url, dest, sha256=sha256, bearer=bearer, size=size, progress=progress,
-                                  timeout=timeout, redirects=redirects)
+                                  timeout=timeout, redirects=redirects, resume=resume)
         except Status as status:
             if attempt >= DOWNLOAD_ATTEMPTS or "did not match its published checksum" not in status.summary:
                 raise
@@ -1265,7 +1269,7 @@ def download(url: str, dest: Path, *, sha256: str, bearer: str | None = None, si
         except NetworkError as error:
             if attempt >= DOWNLOAD_ATTEMPTS or error.cause not in ("NETWORK",):
                 raise
-            core.log(f"download {dest.name}: {error.detail}, attempt {attempt} of {DOWNLOAD_ATTEMPTS}; fetching it again")
+            core.log(f"download {dest.name}: {error.detail}, attempt {attempt} of {DOWNLOAD_ATTEMPTS}; retrying")
         try:
             quick = core.is_loopback_api()
         except core.Status:                 # the installer's plugin step runs before any launcher.json exists
@@ -1274,47 +1278,90 @@ def download(url: str, dest: Path, *, sha256: str, bearer: str | None = None, si
 
 
 def _download_once(url: str, dest: Path, *, sha256: str, bearer: str | None = None, size: int | None = None,
-                   progress=None, timeout: float = 60.0, redirects: bool = True) -> Path:
+                   progress=None, timeout: float = 60.0, redirects: bool = True, resume: bool = False) -> Path:
     """Stream `url` to `dest` and check its sha256. A mismatch deletes the file and raises SETUP_FAILED."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(dest.name + ".part")
+    resume = resume and re.fullmatch(r"[0-9a-fA-F]{64}", sha256) is not None
+    part = dest.with_name(f"{sha256.lower()}.part" if resume else dest.name + ".part")
     hdrs = {"User-Agent": core.user_agent()}
     if bearer and may_carry_bearer(url):        # a URL off the API origin is fetched without the credential
         hdrs["Authorization"] = f"Bearer {bearer}"
-    req = urllib.request.Request(url, headers=hdrs)
     digest, done = hashlib.sha256(), 0
     bound = size or DOWNLOAD_LIMIT
     try:
-        with _exchange(req, timeout, False, redirects, max(bound, network_diagnosis.PREFIX_LIMIT), expected="binary") as resp, \
-                open(part, "wb") as out:
+        if resume and part.is_file():
+            with part.open("rb") as kept:
+                done = os.fstat(kept.fileno()).st_size
+                if 0 < done <= bound:
+                    digest = hashlib.file_digest(kept, "sha256")
+            if 0 < done <= bound and (size is None or done == size) and digest.hexdigest() == sha256.lower():
+                core.replace(part, dest)
+                return dest
+            if done >= bound:
+                _unlink(part)
+                digest, done = hashlib.sha256(), 0
+            if done:
+                hdrs["Range"] = f"bytes={done}-"
+        req = urllib.request.Request(url, headers=hdrs)
+        with _exchange(req, timeout, False, redirects, max(bound, network_diagnosis.PREFIX_LIMIT), expected="binary") as resp:
             url = resp.target_url
+            if resp.status == 416 and done:
+                _unlink(part)
+                raise NetworkError("the server rejected the saved download range")
             if not 200 <= resp.status < 300:
                 raw = _read_bounded(resp, ERROR_LIMIT, url, resp.status, "binary", authenticated="Authorization" in hdrs)
                 error = _api_error(resp.status, raw, resp.headers, "Authorization" in hdrs, url, bearer)
                 raise ApiError(error.http_status, error.code, "", error.retry_after, well_formed=error.well_formed)
             server = getattr(resp, "proxy_server", "")
             _check_response(url, resp.status, resp.headers, None, "binary", server)
-            block = resp.read(network_diagnosis.PREFIX_LIMIT)
-            _check_response(url, resp.status, resp.headers, block, "binary", server)
-            total = size or int(resp.headers.get("Content-Length") or 0)
-            while block:
-                if done + len(block) > bound:         # longer than published: refused, not read further
-                    out.close()
+            declared = str(resp.headers.get("Content-Length") or "")
+            length = int(declared) if declared.isdecimal() else 0
+            if resp.status == 206:
+                match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", resp.headers.get("Content-Range") or "")
+                begin, end, total = map(int, match.groups()) if match else (0, 0, 0)
+                if not done or begin != done or not begin <= end < total or total > bound or (size and total != size) \
+                        or (length and length != end - begin + 1):
                     _unlink(part)
-                    raise setup_failed("HASH_MISMATCH", f"{dest.name} is larger than its published size")
-                out.write(block)
-                digest.update(block)
-                done += len(block)
-                if progress and total:
-                    progress(done * 100.0 / total)
-                block = resp.read(min(1 << 18, bound + 1 - done))
-    except (ApiError, TooLarge, NetworkError):
+                    raise NetworkError("the server returned an invalid download range")
+            else:
+                # Servers that ignore Range send the whole file. Replace the prefix and verify that file normally.
+                digest, done = hashlib.sha256(), 0
+                total = size or length
+            read = getattr(resp, "read1", resp.read) if resume else resp.read
+            with part.open("ab" if done else "wb") as out:
+                block = read(network_diagnosis.PREFIX_LIMIT)
+                if not done:
+                    _check_response(url, resp.status, resp.headers, block, "binary", server)
+                while block:
+                    if done + len(block) > bound:
+                        out.close()
+                        _unlink(part)
+                        raise setup_failed("HASH_MISMATCH", f"{dest.name} is larger than its published size")
+                    out.write(block)
+                    digest.update(block)
+                    done += len(block)
+                    if progress and total:
+                        progress(done * 100.0 / total)
+                    block = read(min(1 << 18, bound + 1 - done))
+            if resume and total and done < total:
+                raise NetworkError(f"the download ended at {done} of {total} bytes")
+    except (ApiError, TooLarge):
         _unlink(part)
         raise
+    except NetworkError as exc:
+        if not resume or exc.cause != "NETWORK":
+            _unlink(part)
+        raise
+    except http.client.IncompleteRead as exc:
+        if not resume:
+            _unlink(part)
+        raise _network_error(exc, url) from None
     except OSError as exc:
-        _unlink(part)
         if isinstance(exc, (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ssl.SSLError)):
+            if not resume:
+                _unlink(part)
             raise _network_error(exc, url) from None
+        _unlink(part)
         raise setup_failed("DISK", f"could not write {dest.name}: {exc}") from None
     if digest.hexdigest() != sha256.lower():
         _unlink(part)

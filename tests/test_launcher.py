@@ -1750,12 +1750,53 @@ def windows_processes(command, env: dict, cwd: str, timeout: float = 180) -> tup
     try:
         if not kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(proc._handle))):
             raise unittest.SkipTest(f"this test runner cannot place a process in a job (error {kernel32.GetLastError()})")
+        # Which programs ran in the job, for a failure message: the job's live process list, read every few
+        # milliseconds while the command runs (a process that starts and ends between two reads can be missed).
+        import threading
+        seen: dict[int, str] = {}
+        done = threading.Event()
+
+        class IdList(ctypes.Structure):
+            _fields_ = [("Assigned", wintypes.DWORD), ("Listed", wintypes.DWORD), ("Ids", ctypes.c_size_t * 64)]
+
+        def watch():
+            while not done.is_set():
+                ids = IdList()
+                if kernel32.QueryInformationJobObject(wintypes.HANDLE(job), 3, ctypes.byref(ids), ctypes.sizeof(ids), None):
+                    for pid in ids.Ids[:ids.Listed]:
+                        if pid and pid not in seen:
+                            handle = kernel32.OpenProcess(0x1000, False, int(pid))
+                            name = "?"
+                            if handle:
+                                size = wintypes.DWORD(1024)
+                                buffer = ctypes.create_unicode_buffer(size.value)
+                                if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                                    name = buffer.value.rsplit("\\", 1)[-1]
+                                # Its command line (ProcessCommandLineInformation, 60): a UNICODE_STRING, then its text.
+                                need = wintypes.ULONG(0)
+                                raw = ctypes.create_string_buffer(65536)
+                                if ntdll.NtQueryInformationProcess(wintypes.HANDLE(handle), 60, raw, len(raw), ctypes.byref(need)) == 0:
+                                    length = int.from_bytes(raw.raw[0:2], "little")
+                                    address = int.from_bytes(raw.raw[8:16], "little") if ctypes.sizeof(ctypes.c_void_p) == 8 else int.from_bytes(raw.raw[4:8], "little")
+                                    if length and address:
+                                        name += " [" + ctypes.wstring_at(address, length // 2)[:300] + "]"
+                                kernel32.CloseHandle(handle)
+                            seen[int(pid)] = name
+                done.wait(0.002)
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
         ntdll.NtResumeProcess(wintypes.HANDLE(int(proc._handle)))
-        out, err = proc.communicate(timeout=timeout)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        finally:
+            done.set()
+            watcher.join(5)
         info = Accounting()
         kernel32.QueryInformationJobObject(wintypes.HANDLE(job), 1, ctypes.byref(info), ctypes.sizeof(info), None)
-        return int(info.TotalProcesses), subprocess.CompletedProcess(command, proc.returncode, out.decode("utf-8", "replace"),
-                                                                     err.decode("utf-8", "replace"))
+        result = subprocess.CompletedProcess(command, proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+        result.process_names = [seen[pid] for pid in sorted(seen)]
+        return int(info.TotalProcesses), result
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -1961,7 +2002,14 @@ class HotPath(LauncherCase):
         count, result = windows_processes(cmd_command(str(folder / "theodore.cmd"), "version"), env, str(fresh.tmp))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("theodore client", result.stdout)
-        self.assertLessEqual(count, 3, f"processes started through the batch short command: {count}")
+        if count > 3:
+            jobs = fresh.home / "state" / "jobs"
+            records = {p.name: p.read_text(errors="replace")[:400] for p in jobs.glob("*.json")} if jobs.exists() else {}
+            update = (fresh.home / "state" / "update.json")
+            self.fail(f"processes started through the batch short command: {count} > 3\n"
+                      + "\n".join(f"  {line}" for line in getattr(result, "process_names", [])) + "\n"
+                      f"update.json: {update.read_text(errors='replace')[:1500] if update.exists() else '(none)'}\n"
+                      f"jobs: {json.dumps(records, indent=1)}")
         bash = shutil.which("bash")
         if bash:
             script = str(folder / "theodore").replace("\\", "/")

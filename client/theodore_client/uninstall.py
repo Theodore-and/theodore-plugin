@@ -213,14 +213,14 @@ def _same_process(pid: int, started: float | None) -> bool:
     return started is not None and now is not None and abs(now - started) <= core.START_TOLERANCE
 
 
-def _stop_theodore_processes(wait: float = 15.0) -> list[int]:
+def _stop_theodore_processes(wait: float = 15.0, *, scan: bool = True) -> list[int]:
     """Stop Theodore's own processes and the processes they started (on Windows the whole tree: a download or an
     unpacker holds files in the folder, and Windows cannot delete a file in use), then wait until they are gone. On
     Windows also every process running a program from inside Theodore's folder (the launcher's bootstrap has no pid
     record there), each logged. A process is stopped by force only while it is still the one chosen."""
     chosen = _theodore_pids()
     pids = list(chosen)
-    for pid in _processes_in_folder(core.home().root):
+    for pid in (_processes_in_folder(core.home().root) if scan else []):
         if pid not in chosen:
             pids.append(pid)
             chosen[pid] = core.process_facts(pid)[1]
@@ -246,10 +246,11 @@ def _stop_theodore_processes(wait: float = 15.0) -> list[int]:
 def _stop_all_theodore_processes() -> list[int]:
     """_stop_theodore_processes until a pass finds none left: a job can start another as it is stopped (the due update
     check a command started starts the packs download), and that one, recorded after the first pass read the records,
-    went on writing into the folder the uninstall removed (packs/ and state/ left, 29 Nov). At most four passes."""
+    went on writing into the folder the uninstall removed (packs/ and state/ left, 29 Nov). At most four passes, with
+    the WMI scan on the first pass only."""
     stopped = _stop_theodore_processes()
     for _ in range(3):
-        more = _stop_theodore_processes(wait=5.0)
+        more = _stop_theodore_processes(wait=5.0, scan=False)
         if not more:
             break
         stopped += more
@@ -279,8 +280,9 @@ CLEANUP_VARS = ("THEODORE_CLEANUP_ROOT", "THEODORE_CLEANUP_RESULT", "THEODORE_CL
                 "THEODORE_CLEANUP_KEEP")
 
 
-def _cleanup_script(names: list[str], keep_specimen_record: bool) -> str:
-    """The cleanup batch file: ASCII only, every path read from CLEANUP_VARS. With the argument "probe" it only answers
+def _cleanup_script(names: list[str], keep_specimen_record: bool, shim_count: int = 0) -> str:
+    """The cleanup batch file: ASCII only, with installation and shim paths supplied through the environment.
+    With the argument "probe" it only answers
     whether it sees the marker in Theodore's folder (exit 0) or not (exit 3), and touches nothing.
 
     Each folder is first renamed to <name>.removing-<random> (one quick step in the same folder), then removed under
@@ -301,8 +303,15 @@ def _cleanup_script(names: list[str], keep_specimen_record: bool) -> str:
     lines = ["@echo off", "setlocal enableextensions disabledelayedexpansion",
              'if /i "%~1"=="probe" goto probe', "set N=0", "set STOP=",
              # A few seconds first: the launcher that called the client reads its own file to its end once it exits.
-             "ping -n 3 127.0.0.1 >nul", ":again",
-             f"if not exist {marker} goto stopped"]
+             "ping -n 3 127.0.0.1 >nul"]
+    for i in range(shim_count):
+        shim = f'"%THEODORE_CLEANUP_SHIM_{i}%"'
+        saved = f'"%THEODORE_CLEANUP_WORK%\\shim-{i}.cmd"'
+        # Compare with the owned shim we found before waiting. A replacement at that path belongs to its writer.
+        lines += [f'del /f /q {safe} >nul 2>&1', f'if not exist {marker} goto stopped',
+                  f'"%SystemRoot%\\System32\\fc.exe" /b {shim} {saved} >nul 2>&1',
+                  f'if not errorlevel 1 if exist {marker} del /f /q {shim} >nul 2>&1']
+    lines += [":again", f"if not exist {marker} goto stopped"]
     for name in names:
         lines.append("call :keep_state" if name == "state" and keep_specimen_record else f"call :take {name}")
     # Nothing a new installation writes is touched from here to the next pass: the answer is there meanwhile.
@@ -321,11 +330,10 @@ def _cleanup_script(names: list[str], keep_specimen_record: bool) -> str:
               # Stopped: the answer for whoever stopped it, then what this cleanup renamed goes (it is nobody's now).
               ":stopped", f'>>"{result}" echo stopped: a new installation started in the folder', f"type nul >{safe} 2>nul"]
     lines += sweep
-    # The result is kept five minutes for whoever wants to confirm, then this folder goes too: nothing is left.
     # Out of its own folder first: a process's current folder cannot be removed, so the empty
     # %TEMP%\theodore-uninstall-<random> stayed after every uninstall (WINDOWS, W-12). The `cd` comes after `(goto)` on the
     # same line: ending the batch ends its setlocal, which puts the folder it saved (this one) back as the current one.
-    lines += [":end", "ping -n 301 127.0.0.1 >nul",
+    lines += [":end",
               '(goto) 2>nul & cd /d "%THEODORE_CLEANUP_WORK%\\.." & rmdir /s /q "%THEODORE_CLEANUP_WORK%"',
               ":probe", f"if not exist {marker} exit /b 3", 'if not exist "%THEODORE_CLEANUP_SCRIPT%" exit /b 4', "exit /b 0",
               # One of Theodore's folders (%1): renamed, then removed under its new name in the sweep; in place only
@@ -352,7 +360,7 @@ def _cmd_line(cmd: str, probe: bool = False) -> str:
     return f'"{cmd}" /d /v:off /c ""%THEODORE_CLEANUP_SCRIPT%"{" probe" if probe else ""}"'
 
 
-def _windows_cleanup(root: Path, names: list[str], keep_specimen_record: bool) -> Path | None:
+def _windows_cleanup(root: Path, names: list[str], keep_specimen_record: bool, shims: list[Path] | None = None) -> Path | None:
     """Delete Theodore's folders after this process ends (its Python runs from inside them): a script in a private
     temporary folder, started outside this console's job (a closed console or SSH session does not stop it), retries
     every second for up to five minutes while Windows releases the last files, then writes its result beside it and
@@ -367,17 +375,27 @@ def _windows_cleanup(root: Path, names: list[str], keep_specimen_record: bool) -
     marker = root / UNINSTALL_MARKER
     core.write_atomic(marker, f"{os.getpid()}\n", 0o644)
     script = work / "cleanup.cmd"
-    script.write_bytes(_cleanup_script(names, keep_specimen_record).encode("ascii"))
     values = {"THEODORE_CLEANUP_ROOT": str(root).rstrip("\\/"), "THEODORE_CLEANUP_RESULT": str(result),
               "THEODORE_CLEANUP_WORK": str(work), "THEODORE_CLEANUP_SCRIPT": str(script),
               "THEODORE_CLEANUP_KEEP": specimens.registry().name}
+    shim_count = 0
+    for path in shims or ():
+        try:
+            original = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        if core.SHIM_MARK.encode("utf-8") in original[:400]:
+            (work / f"shim-{shim_count}.cmd").write_bytes(original)
+            values[f"THEODORE_CLEANUP_SHIM_{shim_count}"] = str(path)
+            shim_count += 1
+    script.write_bytes(_cleanup_script(names, keep_specimen_record, shim_count).encode("ascii"))
     env = {**os.environ, **values}
     system32 = os.path.join(os.environ.get("SystemRoot") or "C:" + os.sep + "Windows", "System32")
     cmd = os.path.join(system32, "cmd.exe")
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "cwd": str(work.parent), "env": env}
     # First the same script, the same way, asked only whether it sees the folder: what it sees is what it deletes.
     try:
-        seen = subprocess.run(_cmd_line(cmd, probe=True), creationflags=0x08000000, timeout=60, **quiet).returncode
+        seen = subprocess.run(_cmd_line(cmd, probe=True), creationflags=core.CREATE_NO_WINDOW, timeout=60, **quiet).returncode
     except (OSError, subprocess.SubprocessError) as exc:
         seen = f"{exc.__class__.__name__}: {exc}"
     if seen != 0:
@@ -387,9 +405,8 @@ def _windows_cleanup(root: Path, names: list[str], keep_specimen_record: bool) -
         core.remove_tree(work)
         return None
     command = _cmd_line(cmd)
-    detached, new_group, no_window, breakaway = 0x00000008, 0x00000200, 0x08000000, 0x01000000
     try:                                    # outside this console's job object, when the job allows it
-        subprocess.Popen(command, creationflags=detached | new_group | no_window | breakaway, **quiet)
+        subprocess.Popen(command, creationflags=core.HIDDEN_PROCESS_GROUP | core.CREATE_BREAKAWAY_FROM_JOB, **quiet)
         return result
     except OSError:
         pass
@@ -409,10 +426,12 @@ def _windows_cleanup(root: Path, names: list[str], keep_specimen_record: bool) -
         os.environ["THEODORE_CLEANUP"], os.environ["THEODORE_CLEANUP_DIR"] = launch, str(work)
         code, _out = host_commands._run(
             [ps, "-NoProfile", "-NonInteractive", "-Command",
+             "$ErrorActionPreference = 'Stop'; $startup = New-CimInstance -ClassName Win32_ProcessStartup "
+             "-ClientOnly -Property @{ShowWindow=[uint16]0}; "
              "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:THEODORE_CLEANUP; "
-             "CurrentDirectory=$env:THEODORE_CLEANUP_DIR}; exit $r.ReturnValue"], timeout=60)
+             "CurrentDirectory=$env:THEODORE_CLEANUP_DIR; ProcessStartupInformation=$startup}; exit $r.ReturnValue"], timeout=60)
     if code != 0:
-        subprocess.Popen(command, creationflags=detached | new_group | no_window, **quiet)
+        subprocess.Popen(command, creationflags=core.HIDDEN_PROCESS_GROUP, **quiet)
     return result
 
 
@@ -439,13 +458,25 @@ def _uninstall(keep_hosts: bool) -> int:
     home = core.home()
     left: list[str] = []
     edits: list[str] = []
+    shims: list[Path] | None = [] if core.IS_WINDOWS else None
+
+    @contextlib.contextmanager
+    def step(name: str):
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            core.log(f"uninstall: {name} took {time.monotonic() - started:.2f}s")
+
     from .service import control            # the service and its workers first: they hold the runtime and engines
-    with contextlib.suppress(Exception):
+    with step("stop service"), contextlib.suppress(Exception):
         core.log(f"uninstall: Theodore's service: {control.stop_service()}")
-    stopped = _stop_all_theodore_processes()
+    with step("stop background processes"):
+        stopped = _stop_all_theodore_processes()
     if stopped:
         core.log(f"uninstall: stopped Theodore's own processes {stopped}")
-    released = account.release_installation()
+    with step("release sign-in"):
+        released = account.release_installation()
     sign_in = ""
     release_help = ""
     if released is True:
@@ -455,26 +486,32 @@ def _uninstall(keep_hosts: bool) -> int:
         sign_in = " This computer's sign-in could not be released on Theodore's side."
         release_help = (f" Remove this computer under Computers and assistants in your Theodore account settings "
                         f"({core.site_url(account.COMPUTERS_PAGE)}), or contact {account.SUPPORT_EMAIL}.")
-    if not credentials.delete():
-        left.append(f"the sign-in item in the login keychain (service {credentials.SERVICE})")
+    with step("clear local sign-in"):
+        if not credentials.delete():
+            left.append(f"the sign-in item in the login keychain (service {credentials.SERVICE})")
+        elif core.IS_WINDOWS:
+            sign_in = " Local sign-in cleared." + sign_in
     notes: list[str] = []
-    if not keep_hosts:
-        notes = host_commands._unregister_hosts(core.host_executable("claude"), core.host_executable("codex"), left, edits)
-    else:
-        host_commands._take_back_instructions(left)           # its record goes with state/: the block cannot be left without it
-    for cache in host_commands._render_cache_dirs():
-        core.remove_tree(cache)
-        if cache.exists():
-            left.append(f"the render cache {cache}")
+    with step("remove host registrations and instructions"):
+        if not keep_hosts:
+            notes = host_commands._unregister_hosts(core.host_executable("claude"), core.host_executable("codex"), left, edits, shims)
         else:
-            _drop_empty_cache_parent(cache)
-    old_caches = _remove_old_engine_caches(left)
+            host_commands._take_back_instructions(left, edits)   # its record goes with state/
+    with step("remove caches and temporary files"):
+        for cache in host_commands._render_cache_dirs():
+            core.remove_tree(cache)
+            if cache.exists():
+                left.append(f"the render cache {cache}")
+            else:
+                _drop_empty_cache_parent(cache)
+        old_caches = _remove_old_engine_caches(left)
+        temp = _remove_engine_temp(left)
     if old_caches:
         edits.append(f"the engine's former caches were removed ({', '.join(old_caches)})")
-    temp = _remove_engine_temp(left)
     if temp:
         edits.append(f"the engine's profile and lock files were removed from the temporary folder ({', '.join(temp)})")
-    specimens_left = specimens.sweep(everything=True)
+    with step("remove specimen folders"):
+        specimens_left = specimens.sweep(everything=True)
     for folder in specimens_left:
         left.append(f"the specimen folder {folder} (its record is kept in {specimens.registry()}; running uninstall again retries it)")
     root = home.root
@@ -482,26 +519,29 @@ def _uninstall(keep_hosts: bool) -> int:
     if core.IS_WINDOWS:  # the running interpreter lives inside the folder: a cleanup deletes it after this process ends
         # Everything this process does not run from goes now; its own Python (runtime), its code (client) and the
         # launcher that called it (bin) go a moment after it exits.
-        for name in core.OWNED:
-            if name in ("runtime", "client", "bin") or (name == "state" and specimens_left):
-                continue
-            core.remove_tree(root / name)
-        # What an earlier cleanup renamed and could not finish removing (a reboot in between) goes too (0.4.32).
-        for left_over in (root.glob(f"*{REMOVING}*") if root.is_dir() else []):
-            core.remove_tree(left_over)
+        with step("remove installation files"):
+            for name in core.OWNED:
+                if name in ("runtime", "client", "bin") or (name == "state" and specimens_left):
+                    continue
+                core.remove_tree(root / name)
+            # What an earlier cleanup renamed and could not finish removing (a reboot in between) goes too (0.4.32).
+            for left_over in (root.glob(f"*{REMOVING}*") if root.is_dir() else []):
+                core.remove_tree(left_over)
         names = list(core.OWNED)        # each guarded by "if exist" in the script: a folder written meanwhile (a log) goes too
-        pending = any((root / x).exists() for x in names) or (root.is_dir() and any(root.glob(f"*{REMOVING}*")))
+        pending = bool(shims) or any((root / x).exists() for x in names) or (root.is_dir() and any(root.glob(f"*{REMOVING}*")))
         if not pending and root.is_dir() and not any(root.iterdir()):
             # A partial install, or a client run from elsewhere, can leave only the directory itself.
             with contextlib.suppress(OSError):
                 root.rmdir()
             pending = root.exists()       # Windows can hold the directory open until this process exits
-        result = _windows_cleanup(root, names, bool(specimens_left)) if pending else None
+        result = None
+        if pending:
+            with step("schedule Windows cleanup"):
+                result = _windows_cleanup(root, names, bool(specimens_left), shims=shims)
         if pending and result is None:      # the cleanup could not see the folder: it stays, and is named as left
             left.append(f"Theodore's folder {root} (nothing of Theodore runs any more; it can be deleted by hand)")
-        what = (f"its folder {root} is deleted by a cleanup that starts when this command ends (Theodore's own processes are "
-                f"stopped; it retries every second for up to five minutes while Windows releases the last files; its result is written to "
-                f"{result} for five minutes)") if result else (f"{root} was deleted" if not pending else "its other files were deleted")
+            left.extend(f"the short command {path}" for path in shims or ())
+        what = "automatic folder cleanup was scheduled" if result else (f"{root} was deleted" if not pending else "its other files were deleted")
         what += (f"; {'; '.join(edits)}" if edits else "") + (f"; left as they are: {'; '.join(notes)}" if notes else "")
         if left:
             print(f"THEODORE RETRY: {what}, and these still need to be removed: {'; '.join(left)}.{sign_in}\n"
@@ -511,11 +551,10 @@ def _uninstall(keep_hosts: bool) -> int:
                   "Your decks were not touched.",
                   flush=True)
             return 75
+        cleanup_note = " The folder disappears on its own, usually within a minute." if result else ""
         print(f"THEODORE OK: Theodore was removed from this computer ({what}).{sign_in}\n"
-              f"NEXT:{release_help} If {root} is still there after two minutes, it can be deleted by hand: nothing of "
-              "Theodore runs any more. Deck workspaces keep a small .pptx-state/theodore-engine.json file; it is harmless.\n"
-              f"TELL THE USER: Theodore is uninstalled. Its folder disappears within a minute or two.{sign_in}{release_help} "
-              "Your decks and workspaces were not touched.",
+              f"NEXT: nothing to check.{cleanup_note}{release_help}\n"
+              f"TELL THE USER: Theodore is uninstalled. Start a new Claude Code session.{sign_in}{release_help}",
               flush=True)
         return 0
     else:
