@@ -1270,6 +1270,11 @@ def setup_job() -> int:
                 core.log(f"setup: engine not installed yet: {getattr(exc, 'summary', None) or getattr(exc, 'message', exc)}")
                 if isinstance(exc, install.EngineError):
                     file_internal_report(f"the engine could not be installed: {core.scrub_secrets(str(exc))[:300]}", "setup")
+        else:
+            # Not signed in: the channel check can only answer SIGN_IN_REQUIRED, which it records as an attempt. Record
+            # it here, as the check would have: the command that started this setup skipped the check while setup ran,
+            # and the next command must not start one only to be refused (tests.test_launcher HotPath on Windows).
+            install.save_update_state(last_attempt=int(core.now()))
         job.finish()
         return 0
     except Status as status:

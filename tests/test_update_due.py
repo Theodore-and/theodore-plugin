@@ -350,5 +350,22 @@ class WindowsJobRecords(HomeCase):
             with mock.patch.object(core, "_windows_process_facts", return_value=("C:\\other\\app.exe", 2000.0)):
                 self.assertFalse(job.alive(), "the PID now belongs to another process")
 
+
+class SetupBeforeSignIn(HomeCase):
+    """0.5.26: on a fresh home the first command starts setup and skips the check while setup runs. Setup before sign-in
+    records the attempt, as the check would (it can only answer SIGN_IN_REQUIRED), so the next command starts no check
+    job (on Windows that job was the extra process tests.test_launcher HotPath counted)."""
+
+    def test_setup_without_sign_in_leaves_the_check_not_due(self):
+        self.assertTrue(install.update_due())
+        with mock.patch.object(install, "install_runtime"), mock.patch.object(install, "compile_client"), \
+                mock.patch.object(account, "import_pending_activation"), mock.patch.object(credentials, "load", return_value=None), \
+                mock.patch.object(commands.Job, "begin"), mock.patch.object(commands.Job, "finish"):
+            self.assertEqual(commands.setup_job(), 0)
+        self.assertFalse(install.update_due())
+        with mock.patch.object(install.Job, "spawn") as spawn:
+            self.assertFalse(install.check_updates_when_due())
+        spawn.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
