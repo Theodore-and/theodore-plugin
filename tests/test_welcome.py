@@ -67,6 +67,8 @@ WELCOME = ("Welcome to Theodore: it is set up and signed in on this computer, an
            "with it, as PowerPoint files.")
 STUDIO_ON = "Studio is on: each slide gets a deeper design pass, which uses more of your AI plan."
 STUDIO_OFF = "Studio is off: slides get a simpler design pass that uses less of your AI plan."
+STUDIO_ASK = ('NEXT: unless you already asked it in this conversation, first ask the user one question with your question '
+              'tool where you have one (else one short message): header "Studio", question "Studio is on by default. Keep it on?"')
 PACKS_READY = "Its icon, flag, map and background libraries are ready."
 # An assistant runs the installer (Claude Code sets these for the commands it runs); a person's terminal has neither.
 ASSISTANT = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-loaded"}
@@ -88,9 +90,9 @@ class Welcome(ClientCase):
         _f, nxt, tell = self.assertStatus(self.welcome(), "OK", 0)
         text = tell.removeprefix("TELL THE USER: ")
         self.assertTrue(text.startswith(WELCOME), text)
-        self.assertIn(STUDIO_ON, text)
+        self.assertNotIn("Studio", text, "Studio is the person's own answer to one question, not a sentence (Carl, 6 Dec)")
         self.assertIn(PACKS_READY, text)
-        self.assertNotIn("?", text, "a state, never a question (24 Nov: he asked 'can you turn studio on?' 10 s later)")
+        self.assertNotIn("?", text, "the welcome itself asks nothing")
         self.assertTrue(text.endswith("To use it in this session, type /reload-plugins first: it loads Theodore here."),
                         "Claude Code: the first deck in the same session, once /reload-plugins has loaded the plugin")
         self.assertNotIn("quit the app", text, "the app's chats only when the user asks")
@@ -98,15 +100,17 @@ class Welcome(ClientCase):
         self.assertNotRegex(text, NO_TIME_CLAIM)
         self.assertLessEqual(len(text), 600)
         self.assertIn("at most five short lines", nxt)
-        self.assertIn("if they say they want Studio off, run", nxt)
-        self.assertIn("studio off", nxt)
+        self.assertTrue(nxt.startswith(STUDIO_ASK), nxt)
+        self.assertIn('if they choose to turn it off, run', nxt)
+        self.assertIn("studio off. Then give the user this welcome now", nxt)
+        self.assertTrue(self.state("state/style.json")["pending"], "a first welcome leaves the style to the first deck")
         self.assertTrue(nxt.endswith(". This welcome is your whole closing message: say nothing about permissions, settings or "
                                      "uninstalling unless the user asks."), nxt)
-        _f, _n, again = self.assertStatus(self.welcome(), "OK", 0)       # set up again: the state is said again
-        self.assertIn(STUDIO_ON, again)
+        _f, again, _t = self.assertStatus(self.welcome(), "OK", 0)       # set up again: the question is asked again
+        self.assertTrue(again.startswith(STUDIO_ASK), again)
 
     def test_studio_off_not_in_the_plan_or_not_readable(self):
-        for answer, said in (({"studio_enabled": False, "included": True, "available": True}, STUDIO_OFF),
+        for answer, said in (({"studio_enabled": False, "included": True, "available": True}, None),
                              ({"studio_enabled": True, "included": False, "available": True},
                               "Studio, a deeper design pass for each slide, is not part of your Theodore plan."),
                              ({"studio_enabled": True, "included": True, "available": False}, None),
@@ -117,7 +121,11 @@ class Welcome(ClientCase):
                 self.assertIn(said, tell, answer)
             else:
                 self.assertNotIn("Studio", tell, answer)
-            self.assertEqual("studio off" in nxt, bool(answer and answer["included"] and answer["available"]), (answer, nxt))
+            asked = bool(answer and answer["included"] and answer["available"])
+            self.assertEqual(" studio o" in nxt, asked, (answer, nxt))
+            if asked and not answer["studio_enabled"]:
+                self.assertIn('question "Studio is off for your account. Turn it on?"', nxt)
+                self.assertIn("studio on. Then give", nxt)
             self.assertIn(PACKS_READY, tell)
 
     def test_packs_still_downloading_say_about_how_much_is_left(self):
@@ -148,7 +156,7 @@ class Welcome(ClientCase):
         first, nxt, tell = self.assertStatus(self.client("doctor", env=ASSISTANT), "OK", 0)
         self.assertIn("Set-up is finished.", first)
         self.assertTrue(tell.startswith("TELL THE USER: " + WELCOME), tell)
-        self.assertIn(STUDIO_ON, tell)
+        self.assertTrue(nxt.startswith(STUDIO_ASK), nxt)
         self.assertFalse(self.state("state/welcome.json")["owed"])
         _f, _n, tell = self.assertStatus(self.client("status", env=ASSISTANT), "OK", 0)
         self.assertEqual(tell, f"TELL THE USER: Theodore is ready. {STUDIO_ON} {PACKS_READY}")
@@ -264,9 +272,10 @@ class WelcomeAfterSignInByLink(ClientCase):
                          "the engine is installed: no set-up job is started")
         self.assertIn("this computer is signed in to Theodore", first)
         self.assertTrue(tell.startswith("TELL THE USER: " + WELCOME), tell)
-        self.assertIn(STUDIO_ON, tell)
+        self.assertNotIn("Studio", tell)
         self.assertNotIn("A last download", tell)
-        self.assertTrue(nxt.startswith("NEXT: give the user this welcome now, in this conversation, in at most five short lines"), nxt)
+        self.assertTrue(nxt.startswith(STUDIO_ASK), nxt)
+        self.assertIn("Then give the user this welcome now, in this conversation, in at most five short lines", nxt)
         self.assertTrue(nxt.endswith("This welcome is your whole closing message: say nothing about permissions, settings or "
                                      "uninstalling unless the user asks."), nxt)
         state = self.state("state/welcome.json")
@@ -287,7 +296,7 @@ class WelcomeAfterSignInByLink(ClientCase):
         self.assertIn("Set-up is finished.", first)
         self.assertTrue(tell.startswith("TELL THE USER: " + WELCOME), tell)
         self.assertNotIn("A last download", tell)
-        self.assertTrue(nxt.startswith("NEXT: give the user this welcome now"), nxt)
+        self.assertTrue(nxt.startswith(STUDIO_ASK), nxt)
         state = self.state("state/welcome.json")
         self.assertTrue(state["given"])
         self.assertFalse(state["owed"])

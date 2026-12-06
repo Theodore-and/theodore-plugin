@@ -130,9 +130,13 @@ class Stubs(unittest.TestCase):
 
     def test_no_instruction_text_or_engine_code_is_in_the_repository(self):
         for path in repo_files(PLUGIN):
-            self.assertNotIn(path.suffix, (".py", ".js", ".mjs", ".ps1"), f"{path}: the plugin carries no program but the launcher")
+            self.assertNotIn(path.suffix, (".py", ".js", ".mjs", ".ps1", ".ts", ".jsx"), f"{path}: the plugin carries no program but the launcher")
+            # and Claude Code's drawing module for the style questions, which runs in Claude Code's own sandbox (no Node, no
+            # process, no network): hooks/register.tsx alone (test_the_one_hook_… holds what it may call)
+            if path.suffix == ".tsx":
+                self.assertEqual(path, PLUGIN / "hooks" / "register.tsx")
         self.assertEqual(sorted(p.name for p in PLUGIN.iterdir()),
-                         [".claude-plugin", ".mcp.json", "LICENSE", "README.md", "agents", "hooks", "logo.png", "mcp.json", "plugin.json", "scripts", "skills"])
+                         [".claude-plugin", ".mcp.json", "LICENSE", "README.md", "agents", "assets", "hooks", "logo.png", "mcp.json", "plugin.json", "scripts", "skills"])
         # The native front's command (lane C): two small scripts here; its builds are added to the archives, never committed.
         self.assertEqual(sorted(p.name for p in (PLUGIN / "scripts").iterdir()), ["theodore", "theodore.cmd"])
         # The one agent, Studio (theodore:studio in the engine's texts); its words belong to the design text, not to this repository.
@@ -553,8 +557,17 @@ class HostLimits(unittest.TestCase):
 
     def test_the_one_hook_runs_session_start_after_a_compaction_or_a_resume_only(self):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "hooks").iterdir()),
-                         ["hooks.json", "pre-tool-use", "prompt-submit", "turn-end"])
-        hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
+                         ["hooks.json", "pre-tool-use", "prompt-submit", "register.tsx", "turn-end"])
+        manifest = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())
+        # the one drawing module: the style questions' pictures, and nothing else (README, SECURITY)
+        self.assertEqual(manifest["modules"], ["./register.tsx"])
+        module = (PLUGIN / "hooks" / "register.tsx").read_text()
+        self.assertEqual(re.findall(r"on\('([a-z.]+)'", module), ["ui.render"])
+        self.assertIn("component: 'AskUserQuestion'", module)
+        self.assertNotRegex(module, r"\$\.(process|net|fetch|http|model|agent|tool|fs\.write)")
+        self.assertEqual(sorted(p.name for p in (PLUGIN / "assets" / "style").iterdir()),
+                         sorted(f"{k}.{x}" for k in ("corners", "fills", "pictures") for x in ("png.b64", "svg")))
+        hooks = manifest["hooks"]
         self.assertEqual(sorted(hooks), ["PreToolUse", "SessionStart", "Stop", "UserPromptSubmit"])
         # The prompt hook (metrics v2, shared requests): every prompt of every session runs it, so off it is the hook
         # shell's own test of one file and nothing else (tests/test_conversations.py runs it); on, the launcher's

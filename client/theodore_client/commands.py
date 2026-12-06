@@ -197,6 +197,9 @@ def _document(skill: str, version: str, plan: str, name: str, body: str, part: i
         out += _opening(skill, name, body, part, total, command, section, role)
     if part == 1 and notices:
         out += [line for line in (install.take_announcement(), install.plugin_notice(daily=True)) if line]
+        if skill == "deck-design" and section is None and role in (None, "lead"):   # the lead only, never a slide's designer
+            from . import style
+            out += [line for line in (style.notice(),) if line]
     out += header_lines
     out.append(f"--- {name} ---")
     return ("\n".join(out) + "\n" + (body if body.endswith("\n") else body + "\n")
@@ -843,7 +846,9 @@ def skill(name: str) -> int:
     except Status as status:
         core.emit(status)               # a revoked or suspended device gets that refusal instead, once
         return 0
-    notices = [line for line in (install.take_announcement(), install.plugin_notice(daily=True)) if line]
+    from . import style
+    notices = [line for line in (install.take_announcement(), install.plugin_notice(daily=True),
+                                 style.notice() if name == "deck-design" else None) if line]
     if notices:
         body = "\n".join(notices) + "\n" + body
     sys.stdout.write(body if body.endswith("\n") else body + "\n")
