@@ -49,7 +49,8 @@ gr_run() { # <owner/repo> <run id> <sha>: when the run is the gate's, print the 
   GR_BAD="$GR_BAD $id"; return 1
 }
 gr_run_rows() { # <owner/repo> <run id> <JOB_ROWS>: each row's result in that run, from its job's newest attempt: a line
-  # each, <label> TAB success|failure TAB <run URL>; a job skipped, still running or not in the run gives no line
+  # each, <label> TAB success|failure TAB <run URL>; a job skipped, still running or not in the run gives no line. A row
+  # named by two jobs (a platform's own job, else the job that completes them all) takes the first that finished.
   local slug=$1 id=$2 rows=$3 concl name labels c state label
   concl=$(gh api --paginate "repos/$slug/actions/runs/$id/jobs?filter=all&per_page=100" \
     --jq '.jobs[] | [(.name | sub("^[^/]* / "; "")), .run_attempt, (.conclusion // "")] | @tsv' \
@@ -59,7 +60,7 @@ gr_run_rows() { # <owner/repo> <run id> <JOB_ROWS>: each row's result in that ru
     c=$(printf '%s\n' "$concl" | awk -F'\t' -v n="$name" '$1 == n { print $3 }')
     case "$c" in success) state=success ;; failure|cancelled|timed_out|startup_failure) state=failure ;; *) continue ;; esac
     for label in $labels; do printf '%s\t%s\t%s\n' "$label" "$state" "https://github.com/$slug/actions/runs/$id"; done
-  done <<< "$rows"
+  done <<< "$rows" | awk -F'\t' '!seen[$1]++'
 }
 gate_rows() { # <owner/repo> <sha>: every row's result at <sha>, from the newest run of the gate (gr_run) in which its job
   # finished; a line each, as gr_run_rows
