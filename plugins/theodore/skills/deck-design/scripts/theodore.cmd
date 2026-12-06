@@ -37,7 +37,7 @@ rem Everything it prints for the assistant is three lines: THEODORE <STATUS>: ..
 rem Exit codes: 0-63 are the engine's; 64-78 are statuses (67 setup in progress, 68 setup failed, 69 unsupported
 rem platform, 74 connector required, 78 internal). It uses only tools that ship with Windows 10 1803 and later:
 rem curl.exe, tar.exe, certutil, findstr; PowerShell's Invoke-WebRequest and BITS are download fallbacks.
-rem No PowerShell script file is involved, so the execution policy does not matter.
+rem Only the native proxy helpers use temporary PowerShell script files, extracted from this launcher.
 setlocal EnableExtensions DisableDelayedExpansion
 rem The inbox tools by full path: a Git or MSYS tar.exe or curl.exe earlier on PATH behaves differently (GNU tar
 rem reads C:\... as a remote host name).
@@ -469,15 +469,29 @@ if defined PX_ROUTE goto :proxy_carry
 exit /b 0
 
 :proxy_resolve
+rem Resolve the Windows route when a proxy is configured or a failed direct download calls for WPAD.
 set "PX_STATUS="
-set "PX_SCRIPT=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"
-rem Keep the destination in the environment, never interpolate it into executable PowerShell.
-rem PWSH has no spaces (System32), so it needs no quotes: the script's parentheses then stay inside quotes when cmd
-rem parses this `for` (an outer-quoted form left them bare and the set ended at the first ")").
-for /f "delims=" %%P in ('%PWSH% -NoLogo -NoProfile -NonInteractive -Command "$i=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),'-NoLogo -NoProfile -NonInteractive -EncodedCommand JABtAD0AWwBJAE8ALgBNAGUAbQBvAHIAeQBTAHQAcgBlAGEAbQBdADoAOgBuAGUAdwAoAFsAQwBvAG4AdgBlAHIAdABdADoAOgBGAHIAbwBtAEIAYQBzAGUANgA0AFMAdAByAGkAbgBnACgAJABlAG4AdgA6AFAAWABfAFMAQwBSAEkAUABUACkAKQA7ACAAJABnAD0AWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBHAFoAaQBwAFMAdAByAGUAYQBtAF0AOgA6AG4AZQB3ACgAJABtACwAWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ATQBvAGQAZQBdADoAOgBEAGUAYwBvAG0AcAByAGUAcwBzACkAOwAgAC4AIAAoAFsAUwBjAHIAaQBwAHQAQgBsAG8AYwBrAF0AOgA6AEMAcgBlAGEAdABlACgAWwBJAE8ALgBTAHQAcgBlAGEAbQBSAGUAYQBkAGUAcgBdADoAOgBuAGUAdwAoACQAZwApAC4AUgBlAGEAZABUAG8ARQBuAGQAKAApACkAKQA='); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $p=[Diagnostics.Process]::Start($i); $o=$p.StandardOutput.ReadToEndAsync(); $pxRc=28; try { if ($p.WaitForExit(8500)) { $pxRc=$p.ExitCode; [Console]::Write($o.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $pxRc" 2^>nul') do call :proxy_route_line "%%P"
+set "PX_HELPER=proxy-resolve"
+call :proxy_script_runner
+rem The destination stays in the environment; the only command-line path here is inbox PowerShell in System32.
+for /f "delims=" %%P in ('%PWSH% -NoLogo -NoProfile -NonInteractive -Command "%PX_RUNNER%" 2^>nul') do call :proxy_route_line "%%P"
 if "%PX_ROUTE%"==" DIRECT" set "PX_ROUTE="
 if not defined PX_ROUTE if not defined PX_STATUS set "PX_STATUS=FAILED"
-set "PX_SCRIPT="
+set "PX_HELPER="
+set "PX_RUNNER="
+exit /b 0
+
+:proxy_script_runner
+rem PowerShell reads SELF by its Unicode path and copies the exact marked lines to a private work file using Windows line endings.
+rem The launcher can probe before making WORK; in that case use a unique file in the user's temp folder.
+set "PX_RUNNER=$ErrorActionPreference='Stop'; $lines=[IO.File]::ReadAllLines($env:SELF); $name=$env:PX_HELPER+'.ps1';"
+set "PX_RUNNER=%PX_RUNNER% $first=[Array]::IndexOf($lines,('rem --- begin '+$name+' ---')); $last=[Array]::IndexOf($lines,('rem --- end '+$name+' ---')); if($first -lt 0 -or $last -le ($first+1)){throw 'Missing proxy helper'};"
+set "PX_RUNNER=%PX_RUNNER% $dir=if($env:WORK){$env:WORK}else{[IO.Path]::GetTempPath()}; $file=Join-Path $dir ([Guid]::NewGuid().ToString('N')+'-'+$name);"
+set "PX_RUNNER=%PX_RUNNER% $ms=if($env:PX_HELPER -eq 'proxy-resolve'){8500}else{[int]$env:PX_LIMIT*1000+1000}; $q=[char]34;"
+set "PX_RUNNER=%PX_RUNNER% try { [IO.File]::WriteAllLines($file,[string[]]$lines[($first+1)..($last-1)]);"
+set "PX_RUNNER=%PX_RUNNER% $i=[Diagnostics.ProcessStartInfo]::new($env:PWSH,('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '+$q+$file+$q)); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true;"
+set "PX_RUNNER=%PX_RUNNER% $p=[Diagnostics.Process]::Start($i); $rc=28; try { $out=$p.StandardOutput.ReadToEndAsync(); if($p.WaitForExit($ms)){ $rc=$p.ExitCode; [Console]::Write($out.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }"
+set "PX_RUNNER=%PX_RUNNER% } finally { [IO.File]::Delete($file) }; exit $rc"
 exit /b 0
 
 :proxy_policy
@@ -580,11 +594,13 @@ set "PX_DONE=1"
 exit /b 0
 
 :proxy_powershell
-rem Bound the fallback to a proxy that actually requested integrated authentication.
-set "PX_SCRIPT=H4sIAAAAAAAC/4VV70/bSBD9nr9iy1myrRJDP90pCIkQwpErJLnYKa0QihZ7Qvawd939kUuE8r/f7NpJHKC6fmnYnXnz5s3b8dzwVDPByZ+g28kCRCYk9PlyLMVqHTxMJXv0TEheWwT/eUuaGyDn5AEjmBS8AK4fOx3MbRx8o5LRpxwCz0RxuoACyGfiz0qL6IcOiM1J8KlCQ+w9rgd82ene3s7Gk9H3H2TzUbBeSPEv8YeCwL4mqdDfZ0Q9wTVlXAV+5+TEDw/K+QutS3uMBOvDCgB5ZKVgiIu9Og3c7Q58d79tsM2FZpxcBA7SP3b/KT8kbSHJp334jVDane2P/jYg12/OriV9dm3hsSt6QCrqPimRGw1jqheN0li27rDWaMCRNst+LZQEbSRvIOMke6IoBcdQ5ca//xMHXXXb5VkMcgny2IlzLWRBrQ3wd1+ltIQsbG1ard/IVEFG6FyDREZAKBd8XQijSG80HPZ7CUkXNM+BP9swnhHGn8SKpEbmJKfpi6qyMqykmYWK4/GAFKAXIotaHlr0WYJSYwlzkMBTN9KYIaDO13bujBvwW15fSiG7zuZvYrUo/ZZG+Wt/m928rRF7N7Pp5La6KfGmnvyyM/4+i5NuMo1JG34Svz/85lvVP3pCFnNDIFeAAXtoROgPr8ajwTDZWk6UlqDCOhevu5ljgn0W5oxUaPi7rH+juFcwpybXPQkZ9sxobrM9LWunOgAFl1SxdEylYvx5e39G7uiKFaaYQMYkVCvgnJyekYQVIIyOIbVaoCd2hG8Hd4NkBzwy+hql3j5avB9NE6RGlUoW0hwQ2TQfDuqKqs4uR1c/tnul2X905+ZrxzMexYn/PuBSZFaIhwRWOurzVGTYmLVfcv2HNfDlWoN6W+k9jDUIqpasS+cFWpY5S6m9O/lHCV4VrkbXHPxNv3v1P7xtyAe8J1CIJQR+rVy9CittnAeJJzEdH614gfY9PE3gpwHcFxdba1SxSDJdNBnYLG8W9VcpuECspPDNqr0LqoUo96th8+bqF81V/I1bg4NRZGmj0Og3qiFozD08yNg2Y4expRJrTCqCEGUv14kILGqI8s4ZxxXg4vEkumIYriAIGww3DZ08pak2amdNGcXuoCeyqlsvZxzcIwqObpJkfPIl+rLNOqpozvF5UlQw8F5gjTvHMr0BmoFU0VdYK/eJqGA+n5Mj7xXDNh3iBfu4B5v6GB7VrBra3EumoZvntzY/CP7Crdp2a9qpdT+afMWvTl1Mr7QfHte1Km4P6Erc7TskCxMcbbs+rTuAFdPktLU5sEIj1S28aA/g41YiCnJ857hF3ReApMLkGcFvB4JIHJhdtbIyXOQ3yvyOq/w/pN37ViUIAAA="
-"%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "$i=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'),'-NoLogo -NoProfile -NonInteractive -EncodedCommand JABtAD0AWwBJAE8ALgBNAGUAbQBvAHIAeQBTAHQAcgBlAGEAbQBdADoAOgBuAGUAdwAoAFsAQwBvAG4AdgBlAHIAdABdADoAOgBGAHIAbwBtAEIAYQBzAGUANgA0AFMAdAByAGkAbgBnACgAJABlAG4AdgA6AFAAWABfAFMAQwBSAEkAUABUACkAKQA7ACAAJABnAD0AWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBHAFoAaQBwAFMAdAByAGUAYQBtAF0AOgA6AG4AZQB3ACgAJABtACwAWwBJAE8ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ALgBDAG8AbQBwAHIAZQBzAHMAaQBvAG4ATQBvAGQAZQBdADoAOgBEAGUAYwBvAG0AcAByAGUAcwBzACkAOwAgAC4AIAAoAFsAUwBjAHIAaQBwAHQAQgBsAG8AYwBrAF0AOgA6AEMAcgBlAGEAdABlACgAWwBJAE8ALgBTAHQAcgBlAGEAbQBSAGUAYQBkAGUAcgBdADoAOgBuAGUAdwAoACQAZwApAC4AUgBlAGEAZABUAG8ARQBuAGQAKAApACkAKQA='); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true; $p=[Diagnostics.Process]::Start($i); $o=$p.StandardOutput.ReadToEndAsync(); $pxRc=28; try { if ($p.WaitForExit([int]$env:PX_LIMIT*1000+1000)) { $pxRc=$p.ExitCode; [Console]::Write($o.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $pxRc" >"%WORK%\http.txt" 2>"%CURL_ERR%"
+rem Retry with Windows credentials after a proxy challenges the download and curl lacks the requested SSPI method.
+set "PX_HELPER=proxy-stage"
+call :proxy_script_runner
+"%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "%PX_RUNNER%" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
-set "PX_SCRIPT="
+set "PX_HELPER="
+set "PX_RUNNER="
 set "HTTP=000"
 for /f "usebackq tokens=1" %%P in ("%WORK%\http.txt") do set "HTTP=%%P"
 exit /b 0
@@ -1488,3 +1504,227 @@ exit /b 0
 @rem Generated by tools/sync_launchers.py
 set THEODORE_PATH_WRITER="%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $line=[Environment]::ExpandEnvironmentVariables($env:THEODORE_PATH_LINE); $line=[regex]::Replace($line,'\|([0-9A-F]{4})\|',{param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value,16)}); if ([Console]::IsOutputRedirected) { $bytes=[Text.Encoding]::UTF8.GetBytes($line+[Environment]::NewLine); [Console]::OpenStandardOutput().Write($bytes,0,$bytes.Length) } else { [Console]::WriteLine($line) }"
 exit /b 0
+rem --- attached PowerShell: generated by tools/sync_launchers.py ---
+rem --- begin proxy-resolve.ps1 ---
+# One JSON line per resolution when hosted by Python in WSL. Bootstrap callers can call Resolve-TheodoreProxy directly.
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
+$type = [Windows.Networking.Connectivity.ProxyConfiguration,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+$asTask = $asTask.MakeGenericMethod($type)
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class TheodoreWinHttp {
+    [StructLayout(LayoutKind.Sequential)] struct User {
+        public int Detect;
+        public IntPtr Pac, Proxy, Bypass;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Info {
+        public int Type;
+        public IntPtr Proxy, Bypass;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct Auto {
+        public int Flags, Detect;
+        public IntPtr Pac, Reserved;
+        public int Reserved2, Login;
+    }
+    [DllImport("winhttp", SetLastError=true)] static extern bool WinHttpGetIEProxyConfigForCurrentUser(out User config);
+    [DllImport("winhttp", SetLastError=true)] static extern bool WinHttpGetDefaultProxyConfiguration(out Info config);
+    [DllImport("winhttp", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr WinHttpOpen(string agent, int access, string proxy, string bypass, int flags);
+    [DllImport("winhttp", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool WinHttpGetProxyForUrl(IntPtr session, string url, ref Auto auto, out Info info);
+    [DllImport("winhttp")] static extern bool WinHttpCloseHandle(IntPtr handle);
+    [DllImport("winhttp")] static extern bool WinHttpSetTimeouts(IntPtr handle, int resolve, int connect, int send, int receive);
+    [DllImport("kernel32")] static extern IntPtr GlobalFree(IntPtr ptr);
+    static string Take(IntPtr ptr) {
+        try { return Marshal.PtrToStringUni(ptr); }
+        finally { if (ptr != IntPtr.Zero) GlobalFree(ptr); }
+    }
+    public static string[] Settings(bool user) {
+        if (user) {
+            User u;
+            if (WinHttpGetIEProxyConfigForCurrentUser(out u))
+                return new string[]{u.Detect.ToString(), Take(u.Pac), Take(u.Proxy), Take(u.Bypass)};
+        } else {
+            Info m;
+            if (WinHttpGetDefaultProxyConfiguration(out m))
+                return new string[]{null, null, Take(m.Proxy), Take(m.Bypass)};
+        }
+        return new string[4];
+    }
+    public static Auto AutoOptions(IntPtr pac) {
+        return new Auto {Flags = pac == IntPtr.Zero ? 1 : 2, Detect = pac == IntPtr.Zero ? 3 : 0, Pac = pac};
+    }
+    public static string[] AutoRoute(string url, string pac, int ms) {
+        IntPtr session = WinHttpOpen("Theodore", 1, null, null, 0);
+        if (session == IntPtr.Zero) return new string[]{"failed", null};
+        IntPtr pacUrl = IntPtr.Zero;
+        try {
+            if (!String.IsNullOrEmpty(pac)) pacUrl = Marshal.StringToHGlobalUni(pac);
+            WinHttpSetTimeouts(session, ms, ms, ms, ms);
+            Auto options = AutoOptions(pacUrl);
+            Info info;
+            if (!WinHttpGetProxyForUrl(session, url, ref options, out info))
+                return new string[]{Marshal.GetLastWin32Error().ToString(), null};
+            string proxies = Take(info.Proxy);
+            Take(info.Bypass);
+            return new string[]{"ok", proxies};
+        } finally {
+            if (pacUrl != IntPtr.Zero) Marshal.FreeHGlobal(pacUrl);
+            WinHttpCloseHandle(session);
+        }
+    }
+}
+'@
+
+function Convert-TheodoreProxy([string]$value) {
+    if (!$value.Contains('://')) { $value = 'http://' + $value }
+    $p = [Uri]$value
+    if ($p.Scheme -notin @('http','https','socks4','socks4a','socks5','socks5h') -or
+        $p.UserInfo -or $p.Query -or $p.Fragment -or $p.AbsolutePath -notin @('','/') -or
+        $p.Host -notmatch '^[A-Za-z0-9.\[\]:_-]+$') { throw 'Invalid proxy endpoint' }
+    $port = $p.Port
+    if ($port -lt 1) { throw 'Missing proxy port' }
+    return "$($p.Scheme)://$($p.Host):$port"
+}
+
+function Get-TheodoreStatic($servers, $bypass, [Uri]$u) {
+    foreach ($entry in ($bypass -split '[;\s]+')) {
+        if (($entry -eq '<local>' -and !$u.Host.Contains('.')) -or
+            ($entry -and ($u.Host -like $entry -or $u.Authority -like $entry))) { return $null }
+    }
+    foreach ($entry in ($servers -split '[;\s]+')) {
+        if (!$entry) { continue }
+        if ($entry -notmatch '=') { return Convert-TheodoreProxy $entry }
+        $scheme, $server = $entry -split '=', 2
+        if ($scheme -eq $u.Scheme) { return Convert-TheodoreProxy $server }
+    }
+    return $null
+}
+
+function Resolve-TheodoreProxy([Uri]$u, [string]$overridePac, [int]$ms) {
+    $config = [TheodoreWinHttp]::Settings($true)
+    $pac = $config[1]
+    if ($overridePac) { $pac = $overridePac }
+    $failed = @{failed=$true; pac=$pac}
+    try {
+        # WPAD-only uses WinHTTP directly, including the no-script result.
+        if (!$overridePac -and ($pac -or $config[2] -or $config[0] -ne '1')) {
+            $operation = [Windows.Networking.Connectivity.NetworkInformation]::GetProxyConfigurationAsync($u)
+            $task = $asTask.Invoke($null, @($operation))
+            if (!$task.Wait($ms)) { $operation.Cancel(); return $failed }
+            $result = $task.Result
+            $routes = @($result.ProxyUris | ForEach-Object { Convert-TheodoreProxy $_.AbsoluteUri })
+            if ($routes.Count) {
+                if ($result.CanConnectDirectly) { $routes += $null }
+                return @{routes=$routes; static=(!$pac -and $config[0] -ne '1')}
+            }
+            if ($config[2] -and !$pac -and $result.CanConnectDirectly) { return @{routes=@($null); static=$true} }
+            if (!$result.CanConnectDirectly -and !$pac -and $config[0] -ne '1') { return $failed }
+        }
+        if ($pac -or $config[0] -eq '1') {
+            # Distinguish an explicit PAC failure from a successful PAC DIRECT or WPAD with no script.
+            $native = [TheodoreWinHttp]::AutoRoute($u.AbsoluteUri, $pac, $ms)
+            if ($native[0] -eq 'ok') {
+                $routes = @()
+                foreach ($entry in ($native[1] -split '[;\s]+')) {
+                    if ($entry -eq 'DIRECT') { $routes += $null }
+                    elseif ($entry) { $routes += Convert-TheodoreProxy $entry }
+                }
+                if (!$routes.Count) { $routes = @($null) }
+                return @{routes=$routes; pac=$pac}
+            }
+            if ($pac -or $native[0] -ne '12180') { return $failed }
+        }
+        # WPAD with no discovered script has no per-URL policy. Refresh it on network change or expiry.
+        $machine = [TheodoreWinHttp]::Settings($false)
+        return @{routes=@((Get-TheodoreStatic $machine[2] $machine[3] $u)); static=$true}
+    } catch { return $failed }
+}
+
+function Get-TheodoreEnvProxy([Uri]$u) {
+    $value = [Environment]::GetEnvironmentVariable($u.Scheme + '_proxy')
+    if (!$value) { $value = $env:ALL_PROXY }
+    if (!$value) { throw 'No environment proxy' }
+    if (!$value.Contains('://')) { $value = 'http://' + $value }
+    $endpoint = [Uri]$value
+    if ($endpoint.Scheme -notin @('http','https') -or !$endpoint.Host -or $endpoint.Query -or $endpoint.Fragment -or
+        $endpoint.AbsolutePath -notin @('','/')) { throw 'Invalid environment proxy' }
+    return $endpoint.GetComponents([UriComponents]::SchemeAndServer, [UriFormat]::UriEscaped)
+}
+
+function Get-TheodoreRoute([Uri]$u, [int]$ms) {
+    # curl carries the applicable caller environment, including its own NO_PROXY rules.
+    $schemeProxy = [Environment]::GetEnvironmentVariable($u.Scheme + '_proxy')
+    if ($schemeProxy -or $env:ALL_PROXY) { return @{routes=@('ENV')} }
+    foreach ($item in ($env:NO_PROXY -split '[,\s]+')) {
+        $name = $item.TrimStart('.')
+        if ($name -and ($name -eq '*' -or $u.Host -eq $name -or $u.Host.EndsWith('.' + $name))) {
+            return @{routes=@($null)}
+        }
+    }
+    Resolve-TheodoreProxy $u '' $ms
+}
+
+$r = Get-TheodoreRoute ([Uri]$env:PX_URL) 6500
+if ($r.failed) { 'FAILED' } else {
+    foreach ($selected in $r.routes) { if ($selected) { $selected } else { 'DIRECT' } }
+}
+rem --- end proxy-resolve.ps1 ---
+rem --- begin proxy-stage.ps1 ---
+function Get-TheodoreEnvProxy([Uri]$u) {
+    $value = [Environment]::GetEnvironmentVariable($u.Scheme + '_proxy')
+    if (!$value) { $value = $env:ALL_PROXY }
+    if (!$value) { throw 'No environment proxy' }
+    if (!$value.Contains('://')) { $value = 'http://' + $value }
+    $endpoint = [Uri]$value
+    if ($endpoint.Scheme -notin @('http','https') -or !$endpoint.Host -or $endpoint.Query -or $endpoint.Fragment -or
+        $endpoint.AbsolutePath -notin @('','/')) { throw 'Invalid environment proxy' }
+    return $endpoint.GetComponents([UriComponents]::SchemeAndServer, [UriFormat]::UriEscaped)
+}
+
+# Used after the anonymous CONNECT challenged and inbox curl lacks the advertised SSPI method.
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+try {
+    $u = [Uri]$env:CH_URL
+    $p = if ($env:PX_STATUS -eq 'ENV') { Get-TheodoreEnvProxy $u } else { [Uri]$env:PX_ENDPOINT }
+    $options = @{
+        Uri = $u; Proxy = $p; ProxyUseDefaultCredentials = $true
+        UseBasicParsing = $true; MaximumRedirection = 0; TimeoutSec = [int]$env:PX_LIMIT
+        OutFile = $env:PX_OUT; PassThru = $true
+    }
+    if ($env:CURL_BODY) {
+        $options.Method = 'POST'
+        $options.Body = [Text.Encoding]::UTF8.GetBytes($env:CURL_BODY)
+        $options.ContentType = 'application/json'
+    } elseif ($env:PX_HEAD) {
+        $options.Method = 'HEAD'
+        $options.Remove('OutFile')
+    }
+    try { $r = Invoke-WebRequest @options }
+    catch {
+        $r = $_.Exception.Response
+        if (!$r) { throw }
+        if (!$env:PX_HEAD) {
+            $out = [IO.File]::Create($env:PX_OUT)
+            try { $r.GetResponseStream().CopyTo($out) } finally { $out.Dispose() }
+        }
+    }
+    $status = [int]$r.StatusCode
+    $lines = @("HTTP/1.1 $status")
+    foreach ($key in $r.Headers.Keys) { $lines += "${key}: $($r.Headers[$key])" }
+    [IO.File]::WriteAllLines((Join-Path $env:WORK 'headers.txt'), $lines)
+    [Console]::WriteLine("$status 0")
+    exit 0
+} catch {
+    [Console]::Error.WriteLine('The selected proxy could not carry the request.')
+    exit 7
+}
+rem --- end proxy-stage.ps1 ---

@@ -683,6 +683,33 @@ class MacSlowBlockPage(unittest.TestCase):
                 worker.join()
 
 
+class ReadableBootstrapScripts(unittest.TestCase):
+    def test_published_installers_have_no_encoded_powershell(self):
+        for name in ("install.cmd", "install.sh"):
+            with self.subTest(installer=name):
+                text = (ROOT / "install" / name).read_text(encoding="ascii")
+                self.assertNotRegex(text, r"(?i)-EncodedCommand|FromBase64String|[A-Za-z0-9+/=]{200,}")
+
+    def test_embedded_helpers_match_their_sources(self):
+        folder = ROOT / "install"
+        windows = (proxy.HELPERS / "proxy-windows.ps1.txt").read_text(encoding="ascii")
+        before, _, after = windows.partition("if (!$env:THEODORE_PROXY_SOURCE_ONLY)")
+        environment = "function Get-TheodoreEnvProxy" + after.split("function Get-TheodoreEnvProxy", 1)[1]
+        resolver = before + environment
+        transfer = environment.split("function Get-TheodoreRoute", 1)[0]
+        cmd = (folder / "install.cmd").read_bytes()
+        for name, shared in (("proxy-resolve", resolver + "\n"), ("proxy-stage", transfer)):
+            with self.subTest(helper=name):
+                begin = f"\r\nrem --- begin {name}.ps1 ---\r\n".encode("ascii")
+                end = f"rem --- end {name}.ps1 ---\r\n".encode("ascii")
+                body = cmd.split(begin, 1)[1].split(end, 1)[0]
+                source = (folder / f"{name}.ps1.txt").read_text(encoding="ascii")
+                self.assertEqual(body, (shared + source).replace("\n", "\r\n").encode("ascii"))
+        shell = (folder / "install.sh").read_text(encoding="ascii")
+        wsl = shell.split("<<'THEODORE_WSL_PROXY'\n", 1)[1].split("THEODORE_WSL_PROXY\n", 1)[0]
+        self.assertEqual(wsl, resolver + (folder / "proxy-wsl.ps1.txt").read_text(encoding="ascii"))
+
+
 class BatchProxyPolicy(unittest.TestCase):
     """Rig proof, 5 Dec 2026: the batch policy check's `for /f ('""reg.exe" ... 2^>nul"')` kept its caret (it is inside
     the outer quotes when cmd parses the `for`), so reg.exe received `2>nul` as an argument, answered "Invalid syntax"
@@ -748,16 +775,20 @@ class BatchProxyPolicy(unittest.TestCase):
             text = source.read_text(encoding="utf-8").replace("\r\n", "\n")
             start = text.index("\n:proxy_route\n") + 1
             labels = text[start:text.index("\n:proxy_carry\n") + 1]
+            scripts = text[text.index("\nrem --- attached PowerShell:"):]
             key = rf"Software\TheodoreProxyResolverTest-{os.getpid()}"
             labels = labels.replace(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings", "HKCU\\" + key)
             script = ('@echo off\nsetlocal DisableDelayedExpansion\nset "SYS32=%SystemRoot%\\System32"\n'
+                      'set "SELF=%~f0"\n'
                       'call :proxy_route "https://theodore.invalid/file"\n'
-                      'echo STATUS=[%PX_STATUS%] ROUTE=[%PX_ROUTE%]\nexit /b 0\n' + labels)
+                      'echo STATUS=[%PX_STATUS%] ROUTE=[%PX_ROUTE%]\nexit /b 0\n' + labels + scripts)
             with self.subTest(source=source.name), tempfile.TemporaryDirectory() as temp:
                 try:
                     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as root:
                         winreg.SetValueEx(root, "ProxyEnable", 0, winreg.REG_DWORD, 1)    # a policy: the resolver runs
-                    batch = Path(temp, "resolver.cmd")
+                    work = Path(temp, "Theodore-install اختبار")
+                    work.mkdir()
+                    batch = work / "resolver.cmd"
                     batch.write_bytes(script.replace("\n", "\r\n").encode("ascii"))
                     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
                     # The resolver reads this computer's own WinHTTP settings, not the scratch key, and a Windows
@@ -766,12 +797,41 @@ class BatchProxyPolicy(unittest.TestCase):
                     # once, not seen on the Windows test machine, where WPAD answered "none" in 25-90 ms). NO_PROXY
                     # names the address, which the resolver answers DIRECT before any discovery; the batch line,
                     # PowerShell, the compiled helper, the watchdog and the answer's parsing all still run.
-                    env["NO_PROXY"] = "theodore.invalid"
-                    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", str(batch)], capture_output=True,
+                    env.update(NO_PROXY="theodore.invalid", WORK=str(work), LOCALAPPDATA=str(work.parent))
+                    result = subprocess.run(support.cmd_command(str(batch)), capture_output=True,
                                             text=True, timeout=60, env=env)
                     said = result.stdout + result.stderr
                     self.assertNotIn("unexpected at this time", said)
                     self.assertEqual(result.returncode, 0, said)
                     self.assertIn("STATUS=[DIRECT] ROUTE=[]", result.stdout, said)
+                    self.assertEqual(list(work.glob("*.ps1")), [])
                 finally:
                     subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)
+
+    @unittest.skipUnless(os.name == "nt", "runs the batch transfer watchdog with Windows PowerShell")
+    def test_batch_transfer_returns_child_status_or_watchdog_timeout(self):
+        text = self.SOURCES[1].read_text(encoding="ascii")
+        start = text.index("\n:proxy_script_runner\n")
+        runner = text[start:text.index("\n:proxy_policy\n", start)]
+        start = text.index("\n:proxy_powershell\n")
+        transfer = text[start:text.index("\n:proxy_message\n", start)]
+        harness = (
+            '@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n'
+            'set "SELF=%~f0"\nset "WORK=%~dp0."\nset "CURL_ERR=%WORK%\\curl.err"\n'
+            'set "PWSH=%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"\n'
+            'call :proxy_powershell\necho HTTP=[%HTTP%] CRC=[%CRC%]\nexit /b 0\n'
+        )
+        for command, limit, expected in (("[Console]::WriteLine('407'); exit 56", 8, "HTTP=[407] CRC=[56]"),
+                                         ("Start-Sleep -Seconds 20; exit 0", 2, "HTTP=[000] CRC=[28]")):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temp:
+                work = Path(temp, "Theodore-install اختبار")
+                work.mkdir()
+                batch = work / "transfer.cmd"
+                script = (harness + runner + transfer + "\nrem --- begin proxy-stage.ps1 ---\n"
+                          + command + "\nrem --- end proxy-stage.ps1 ---\n")
+                batch.write_text(script, encoding="ascii", newline="\r\n")
+                result = subprocess.run(support.cmd_command(str(batch)), capture_output=True, text=True, timeout=15,
+                                        env={**os.environ, "PX_LIMIT": str(limit)})
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, result.stdout.strip(), (work / "curl.err").read_text())
+                self.assertEqual(list(work.glob("*.ps1")), [])

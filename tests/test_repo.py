@@ -145,7 +145,7 @@ class Stubs(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (PLUGIN / "skills" / "deck-design").iterdir()), ["LICENSE", "NOTICE", "SKILL.md", "scripts"])
         self.assertEqual(sorted(p.name for p in (PLUGIN / "skills" / "pptx").iterdir()), ["SKILL.md", "scripts"])
         self.assertEqual([p for p in repo_files() if p.suffix == ".ps1" and p.relative_to(ROOT).parts[0] != "ci"], [],
-                         "no PowerShell script anywhere a user's machine runs (ci/ is the developer's runner)")
+                         "no standalone PowerShell script is shipped (ci/ is the developer's runner)")
 
 
 class GeneratedFiles(unittest.TestCase):
@@ -603,11 +603,17 @@ class HostLimits(unittest.TestCase):
         self.assertIn('if not exist "%CONF%" goto :no_conf', cmd)
         self.assertIn("launcher.json is missing", cmd.split("\n:no_conf\n", 1)[1].split("\n:", 1)[0])
 
-    def test_no_powershell_script_in_the_bootstrap_path(self):
+    def test_only_embedded_proxy_helpers_use_powershell_script_files(self):
         for path in (SCRIPTS / "theodore.cmd", ROOT / "install" / "install.cmd"):
             text = path.read_text(encoding="ascii")
-            self.assertNotRegex(text, r"(?i)\.ps1")
-            self.assertNotRegex(text, r"(?i)-File\b")
+            batch, scripts = text.split("\nrem --- attached PowerShell:", 1)
+            self.assertTrue(batch.endswith("\nexit /b 0"), path.name)
+            self.assertEqual(re.findall(r"(?m)^rem --- begin (.*?) ---$", scripts),
+                             ["proxy-resolve.ps1", "proxy-stage.ps1"])
+            before, helpers = batch.split("\n:proxy_script_runner\n", 1)
+            runner, after = helpers.split("\n:proxy_policy\n", 1)
+            self.assertIn("-ExecutionPolicy Bypass -File ", runner, path.name)
+            self.assertNotRegex(before + after, r"(?i)\.ps1|-File\b", path.name)
 
     def test_manifests_agree(self):
         claude = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())

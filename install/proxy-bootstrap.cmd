@@ -29,15 +29,29 @@ if defined PX_ROUTE goto :proxy_carry
 exit /b 0
 
 :proxy_resolve
+rem Resolve the Windows route when a proxy is configured or a failed direct download calls for WPAD.
 set "PX_STATUS="
-set "PX_SCRIPT=@@WIN_HELPER@@"
-rem Keep the destination in the environment, never interpolate it into executable PowerShell.
-rem PWSH has no spaces (System32), so it needs no quotes: the script's parentheses then stay inside quotes when cmd
-rem parses this `for` (an outer-quoted form left them bare and the set ended at the first ")").
-for /f "delims=" %%P in ('%PWSH% -NoLogo -NoProfile -NonInteractive -Command "@@WIN_COMMAND@@" 2^>nul') do call :proxy_route_line "%%P"
+set "PX_HELPER=proxy-resolve"
+call :proxy_script_runner
+rem The destination stays in the environment; the only command-line path here is inbox PowerShell in System32.
+for /f "delims=" %%P in ('%PWSH% -NoLogo -NoProfile -NonInteractive -Command "%PX_RUNNER%" 2^>nul') do call :proxy_route_line "%%P"
 if "%PX_ROUTE%"==" DIRECT" set "PX_ROUTE="
 if not defined PX_ROUTE if not defined PX_STATUS set "PX_STATUS=FAILED"
-set "PX_SCRIPT="
+set "PX_HELPER="
+set "PX_RUNNER="
+exit /b 0
+
+:proxy_script_runner
+rem PowerShell reads SELF by its Unicode path and copies the exact marked lines to a private work file using Windows line endings.
+rem The launcher can probe before making WORK; in that case use a unique file in the user's temp folder.
+set "PX_RUNNER=$ErrorActionPreference='Stop'; $lines=[IO.File]::ReadAllLines($env:SELF); $name=$env:PX_HELPER+'.ps1';"
+set "PX_RUNNER=%PX_RUNNER% $first=[Array]::IndexOf($lines,('rem --- begin '+$name+' ---')); $last=[Array]::IndexOf($lines,('rem --- end '+$name+' ---')); if($first -lt 0 -or $last -le ($first+1)){throw 'Missing proxy helper'};"
+set "PX_RUNNER=%PX_RUNNER% $dir=if($env:WORK){$env:WORK}else{[IO.Path]::GetTempPath()}; $file=Join-Path $dir ([Guid]::NewGuid().ToString('N')+'-'+$name);"
+set "PX_RUNNER=%PX_RUNNER% $ms=if($env:PX_HELPER -eq 'proxy-resolve'){8500}else{[int]$env:PX_LIMIT*1000+1000}; $q=[char]34;"
+set "PX_RUNNER=%PX_RUNNER% try { [IO.File]::WriteAllLines($file,[string[]]$lines[($first+1)..($last-1)]);"
+set "PX_RUNNER=%PX_RUNNER% $i=[Diagnostics.ProcessStartInfo]::new($env:PWSH,('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '+$q+$file+$q)); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true;"
+set "PX_RUNNER=%PX_RUNNER% $p=[Diagnostics.Process]::Start($i); $rc=28; try { $out=$p.StandardOutput.ReadToEndAsync(); if($p.WaitForExit($ms)){ $rc=$p.ExitCode; [Console]::Write($out.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }"
+set "PX_RUNNER=%PX_RUNNER% } finally { [IO.File]::Delete($file) }; exit $rc"
 exit /b 0
 
 :proxy_policy
@@ -140,11 +154,13 @@ set "PX_DONE=1"
 exit /b 0
 
 :proxy_powershell
-rem Bound the fallback to a proxy that actually requested integrated authentication.
-set "PX_SCRIPT=@@WIN_STAGE_TRANSFER@@"
-"%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "@@WIN_UNPACK@@" >"%WORK%\http.txt" 2>"%CURL_ERR%"
+rem Retry with Windows credentials after a proxy challenges the download and curl lacks the requested SSPI method.
+set "PX_HELPER=proxy-stage"
+call :proxy_script_runner
+"%PWSH%" -NoLogo -NoProfile -NonInteractive -Command "%PX_RUNNER%" >"%WORK%\http.txt" 2>"%CURL_ERR%"
 set "CRC=%ERRORLEVEL%"
-set "PX_SCRIPT="
+set "PX_HELPER="
+set "PX_RUNNER="
 set "HTTP=000"
 for /f "usebackq tokens=1" %%P in ("%WORK%\http.txt") do set "HTTP=%%P"
 exit /b 0

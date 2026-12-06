@@ -1,0 +1,4 @@
+$r = Get-TheodoreRoute ([Uri]$env:PX_URL) 6500
+if ($r.failed) { 'FAILED' } else {
+    foreach ($selected in $r.routes) { if ($selected) { $selected } else { 'DIRECT' } }
+}

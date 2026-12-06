@@ -7,6 +7,12 @@ THEODORE_NATIVE_PROXY
   fi
 }
 
+proxy_wsl_helper() {
+  cat >"$proxy_dir/proxy-wsl.ps1" <<'THEODORE_WSL_PROXY'
+@@WSL_HELPER@@
+THEODORE_WSL_PROXY
+}
+
 proxy_native() (
   # Under Rosetta (an x86_64 shell on Apple silicon) JXA's ObjC.registerSubclass never returns, so the helper ran
   # to its deadline (5 Dec 2026). arch execs in place: the watchdog below still kills the helper itself.
@@ -106,11 +112,13 @@ proxy_transfer() { # url, one route, then original curl arguments
   printf '%s' "${CURL_DATA:-}" >"$proxy_dir/upload"
   : >"$proxy_dir/download"
   if [ "$pt_route" = WSL ]; then
-    pt_windows_out=$(wslpath -w "$proxy_dir/download") && pt_windows_head=$(wslpath -w "$proxy_dir/headers") ||
+    proxy_wsl_helper || { printf '000 0'; return 28; }
+    pt_windows_script=$(wslpath -w "$proxy_dir/proxy-wsl.ps1") &&
+      pt_windows_out=$(wslpath -w "$proxy_dir/download") && pt_windows_head=$(wslpath -w "$proxy_dir/headers") ||
       { printf '000 0'; return 5; }
     printf '%s\n' "$pt_url" "${WSL_PAC_URL:-}" "${CURL_DATA:-}" "$pt_windows_out|$pt_windows_head|$pt_method $pt_timeout" |
-      PX_SCRIPT='@@WSL_HELPER@@' WSLENV="PX_SCRIPT:${WSLENV:-}" pn_wait=$((pt_timeout + 8)) \
-        proxy_native powershell.exe -NoLogo -NoProfile -NonInteractive -Command '@@WSL_UNPACK@@' \
+      pn_wait=$((pt_timeout + 8)) \
+        proxy_native powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$pt_windows_script" \
         >"$proxy_dir/result" 2>/dev/null
     pt_rc=$?
     if [ -s "$proxy_dir/headers" ]; then cat "$proxy_dir/headers" >"$pt_head"; rm -f "$proxy_dir/headers"; fi
