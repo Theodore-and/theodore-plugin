@@ -327,20 +327,17 @@ class EveryEntryPoint(ClientCase):
 
 
 class WindowsJobRecords(HomeCase):
-    """Job.alive on Windows: the recorded identity when there is one; without one, the live PID and a fresh record."""
+    """Job.alive on Windows: a starting record (run id, no process yet) holds for its start; after that only a recorded
+    identity proves that a live number is the job's (a number may be reused); a record without one never does."""
 
-    def test_a_record_without_identity_is_alive_while_its_process_lives_and_the_record_is_fresh(self):
+    def test_a_starting_record_holds_and_an_identity_less_one_does_not(self):
         job = core.Job("packs")
+        core.write_json(job.path, {"pid": 0, "phase": "starting", "started": int(time.time()), "run_id": "1"})
+        with mock.patch.object(core, "IS_WINDOWS", True):
+            self.assertTrue(job.alive(), "a job being started: no second one")
         core.write_json(job.path, {"pid": 4242, "phase": "download", "started": int(time.time()), "updated": int(time.time())})
-        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=True), \
-                mock.patch.object(core, "_windows_process_facts", return_value=(None, None)):
-            self.assertTrue(job.alive(), "an older or identity-less record of a running job: no second job")
-        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=False):
-            self.assertFalse(job.alive(), "its process is gone")
-        stale = int(time.time()) - core.Job.STALE_AFTER_S - 5
-        core.write_json(job.path, {"pid": 4242, "phase": "download", "started": stale, "updated": stale})
         with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=True):
-            self.assertFalse(job.alive(), "no progress for 20 minutes")
+            self.assertFalse(job.alive(), "a live number without a recorded identity may be another program's")
 
     def test_a_recorded_identity_must_match(self):
         job = core.Job("packs")
