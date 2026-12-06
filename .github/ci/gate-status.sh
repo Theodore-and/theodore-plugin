@@ -52,7 +52,7 @@ gr_run() { # <owner/repo> <run id> <sha>: when the run is the gate's, print the 
     # hosted runner, say) to the run, and a later edit of gate.yml on main leaves the commits gated before it gated
     [ -n "$GR_MAIN_BLOBS" ] || GR_MAIN_BLOBS=$(gr_main_blobs "$slug") || return 1
     blob=$(gh api "repos/$slug/contents/$GATE_WORKFLOW?ref=$sha" --jq .sha) || return 1
-    if [ -n "$blob" ] && printf '%s\n' "$GR_MAIN_BLOBS" | grep -qxF "$blob"; then echo "$jobs_sha"; return 0; fi
+    if [ -n "$blob" ] && printf '%s\n' "$GR_MAIN_BLOBS" | grep -xF -- "$blob" >/dev/null; then echo "$jobs_sha"; return 0; fi
   fi
   GR_BAD="$GR_BAD $id"; return 1
 }
