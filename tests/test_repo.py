@@ -1293,6 +1293,32 @@ class StampFromParts(unittest.TestCase):
         self.result("windows-x64/shim", "pass")                          # the rerun once the bundle builds
         self.assertIn(f"checks green at {self.sha}", self.stamp().stdout)
 
+    @unittest.skipUnless(sys.platform == "darwin", "the load of this Mac: its macOS jobs only")
+    def test_a_test_failure_while_this_mac_was_overloaded_is_an_outside_failure(self):
+        # 6 Dec, a97b55c: load 60 on a 10-core Mac failed timing tests; the rerun at normal load passed.
+        for part in self.PARTS:
+            self.result(part, "pass")
+        self.result("macos-x64/shim", "fail", "FAIL: test_x (m.C.test_x)\nAssertionError: 2.07 not less than 0.3\n")
+        now = int(time.time())
+        (self.repo / "ci" / "out" / "macos-x64" / "load.log").write_text(f"{now} 12.5\n{now} 61.3\n")
+        out = self.stamp()
+        self.assertIn("overloaded", out.stdout)
+        self.assertIn("no stamp yet", out.stdout)
+        self.assertFalse((self.logs / "green" / "plugin-parts" / self.sha / "macos-x64-shim.testfail").exists())
+        self.result("macos-x64/shim", "pass")                            # the rerun of that target alone
+        self.assertIn(f"checks green at {self.sha}", self.stamp().stdout)
+
+    def test_a_test_failure_at_a_normal_load_is_still_marked(self):
+        for part in self.PARTS:
+            self.result(part, "pass")
+        self.result("macos-x64/shim", "fail", "FAIL: test_x (m.C.test_x)\nAssertionError: 2.07 not less than 0.3\n")
+        now = int(time.time())
+        (self.repo / "ci" / "out" / "macos-x64" / "load.log").write_text(f"{now} 6.1\n{now} 9.8\n")
+        self.stamp()
+        self.assertTrue((self.logs / "green" / "plugin-parts" / self.sha / "macos-x64-shim.testfail").exists())
+        self.result("macos-x64/shim", "pass")
+        self.assertIn("no stamp: test failures", self.stamp().stdout)
+
     def test_a_target_whose_log_has_another_name_still_gets_its_record(self):
         # network and archives write network.log and archives.log, not <job>.log (2026-11-13: their records stayed .tmp).
         for part in self.PARTS:

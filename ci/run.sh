@@ -558,6 +558,19 @@ slept_during() { # <job log> <job result>
     END { exit !found }
   '
 }
+# This Mac overloaded while one of its own jobs ran (load past CI_OVERLOAD, default three times its cores: other work on
+# the machine, 6 Dec: load 60 on 10 cores failed timing tests and a 120 s subprocess bound at a97b55c) is an outside
+# failure too, rerun alone like a sleep: a real fault fails the rerun again. The watchdog of a macOS job samples the
+# 1-minute load into load.log (epoch load) every 5 s; true when a sample between the job log's birth and its result
+# reaches the limit.
+overloaded_during() { # <load samples> <job log> <job result>
+  local from to limit
+  [ "$(uname)" = Darwin ] && [ -f "$1" ] || return 1
+  from=$(stat -f %B "$2" 2>/dev/null) && to=$(stat -f %m "$3" 2>/dev/null) || return 1
+  limit=${CI_OVERLOAD:-$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 8) * 3 ))}
+  awk -v from="$from" -v to="$to" -v limit="$limit" '$1 >= from && $1 <= to && $2 + 0 >= limit { found = 1; exit }
+    END { exit !found }' "$1"
+}
 note_parts() { # record this run's results as per-target records for the commit
   sha=$(commit); dirty=$(git -C "$ROOT" status --porcelain --untracked-files=no)
   [ -z "$dirty" ] || { say "parts: the tree has uncommitted changes; no records"; return 0; }
@@ -574,6 +587,8 @@ note_parts() { # record this run's results as per-target records for the commit
       # bundle manifest) are an outside failure, not a test failure.
       fail) if [ -f "$log" ] && slept_during "$log" "$OUT/$name/$job.result"; then
               say "parts: $part failed while this Mac was asleep during the job: an outside failure, rerun it (ci/run.sh $name)"
+            elif [ -f "$log" ] && overloaded_during "$OUT/$name/load.log" "$log" "$OUT/$name/$job.result"; then
+              say "parts: $part failed while this Mac was overloaded during the job: an outside failure, rerun it (ci/run.sh $name)"
             elif [ -f "$log" ] && grep -E '^(FAIL|ERROR): test' "$log" | { if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest'; else cat; fi; } | grep -q .; then
               { printf 'test failure at %s\n%s\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; grep -E '^(FAIL|ERROR): ' "$log"; } > "$parts/$part.testfail"
             fi ;;
@@ -770,10 +785,12 @@ kill_containers() { docker ps -q --filter "label=theodore-ci=$$" 2>/dev/null | x
 limited() { # seconds label command...: the command in its own process group, killed on the deadline or when this runner dies
   secs=$1 label=$2; shift 2
   mkdir -p "$OUT/$label"; commit > "$OUT/$label/commit"        # its results count for this commit only
+  loads=; case $label in macos-*) loads="$OUT/$label/load.log"; : > "$loads" ;; esac   # see overloaded_during
   set -m; "$@" & cpid=$!; set +m
   runner=$$
   ( n=0
     while kill -0 "$cpid" 2>/dev/null; do
+      [ -z "$loads" ] || printf '%s %s\n' "$(date +%s)" "$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')" >> "$loads"
       if ! kill -0 "$runner" 2>/dev/null || [ "$n" -ge "$secs" ]; then
         [ "$n" -ge "$secs" ] && echo "ci: $label: killed at its hard deadline ($secs s)" >&2
         kill -TERM -"$cpid" 2>/dev/null || kill -TERM "$cpid" 2>/dev/null
