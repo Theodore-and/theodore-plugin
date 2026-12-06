@@ -665,9 +665,20 @@ note_parts() { # record this run's results as per-target records for the commit
     esac
   done
 }
+main_required() { # main's REQUIRED_PARTS (origin/main after a fetch): a commit cannot drop a part from what its stamp
+  # needs by dropping it from its own list; unreadable, nothing is printed and it fails
+  git -C "$ROOT" fetch -q origin main 2>/dev/null || true
+  git -C "$ROOT" show origin/main:ci/run.sh 2>/dev/null | sed -n 's/^REQUIRED_PARTS="\(.*\)"$/\1/p' | grep .
+}
 stamp_from_parts() { # [sha] (default HEAD)
   sha=${1:-$(commit)}; import_pool "$sha"; parts="$LOGS/green/plugin-parts/$sha"; missing=; marked=
-  for part in $REQUIRED_PARTS; do
+  # the parts: this commit's list and main's (outside the workflow; main's list unreadable: no stamp)
+  sp_required=$REQUIRED_PARTS
+  if [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_REQUIRED_FLOOR:-on}" != off ]; then
+    sp_main=$(main_required) || { say "no stamp: main's REQUIRED_PARTS is not readable (git fetch origin main): the stamp needs at least main's parts"; return 1; }
+    sp_required=$(printf '%s\n' $REQUIRED_PARTS $sp_main | awk '!seen[$0]++' | tr '\n' ' ')
+  fi
+  for part in $sp_required; do
     [ -f "$parts/$part.testfail" ] && marked="$marked $part"
     [ -f "$parts/$part" ] || missing="$missing $part"
   done

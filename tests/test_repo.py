@@ -395,6 +395,64 @@ class Workflows(unittest.TestCase):
                 names.setdefault(v.lower(), set()).add(v)
             self.assertEqual({k: v for k, v in names.items() if len(v) > 1}, {}, "PowerShell variables that differ only in case")
 
+    @staticmethod
+    def _step_script(jobs_text: str, step_name: str) -> str:
+        lines = jobs_text.split("\n")
+        at = next(i for i, l in enumerate(lines) if l.strip().startswith("- name: " + step_name))
+        start = next(i for i in range(at, len(lines)) if lines[i].strip() == "run: |") + 1
+        body = []
+        for line in lines[start:]:
+            if line and not line.startswith(" " * 10):
+                break
+            body.append(line[10:])
+        return "\n".join(body)
+
+    def test_a_row_is_its_jobs_conclusion_never_a_file_a_part_wrote(self):
+        """Review 2: a part (its tests, a dependency) could write another row's result into the folder it hands over.
+        No part writes a result file now, the status job reads none, and its lines are gate-status.sh's own (the
+        record readers): every row from its job's conclusion through JOB_ROWS, which decides each required part once."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        self.assertNotRegex(jobs_text, r"\.result\b(?!s)[^\n]*(gate-results|resultsDir|\$R\b)")
+        self.assertNotRegex(jobs_text, r"(gate-results|resultsDir|\$R\b)[^\n]*\.result\b")
+        script = self._step_script(jobs_text, "Each row from its job's conclusion")
+        between = lambda t: t[t.index("# >>> gate rows"):t.index("# <<< gate rows")]
+        self.assertEqual(between(script), between((ROOT / ".github" / "ci" / "gate-status.sh").read_text()))
+        self.assertNotIn(".result", script)
+        block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).split()
+        rows = [l.strip().split("|") for l in re.search(r"^  JOB_ROWS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines()]
+        self.assertEqual(sorted(label for _, labels in rows for label in labels.split()), sorted(block("REQUIRED_PARTS")))
+
+    def test_the_index_takes_each_platforms_newest_attempt(self):
+        """Review 2: after a rerun of only the failed jobs, the other platforms' bundles are in an earlier attempt."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        script = self._step_script(jobs_text, "tools/runtime_index.py over the bundles")
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "tools").mkdir()
+            (t / "tools" / "runtime_index.py").write_text(
+                "import os, sys\nfor k in sorted(os.listdir(sys.argv[1])): print(k, os.path.realpath(os.path.join(sys.argv[1], k)))\n")
+            names = {"macos-arm64": "darwin-arm64", "macos-x64": "darwin-x64", "windows-x64": "win32-x64", "linux-x64": "linux-x64", "linux-arm64": "linux-arm64"}
+            for name, key in names.items():
+                for a in ([1, 2] if name == "linux-x64" else [1]) + ([3] if name == "linux-arm64" else []):
+                    d = t / ".bundles" / f"bundle-{name}-a{a}"
+                    d.mkdir(parents=True)
+                    (d / f"runtime-{key}.manifest.json").write_text("{}")
+            env = dict(os.environ, GITHUB_RUN_ATTEMPT="2", RUNNER_TEMP=str(t / "rt"))
+            done = subprocess.run(["bash", "-c", script], cwd=t, capture_output=True, text=True, env=env)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            got = dict(line.split(" ", 1) for line in done.stdout.splitlines() if line.split(" ")[0] in names.values())
+            self.assertTrue(got["linux-x64"].endswith("bundle-linux-x64-a2"), got)
+            self.assertTrue(got["linux-arm64"].endswith("bundle-linux-arm64-a1"), "never an attempt after this one")
+            self.assertTrue(got["darwin-arm64"].endswith("bundle-macos-arm64-a1"), got)
+
+    def test_the_windows_suites_fail_when_they_list_no_test(self):
+        """Review 2: a listing that came back empty ran the suite whole, with no count to check; now the part fails."""
+        text = (ROOT / "ci" / "windows-run.ps1").read_text()
+        self.assertNotRegex(text, r"= @\('tests\.test_(launcher|installer)'\)")
+        self.assertIn("$unlisted += 'tests.test_launcher'", text)
+        self.assertIn("$unlisted += 'tests.test_installer'", text)
+        self.assertRegex(text, r"foreach \(\$u in \$unlisted\) \{\s+\$suites = \$false")
+
     def test_the_combined_runtime_index_keeps_lock_sha256(self):
         import runtime_index
         with tempfile.TemporaryDirectory() as tmp:
@@ -1290,6 +1348,8 @@ class StampFromParts(unittest.TestCase):
         subprocess.run([*git, "add", "-A"], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "c"], check=True)
         self.sha = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        # main is this commit (the stamp needs main's REQUIRED_PARTS too: ci/run.sh main_required)
+        subprocess.run(["git", "-C", str(self.repo), "update-ref", "refs/remotes/origin/main", self.sha], check=True)
         self.logs = self.tmp / "logs"
 
     def result(self, part: str, value: str, log: str = "ok\n", commit: str | None = None):

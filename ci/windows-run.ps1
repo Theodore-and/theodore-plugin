@@ -84,13 +84,16 @@ print("\n".join(ids(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))))
     $groups = [ordered]@{}
     for ($i = 0; $i -lt $n; $i++) { $groups["launcher-$i"] = @() }
     for ($i = 0; $i -lt $launcherIds.Count; $i++) { $groups["launcher-$($i % $n)"] += $launcherIds[$i] }
-    if (-not $launcherIds.Count) { $groups = [ordered]@{ 'launcher-0' = @('tests.test_launcher') } }  # could not list: the suite whole
+    # A suite that lists no test fails the part: its groups' counts are what show a test lost or doubled, and an empty
+    # listing would leave nothing to count (it was once run whole instead, with no count to check).
+    $unlisted = @()
+    if (-not $launcherIds.Count) { $unlisted += 'tests.test_launcher' }
     # The installer suite in two groups the same way (one group of it was the long pole once the rest was split)
     $installerIds = @(& "$env:SystemRoot\System32\cmd.exe" /d /s /c "`"`"$py`" `"$lister`" tests.test_installer 2>nul`"" | Where-Object { $_ -match '^tests\.test_installer\.[A-Za-z0-9_.]+$' })
     if ($installerIds.Count) {
         for ($i = 0; $i -lt 2 * $PartCount; $i++) { $groups["installer-$i"] = @() }
         for ($i = 0; $i -lt $installerIds.Count; $i++) { $groups["installer-$($i % (2 * $PartCount))"] += $installerIds[$i] }
-    } else { $groups['installer-0'] = @('tests.test_installer') }  # could not list: the suite whole
+    } else { $unlisted += 'tests.test_installer' }
     $slow = @('tests.test_launcher', 'tests.test_installer')
     # The other suites in two groups, largest module first into the lightest group (by file size): one 'rest' group
     # was itself the long pole once the launcher suite was split; with the installer suite in two groups, three 'rest'
@@ -145,6 +148,10 @@ print("\n".join(ids(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))))
     }
     [IO.File]::AppendAllText("$out\timing.txt", "suites side by side ($($procs.Count) processes): $([int]((Get-Date) - $t0).TotalSeconds) s`r`n")
     $suites = -not @($ok.Keys | Where-Object { $_ -notlike 'rest-*' -and -not $ok[$_] }).Count
+    foreach ($u in $unlisted) {
+        $suites = $false
+        [IO.File]::AppendAllText("$out\runtime.log", "===== $u listed no test (list_tests.py): fail`r`n")
+    }
     $rest = -not @($ok.Keys | Where-Object { $_ -like 'rest-*' -and -not $ok[$_] }).Count
     [IO.File]::AppendAllText("$out\shim.log", "===== the launcher and installer suites ran once, in runtime.log: $(if ($suites) { 'pass' } else { 'fail' })`r`n")
     $runtime = $runtime -and $suites
