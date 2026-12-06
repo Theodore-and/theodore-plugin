@@ -422,6 +422,7 @@ class Workflows(unittest.TestCase):
         rows = [l.strip().split("|") for l in re.search(r"^  JOB_ROWS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines()]
         self.assertEqual(sorted(label for _, labels in rows for label in labels.split()), sorted(block("REQUIRED_PARTS")))
 
+    @unittest.skipIf(os.name == "nt" or not all(shutil.which(t) for t in ("bash", "jq")), "the status job's lines run on the controller (bash, jq)")
     def test_a_clean_log_another_job_planted_hides_no_test_failure(self):
         """Review 3: the mark read the first <row>.log in glob order, from any artifact; a job could plant a clean one
         under another row's name. Every log of the row is read now: one that shows a failed test marks it."""
@@ -460,6 +461,7 @@ class Workflows(unittest.TestCase):
             posted = (api / "posted").read_text()
             self.assertIn(f"context=gate/plugin/testfail/{label}", posted)
 
+    @unittest.skipIf(os.name == "nt" or not all(shutil.which(t) for t in ("bash", "python3")), "the index step runs on a Linux machine (bash, python3)")
     def test_the_index_takes_each_platforms_newest_attempt(self):
         """Review 2: after a rerun of only the failed jobs, the other platforms' bundles are in an earlier attempt."""
         jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
