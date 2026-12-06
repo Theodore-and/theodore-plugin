@@ -15,6 +15,10 @@
 #                                                          (gate/<repo>) is success at <sha>, posted by GitHub Actions
 #   gate-status.sh stamped-ancestor <owner/repo> <context> <sha>   the nearest of <sha>'s 300 first ancestors (itself
 #                                                          included) whose <context> is success, posted by GitHub Actions
+#   gate-status.sh parts <owner/repo> <repo> <sha>        every part's newest status at <sha> posted by GitHub Actions, a
+#                                                          line each: <part> TAB <state> TAB <run URL> (a test failure's
+#                                                          mark as testfail/<part>): what the local release scripts take
+#                                                          as records of the pool's rows, the Mac's rows being run here
 # The part and stamp commands run in the workflow: GH_TOKEN (statuses: write), GITHUB_REPOSITORY, GITHUB_SHA,
 # GITHUB_RUN_ID, GITHUB_SERVER_URL. green and stamped-ancestor run anywhere gh is signed in.
 set -uo pipefail
@@ -73,5 +77,12 @@ case "${1:-}" in
       [ "$(printf '%s' "$page" | jq -r '.data.repository.object.history.pageInfo.hasNextPage')" = true ] || exit 1
       after=$(printf '%s' "$page" | jq -r '.data.repository.object.history.pageInfo.endCursor'); n=$((n + 100))
     done; exit 1 ;;
-  *) sed -n '2,16p' "$0"; exit 64 ;;
+  parts)
+    slug=$2 repo=$3 sha=$4
+    # newest first per context (GitHub lists a commit's statuses newest first; sorted again here by time, to be sure)
+    gh api --paginate "repos/$slug/commits/$sha/statuses?per_page=100" 2>/dev/null | jq -r -s --arg p "gate/$repo/" 'add // []
+      | map(select(.creator.login == "github-actions[bot]" and (.context | startswith($p))))
+      | sort_by(.created_at) | reverse | unique_by(.context) | .[]
+      | [(.context | ltrimstr($p)), .state, (.target_url // "")] | @tsv' ;;
+  *) sed -n '2,20p' "$0"; exit 64 ;;
 esac

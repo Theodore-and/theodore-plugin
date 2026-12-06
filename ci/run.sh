@@ -1,6 +1,7 @@
 #!/bin/sh
-# The local runner: every check of this repository, per platform, from one Mac. It is the source of truth: nothing
-# depends on GitHub Actions (the files in .github/workflows/ are a manual-only mirror that no push or pull request starts).
+# The local runner: every check of this repository, per platform, from one Mac. The GitHub Actions gate
+# (.github/workflows/gate.yml, on a push to gate/**, release/** or main) runs the same targets on the cloud pool, off this
+# Mac, and its per-row commit statuses count as this runner's records (import_pool, require).
 #
 #   ci/run.sh macos-arm64              natively
 #   ci/run.sh macos-x64                under Rosetta (arch -x86_64), with the x64 CPython and Node
@@ -23,7 +24,9 @@
 #   ci/run.sh record                   copy the table and logs to $THEODORE_CI_LOGS/<date>/plugin-<commit>-<time>/
 #                                      (default ~/theodore-ci) and, when every row passed on a clean tree, write the
 #                                      stamp green/plugin/<commit> ("checks green at <commit>")
-#   ci/run.sh require [commit]         exit 0 only when that commit (default HEAD) has the stamp: release steps call it
+#   ci/run.sh require [commit]         exit 0 only when that commit (default HEAD) has the stamp: release steps call it.
+#                                      The GitHub Actions gate's statuses count (gate/plugin, or its per-row parts with this
+#                                      Mac's records of the macOS rows: import_pool), and the stamp is then written here
 #   ci/run.sh stamp                    record this tree's results per target and write the stamp when every target has
 #                                      a green record at this commit (a target that failed for an outside reason is
 #                                      rerun alone; a test failure needs a new commit)
@@ -545,6 +548,41 @@ record() {
 # pass at that commit counts: a test failure needs its fix and a new commit. The stamp is written when every
 # required job has a green record and none is marked.
 REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime windows-x64-shim windows-x64-runtime linux-x64-shim linux-x64-runtime linux-arm64-shim linux-arm64-runtime network-job archives-build"
+# The GitHub Actions gate (.github/workflows/gate.yml) runs the rows on the cloud pool, off this Mac, and posts a commit
+# status per part (gate/plugin/<part>, split as the workflow splits them; gate/plugin/testfail/<part> marks a test
+# failure). Those statuses are taken here as per-target records of the commit (import_pool), so a release check no
+# longer depends on this Mac's sessions for the pool's rows:
+#   pool rows   secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-*
+#   Mac rows    macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime: run here (ci/run.sh macos-arm64,
+#               ci/run.sh macos-x64 at the commit) until the release Mac is the gate's runner (GATE_MACOS=on); then
+#               they come from the gate's statuses too
+# The record names the run. CI_POOL=off ignores the gate's statuses; inside the workflow itself they are never read.
+CI_GITHUB_REPO=${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}
+pool_parts_of() { # part: the gate's statuses that make its record (a shim job, and Windows, in 2 parts)
+  case "$1" in *-shim|windows-x64-runtime) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
+}
+import_pool() { # sha: the gate's green parts at that commit become per-target records here, its test-failure marks marks
+  [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_POOL:-on}" != off ] && [ -f "$ROOT/.github/ci/gate-status.sh" ] || return 0
+  ip_sha=$1; ip_dir="$LOGS/green/plugin-parts/$ip_sha"
+  ip_st=$(bash "$ROOT/.github/ci/gate-status.sh" parts "$CI_GITHUB_REPO" plugin "$ip_sha" 2>/dev/null) || return 0
+  [ -n "$ip_st" ] || return 0
+  for ip_part in $REQUIRED_PARTS; do
+    ip_ok=1 ip_url= ip_marks=
+    for ip_p in $(pool_parts_of "$ip_part"); do
+      ip_line=$(printf '%s\n' "$ip_st" | awk -F'\t' -v c="$ip_p" '$1 == c')
+      [ "$(printf '%s' "$ip_line" | cut -f2)" = success ] || ip_ok=
+      ip_url=${ip_url:-$(printf '%s' "$ip_line" | cut -f3)}
+      printf '%s\n' "$ip_st" | awk -F'\t' -v c="testfail/$ip_p" '$1 == c { f = 1 } END { exit !f }' && ip_marks="$ip_marks $ip_p"
+    done
+    if [ -n "$ip_marks" ]; then
+      [ -f "$ip_dir/$ip_part.testfail" ] || { mkdir -p "$ip_dir"
+        printf 'test failure at %s\n%s\nthe GitHub Actions gate marked:%s (%s)\n' "$ip_sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ip_marks" "$ip_url" > "$ip_dir/$ip_part.testfail"; }
+    elif [ -n "$ip_ok" ] && [ ! -f "$ip_dir/$ip_part" ]; then
+      mkdir -p "$ip_dir"
+      printf 'green at %s\n%s\nthe GitHub Actions gate: %s (%s)\n' "$ip_sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(pool_parts_of "$ip_part")" "$ip_url" > "$ip_dir/$ip_part"
+    fi
+  done
+}
 # This Mac asleep while a job ran (a lid closed on battery: no assertion prevents that sleep) is an outside failure too:
 # tests that wait on a clock, and every connection to a build machine, fail then. True when the power log holds a
 # Sleep entry between the birth of the job's log and the time of its result.
@@ -618,14 +656,15 @@ note_parts() { # record this run's results as per-target records for the commit
     esac
   done
 }
-stamp_from_parts() {
-  sha=$(commit); parts="$LOGS/green/plugin-parts/$sha"; missing=; marked=
+stamp_from_parts() { # [sha] (default HEAD)
+  sha=${1:-$(commit)}; import_pool "$sha"; parts="$LOGS/green/plugin-parts/$sha"; missing=; marked=
   for part in $REQUIRED_PARTS; do
     [ -f "$parts/$part.testfail" ] && marked="$marked $part"
     [ -f "$parts/$part" ] || missing="$missing $part"
   done
   if [ -n "$marked" ]; then say "no stamp: test failures at this commit (${marked# }): fix them in a new commit"; return 1; fi
   if [ -n "$missing" ]; then say "no stamp yet: no green record at this commit for${missing}"; return 1; fi
+  case "$(cat "$parts"/* 2>/dev/null)" in *"the GitHub Actions gate"*) parts="$parts (rows from the GitHub Actions gate among them)" ;; esac
   mkdir -p "$LOGS/green/plugin"
   printf 'checks green at %s\n%s\n%s\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$parts" > "$LOGS/green/plugin/$sha"
   say "checks green at $sha (every target has a green record: $parts)"
@@ -644,6 +683,7 @@ parts_of() { # target: its per-target records
 stamp_from_plan() { # dest: true when the commit's recorded plan is complete (then the stamp is written)
   sha=$(commit); file="$LOGS/green/plugin-plans/$sha"; parts="$LOGS/green/plugin-parts/$sha"
   [ -f "$file" ] || return 1
+  import_pool "$sha"
   class=$(sed -n 1p "$file"); from=$(sed -n 2p "$file"); decided=$(sed -n 3p "$file")
   missing=; marked=
   for t in $(targets_of "$class"); do
@@ -664,12 +704,14 @@ require() {
   if [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
   # The GitHub Actions gate (.github/workflows/gate.yml: every REQUIRED_PARTS row and the index) stamps the commit itself
   # with the status gate/plugin; when it is green there, the local stamp is written from it, naming the run.
-  if url=$(bash "$ROOT/.github/ci/gate-status.sh" green "${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}" gate/plugin "$sha" 2>/dev/null); then
+  if [ "${CI_POOL:-on}" != off ] && url=$(bash "$ROOT/.github/ci/gate-status.sh" green "$CI_GITHUB_REPO" gate/plugin "$sha" 2>/dev/null); then
     mkdir -p "$LOGS/green/plugin"
     printf 'checks green at %s\n%s\n%s (GitHub Actions gate)\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$url" > "$LOGS/green/plugin/$sha"
     head -n 1 "$LOGS/green/plugin/$sha"; exit 0
   fi
-  echo "no green check for $sha: run ci/run.sh all --azure at that commit (stamps in $LOGS/green/plugin/), or push it to gate/<name> (the GitHub Actions gate)" >&2; exit 1
+  # The gate's rows at that commit with this Mac's own records of the others (the macOS rows until the Mac is its runner)
+  if stamp_from_parts "$sha" >&2 && [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
+  echo "no green check for $sha: push it to gate/<name> (the GitHub Actions gate: every row but the macOS ones on the pool), then run ci/run.sh macos-arm64 and ci/run.sh macos-x64 at that commit here; or ci/run.sh all --azure (stamps in $LOGS/green/plugin/)" >&2; exit 1
 }
 
 # --- which checks a commit needs: one table ---------------------------------------------------------------------------
@@ -726,7 +768,7 @@ class_of() {
 rank_of() { i=0; for c in $CLASS_RANK; do [ "$c" = "$1" ] && { echo $i; return; }; i=$((i + 1)); done; echo 99; }
 stamped_ancestor() {
   # the nearest stamped ancestor, by a local stamp or by the GitHub Actions gate's status, whichever is nearer
-  gh_hit=$(bash "$ROOT/.github/ci/gate-status.sh" stamped-ancestor "${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}" gate/plugin "$(commit)" 2>/dev/null) || gh_hit=
+  gh_hit=; [ "${CI_POOL:-on}" = off ] || gh_hit=$(bash "$ROOT/.github/ci/gate-status.sh" stamped-ancestor "$CI_GITHUB_REPO" gate/plugin "$(commit)" 2>/dev/null) || gh_hit=
   for c in $(git -C "$ROOT" rev-list --max-count=300 HEAD); do
     { [ -f "$LOGS/green/plugin/$c" ] || [ "$c" = "$gh_hit" ]; } && { echo "$c"; return 0; }
   done

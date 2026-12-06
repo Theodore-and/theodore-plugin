@@ -210,5 +210,86 @@ class ExitStatus(unittest.TestCase):
         self.assertIn("checks NOT green", self.run_target("record").stdout)
 
 
+@unittest.skipIf(os.name == "nt" or not all(shutil.which(tool) for tool in ("sh", "bash", "git", "jq")),
+                 "ci/run.sh runs on the Mac (sh, bash, git, jq)")
+class PoolRecords(unittest.TestCase):
+    """`ci/run.sh require` takes the GitHub Actions gate's per-row statuses as records of the commit (the pool's rows) and
+    writes the stamp once this Mac holds its own records of the macOS rows; a test failure the gate marked keeps it off.
+    A stand-in gh serves the commit's statuses (gate-status.sh parts); every other gh call fails."""
+
+    setUp, write, release, git, commit = Plan.setUp, Plan.write, Plan.release, Plan.git, Plan.commit
+    POOL = ["secrets-scan", "network-job", "archives-build", "index-build", "linux-arm64-runtime", "linux-x64-runtime",
+            "linux-arm64-shim:1of2", "linux-arm64-shim:2of2", "linux-x64-shim:1of2", "linux-x64-shim:2of2",
+            "windows-x64-shim:1of2", "windows-x64-shim:2of2", "windows-x64-runtime:1of2", "windows-x64-runtime:2of2"]
+    MAC = ["macos-arm64-shim", "macos-arm64-runtime", "macos-x64-shim", "macos-x64-runtime"]
+
+    def prepare(self, statuses: list[tuple[str, str]]):
+        self.write(".github/ci/gate-status.sh", (ROOT / ".github" / "ci" / "gate-status.sh").read_text(encoding="utf-8"))
+        self.write("client/theodore_client/cli.py", "print('hello')\n")
+        self.commit("a commit the gate ran")
+        self.sha = self.git("rev-parse", "HEAD")
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        import json
+        rows = [{"context": "gate/plugin/" + part, "state": state, "created_at": "2026-12-06T10:00:%02dZ" % i,
+                 "target_url": "https://github.com/o/r/actions/runs/1", "creator": {"login": "github-actions[bot]"}}
+                for i, (part, state) in enumerate(statuses)]
+        # a status no workflow posted (a person's token) is never read
+        rows.append({"context": "gate/plugin/windows-x64-shim:2of2", "state": "success", "created_at": "2026-12-06T11:00:00Z",
+                     "target_url": "", "creator": {"login": "someone"}})
+        (self.tmp / "statuses.json").write_text(json.dumps(rows))
+        gh = bin_dir / "gh"
+        gh.write_text('#!/bin/sh\ncase " $* " in *" --paginate "*) cat "%s" ;; *) exit 1 ;; esac\n' % (self.tmp / "statuses.json"))
+        gh.chmod(0o755)
+        self.path = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+
+    def require(self, **extra: str) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX", "THEODORE_", "GITHUB_", "CI_"))}
+        env.update(THEODORE_CI_LOGS=str(self.logs), PATH=self.path, **extra)
+        return subprocess.run(["sh", "ci/run.sh", "require", self.sha], cwd=self.repo, capture_output=True, text=True, env=env, timeout=60)
+
+    def mac_records(self):
+        parts = self.logs / "green" / "plugin-parts" / self.sha
+        parts.mkdir(parents=True, exist_ok=True)
+        for part in self.MAC:
+            (parts / part).write_text("green at %s\n" % self.sha)
+
+    def test_the_pool_rows_alone_are_not_green(self):
+        self.prepare([(p, "success") for p in self.POOL])
+        done = self.require()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("macos-arm64-shim", done.stderr)
+        parts = self.logs / "green" / "plugin-parts" / self.sha
+        self.assertIn("the GitHub Actions gate", (parts / "linux-x64-shim").read_text())
+        self.assertFalse((parts / "macos-arm64-shim").exists())
+
+    def test_the_pool_rows_and_this_macs_macos_rows_are_green(self):
+        self.prepare([(p, "success") for p in self.POOL])
+        self.mac_records()
+        done = self.require()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.strip(), "checks green at " + self.sha)
+        self.assertIn("GitHub Actions gate", (self.logs / "green" / "plugin" / self.sha).read_text())
+
+    def test_one_part_of_a_split_row_missing_is_not_green(self):
+        self.prepare([(p, "success") for p in self.POOL if p != "windows-x64-shim:2of2"])
+        self.mac_records()
+        done = self.require()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("windows-x64-shim", done.stderr)
+
+    def test_a_marked_test_failure_keeps_the_stamp_off_after_a_rerun_passed(self):
+        self.prepare([(p, "success") for p in self.POOL] + [("testfail/linux-arm64-shim:2of2", "failure")])
+        self.mac_records()
+        done = self.require()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("test failures", done.stderr)
+
+    def test_ci_pool_off_reads_no_status(self):
+        self.prepare([(p, "success") for p in self.POOL])
+        self.mac_records()
+        self.assertNotEqual(self.require(CI_POOL="off").returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
