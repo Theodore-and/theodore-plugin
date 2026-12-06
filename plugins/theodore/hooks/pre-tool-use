@@ -36,7 +36,12 @@ esac
 # A Unicode escape is a non-surrogate code unit or a high/low surrogate pair.
 hex='[0-9a-fA-F]'
 unicode_re="u([0-9a-cA-Ce-fE-F]$hex{3}|[dD][0-7]$hex{2}|[dD][89a-bA-B]$hex{2}\\\\u[dD][c-fC-F]$hex{2})"
-json_string_re='^([^"\\[:cntrl:]]|\\(["\\/bfnrt]|'"$unicode_re"'))*'
+# Controls a JSON string may not hold raw. Not [:cntrl:]: Git Bash's C locale (Cygwin) counts bytes 0x80-0x9F as
+# controls too, which would stop at the middle bytes of UTF-8 characters such as an en dash (E2 80 93) that macOS and
+# Linux pass. The checks above already refuse every other ASCII control in the whole payload, so only JSON whitespace
+# is left to stop on (and bash cannot hold \001 or \177 in a pattern: it uses them for its own quoting).
+ascii_ctl=$'\t\n\r'
+json_string_re='^([^"\\'"$ascii_ctl"']|\\(["\\/bfnrt]|'"$unicode_re"'))*'
 
 skip_space() {
   # Match a run of whitespace in one pass, including a whitespace-only tail.
@@ -71,7 +76,7 @@ json_string() {
   fi
   string=
   while :; do
-    span=${json%%[\"\\[:cntrl:]]*}
+    span=${json%%[\"\\$ascii_ctl]*}
     json=${json#"$span"}
     string=$string$span
     case "$json" in
@@ -239,7 +244,7 @@ workspace_path() {
       ;;
     *) case "$path" in /*) ;; *) return 1 ;; esac ;;
   esac
-  case "$path/" in *..*|*//*|*/./*|*[[:cntrl:]]*) return 1 ;; esac
+  case "$path/" in *..*|*//*|*/./*|*[$ascii_ctl]*) return 1 ;; esac
   # Protect state on case-insensitive filesystems as well.
   shopt -s nocasematch
   case "$path/" in
