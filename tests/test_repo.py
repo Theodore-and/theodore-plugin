@@ -349,19 +349,43 @@ class Workflows(unittest.TestCase):
 
     def test_no_hosted_workflow_starts_on_push_or_pull_request(self):
         for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            if workflow.name in ("gate.yml", "gate-jobs.yml"):
+                continue  # the self-hosted gate: test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool
             text = workflow.read_text()
             on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-            runs_on = re.findall(r"^\s+runs-on:\s*(.+)$", text, re.M)
-            if runs_on and all("self-hosted" in r for r in runs_on):
-                # the gate on the self-hosted pool (gate.yml): pushes to its own branches start it, a pull request
-                # never does (this repository is public: fork code must not reach the pool), nor a schedule
-                self.assertNotIn("pull_request", on, workflow.name)
-                self.assertNotIn("schedule", on, workflow.name)
-                continue
+            self.assertTrue(all("self-hosted" not in r for r in re.findall(r"^\s+runs-on:\s*(.+)$", text, re.M)), workflow.name)
             self.assertEqual(on.split()[0], "workflow_dispatch:", workflow.name)
             self.assertNotIn("push", on, workflow.name)
             self.assertNotIn("pull_request", on, workflow.name)
             self.assertNotIn("schedule", on, workflow.name)
+
+    def test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool(self):
+        """This repository is public. The gate (gate.yml) starts on a push or by hand and only calls gate-jobs.yml at
+        main, the one workflow the runner group admits; every job there runs only for a push or by hand (a fork's pull
+        request that calls it gets none); no job that checks out the commit holds a token that can post a status."""
+        gate = (ROOT / ".github" / "workflows" / "gate.yml").read_text()
+        on = gate.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(sorted(re.findall(r"^  (\w+):", on, re.M)), ["push", "workflow_dispatch"])
+        self.assertEqual(re.findall(r"^\s+uses:\s*(\S+)", gate, re.M), ["Theodore-and/theodore-plugin/.github/workflows/gate-jobs.yml@main"])
+        self.assertNotIn("runs-on", gate)
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        self.assertEqual(jobs_text.split("\non:\n", 1)[1].split("\n\n", 1)[0].split(), ["workflow_call:"])
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", jobs_text.split("\njobs:\n", 1)[1], re.M | re.S))
+        self.assertIn("status", jobs)
+        for name, body in jobs.items():
+            cond = re.search(r"^    if: (.+)$", body, re.M)
+            self.assertTrue(cond and "github.event_name == 'push' || github.event_name == 'workflow_dispatch'" in cond.group(1), name)
+            self.assertIn("    permissions:\n", body, name)
+            checkouts = len(re.findall(r"uses: actions/checkout@", body))
+            self.assertEqual(checkouts, body.count("persist-credentials: false"), name)
+            for uses in re.findall(r"^\s+(?:- )?uses:\s*(\S+)", body, re.M):
+                self.assertRegex(uses, r"^actions/[\w-]+@[0-9a-f]{40}$", name + ": an action pinned by commit")
+            if checkouts:
+                self.assertNotIn("github.token", body, name)
+                self.assertNotIn("statuses:", body, name)
+                self.assertNotIn("theodore-controller", body, name + ": the commit's code never runs on the controller")
+            elif name != "wake":
+                self.assertEqual(name, "status", "only the status job posts")
 
     def test_the_combined_runtime_index_keeps_lock_sha256(self):
         import runtime_index

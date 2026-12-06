@@ -126,6 +126,16 @@ print("\n".join(ids(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))))
         $ok[$g] = ($procs[$g].ExitCode -eq 0)
         $log = if ($g -like 'rest-*') { "$out\shim.log" } else { "$out\runtime.log" }
         [IO.File]::AppendAllText($log, "===== $g ($($groups[$g].Count) names): exit $($procs[$g].ExitCode)`r`n")
+        # A group of listed test ids (the launcher and installer groups) must run exactly that many tests: a split that
+        # lost or doubled a test would otherwise pass unseen.
+        if (-not @($groups[$g] | Where-Object { $_ -notmatch '^tests\.test_(launcher|installer)\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$' }).Count) {
+            $errText = if (Test-Path "$out\$g.part") { [IO.File]::ReadAllText("$out\$g.part") } else { '' }
+            $ran = [regex]::Match($errText, '(?m)^Ran (\d+) tests? in ')
+            if (-not $ran.Success -or [int]$ran.Groups[1].Value -ne $groups[$g].Count) {
+                $ok[$g] = $false
+                [IO.File]::AppendAllText($log, "===== $g ran $(if ($ran.Success) { $ran.Groups[1].Value } else { 'no' }) tests of the $($groups[$g].Count) listed: fail`r`n")
+            }
+        }
         foreach ($part in "$out\$g.out", "$out\$g.part") {  # the program's own bytes, as Step keeps them
             if (-not (Test-Path $part)) { continue }
             $bytes = [IO.File]::ReadAllBytes($part); $fs = [IO.File]::Open($log, 'Append')

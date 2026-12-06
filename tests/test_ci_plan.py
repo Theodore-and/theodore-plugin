@@ -249,15 +249,22 @@ class PoolRecords(unittest.TestCase):
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         import json
-        rows = [{"context": "gate/plugin/" + part, "state": state, "created_at": "2026-12-06T10:00:%02dZ" % i,
-                 "target_url": "https://github.com/o/r/actions/runs/1", "creator": {"login": "github-actions[bot]"}}
+        runs = "https://github.com/Theodore-and/theodore-plugin/actions/runs/"
+        rows = [{"id": 100 + i, "context": "gate/plugin/" + part, "state": state, "created_at": "2026-12-06T10:00:00Z",
+                 "target_url": runs + "1", "creator": {"login": "github-actions[bot]"}}
                 for i, (part, state) in enumerate(statuses)]
-        # a status no workflow posted (a person's token) is never read
-        rows.append({"context": "gate/plugin/windows-x64-shim:2of2", "state": "success", "created_at": "2026-12-06T11:00:00Z",
+        # a status no workflow posted (a person's token) is never read, nor one another workflow's run posted
+        rows.append({"id": 900, "context": "gate/plugin/windows-x64-shim:2of2", "state": "success", "created_at": "2026-12-06T11:00:00Z",
                      "target_url": "", "creator": {"login": "someone"}})
+        rows.append({"id": 901, "context": "gate/plugin/windows-x64-shim:2of2", "state": "success", "created_at": "2026-12-06T11:00:00Z",
+                     "target_url": runs + "2", "creator": {"login": "github-actions[bot]"}})
         (self.tmp / "statuses.json").write_text(json.dumps(rows))
         gh = bin_dir / "gh"
-        gh.write_text('#!/bin/sh\ncase " $* " in *" --paginate "*) cat "%s" ;; *) exit 1 ;; esac\n' % (self.tmp / "statuses.json"))
+        # run 1: a push run of the gate at this commit; run 2: another workflow's
+        gh.write_text('#!/bin/sh\ncase " $* " in *" --paginate "*) cat "%s" ;;\n'
+                      '  *" repos/Theodore-and/theodore-plugin/actions/runs/1 "*) printf \'.github/workflows/gate.yml\\t%s\\tpush\\n\' ;;\n'
+                      '  *" repos/Theodore-and/theodore-plugin/actions/runs/2 "*) printf \'.github/workflows/front.yml\\t%s\\tpush\\n\' ;;\n'
+                      '  *) exit 1 ;; esac\n' % (self.tmp / "statuses.json", self.sha, self.sha))
         gh.chmod(0o755)
         self.path = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
 
