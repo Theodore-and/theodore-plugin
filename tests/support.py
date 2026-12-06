@@ -556,7 +556,13 @@ class Sandbox:
                 except (OSError, ValueError):
                     busy = True
                     continue
-                if not state.get("done") and not state.get("failed") and _alive(int(state.get("pid") or 0)):
+                if state.get("done") or state.get("failed"):
+                    continue
+                pid = int(state.get("pid") or 0)
+                # A record still "starting" (pid 0 under a run id, written before the job's process exists) is busy too,
+                # for the 30 s the client itself counts it alive (Job.alive).
+                starting = not pid and state.get("run_id") and time.time() - float(state.get("started") or 0) < 30
+                if starting or _alive(pid):
                     busy = True
             pid_file = self.home / "state" / "bootstrap" / "pid"
             if pid_file.exists():

@@ -45,6 +45,14 @@ jobs:
           # The unpacked trees go under a short path (matters on Windows).
           TMPDIR: ${{ runner.temp }}
         run: python runtime/build/smoke_test.py --bundle out --platform ${{ matrix.platform }}
+      - name: Windows hidden processes and uninstall through the short command
+        if: matrix.platform == 'win32-x64'
+        env:
+          THEODORE_TEST_BUNDLE: ${{ github.workspace }}/out
+        run: >-
+          python -m unittest -v tests.test_windows_text.WindowsProcessFlags tests.test_windows_text.WindowsCleanup
+          tests.test_first_start.InterruptedSelfTest
+          tests.test_installer.Installer.test_uninstall_through_the_windowsapps_shim_exits_cleanly_and_removes_both_paths
       # The launcher and the installer bootstrap this very bundle from the local fake API (stage 1 with the system
       # tar and curl, stage 2 with the bundle's own Python), in a clean home whose path has a space.
       - name: Launcher and installer against the bundle

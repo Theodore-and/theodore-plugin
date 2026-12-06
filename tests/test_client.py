@@ -3337,7 +3337,8 @@ class Internals(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             job = core.Job.__new__(core.Job)
             job.name, job.path = "setup", Path(tmp) / "setup.json"
-            job.path.write_text(json.dumps({"pid": os.getpid(), "phase": "runtime", "percent": 40}))
+            job.path.write_text(json.dumps({"pid": os.getpid(), "phase": "runtime", "percent": 40, "started": int(time.time()),
+                                            "image": sys.executable, "created": 123.5}))
             real_read = Path.read_text
             held_until = time.monotonic() + 2.5
 
@@ -3346,6 +3347,7 @@ class Internals(unittest.TestCase):
                     raise PermissionError(13, "The process cannot access the file because it is being used by another process")
                 return real_read(path, *args, **kwargs)
             with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=True), \
+                    mock.patch.object(core, "_windows_process_facts", return_value=(sys.executable, 123.5)), \
                     mock.patch.object(Path, "read_text", read_text):
                 began = time.monotonic()
                 self.assertTrue(job.alive(), "held, then read: the job is running")

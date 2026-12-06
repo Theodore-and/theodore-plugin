@@ -28,6 +28,8 @@ import threading
 import time
 from pathlib import Path
 
+from ..core import CREATE_BREAKAWAY_FROM_JOB, HIDDEN_PROCESS_GROUP
+
 
 def write_denied(error: OSError) -> bool:
     return isinstance(error, PermissionError) or error.errno == errno.EROFS
@@ -461,11 +463,10 @@ def spawn_detached(command: list[str], home: Path, env: dict | None = None) -> i
         kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": stderr, "env": environment,
                   "cwd": str(home), "close_fds": True}
         if IS_WINDOWS:
-            flags = 0x00000008 | 0x00000200 | 0x08000000      # DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW
             try:
-                child = subprocess.Popen(command, creationflags=flags | 0x01000000, **kwargs)    # + CREATE_BREAKAWAY_FROM_JOB
-            except OSError:              # a job that forbids breaking away: detached all the same
-                child = subprocess.Popen(command, creationflags=flags, **kwargs)
+                child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
+            except OSError:              # a job that forbids breaking away still gets its own hidden console
+                child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP, **kwargs)
             return child.pid
         child = subprocess.Popen(command, start_new_session=True, **kwargs)
         threading.Thread(target=child.wait, name="service-reaper", daemon=True).start()

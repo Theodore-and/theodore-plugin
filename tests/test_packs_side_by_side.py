@@ -121,11 +121,15 @@ class OnePacksJob(PackHome):
         spawned = []
 
         def spawn(job, argv):
-            """Job.spawn's record: no process named until the start returns (the relay's shell, up to a second)."""
+            """Job.spawn's records as 0.5.26 writes them: at once a starting record with its run id and no process yet
+            (the start takes up to a second), then the process with its identity (image and creation time on
+            Windows), which Job.alive needs before a live number counts as this job's."""
             spawned.append(argv)
-            core.write_json(job.path, {"pid": 0, "phase": "starting", "percent": 0, "started": int(time.time())})
+            run_id = str(time.time_ns())
+            core.write_json(job.path, {"pid": 0, "phase": "starting", "percent": 0, "started": int(time.time()), "run_id": run_id})
             time.sleep(0.4)
-            job.update(pid=os.getpid())
+            core.write_json(job.path, {"pid": os.getpid(), "phase": "starting", "percent": 0, "started": int(time.time()),
+                                       "run_id": run_id, **job._identity(os.getpid())})
         answers = []
         with mock.patch.object(core.Job, "spawn", spawn):
             first = threading.Thread(target=lambda: answers.append(install.start_packs_job()))

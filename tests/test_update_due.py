@@ -23,7 +23,7 @@ import support  # noqa: E402,F401  (puts the client on the path)
 from support import ClientCase  # noqa: E402
 from fake_api import iso  # noqa: E402
 from service_support import make_runtime  # noqa: E402
-from theodore_client import account, api, commands, core, credentials, install  # noqa: E402
+from theodore_client import account, api, commands, core, credentials, install, usage  # noqa: E402
 
 HOURS = 3600
 
@@ -73,6 +73,18 @@ class DueByTheClockOnDisk(HomeCase):
         self.checked(1)
         with mock.patch.object(core.Job, "spawn") as spawn, mock.patch.object(install, "fetch_channel_manifest") as fetch:
             self.assertFalse(install.check_updates_when_due())
+        spawn.assert_not_called()
+        fetch.assert_not_called()
+
+    def test_a_plugin_check_due_alone_starts_nothing_from_a_command(self):
+        # 0.5.26 CI: a published plugin with no attempt recorded yet (a fresh set-up) made every command start the
+        # per-assistant plugin job, one process more on the hot path. It rides on the channel check instead.
+        make_runtime(self.home)
+        self.checked(1, plugin_latest="0.5.26")
+        self.assertTrue(install.plugin_update_due(install.update_state()))
+        with mock.patch.object(core.Job, "spawn") as spawn, mock.patch.object(install, "fetch_channel_manifest") as fetch:
+            self.assertFalse(install.check_updates_when_due())
+            self.assertIsNone(install.check_updates(wait=0.0, timeout=1.0))
         spawn.assert_not_called()
         fetch.assert_not_called()
 
@@ -144,6 +156,7 @@ class TheServicesClock(HomeCase):
             clock._updates_when_due()
             check.assert_called_once()
             self.assertFalse(check.call_args.kwargs["force"])
+            self.assertEqual(check.call_args.kwargs["timeout"], 20)
         self.checked(0)
         with mock.patch.object(install, "check_updates") as check:
             clock._updates_when_due()
@@ -159,6 +172,7 @@ class TheServicesClock(HomeCase):
             clock._nudged()
             check.assert_called_once()
             self.assertTrue(check.call_args.kwargs["force"])
+            self.assertEqual(check.call_args.kwargs["timeout"], 20)
 
     def test_every_call_the_service_answers_asks_the_chat_tools_too(self):
         from theodore_client.service import tools
@@ -170,6 +184,38 @@ class TheServicesClock(HomeCase):
 
 
 class SetupAndUpdate(HomeCase):
+    def test_a_background_timeout_records_the_attempt_and_emits_one_update_usage_event(self):
+        failure = api.NetworkError("the request timed out")
+        with (mock.patch.object(install, "fetch_channel_manifest", side_effect=failure) as fetch,
+              mock.patch.object(usage, "enabled", return_value=True), mock.patch.object(core, "now", return_value=time.time())):
+            self.assertEqual(commands.update_check_job(), 0)
+        fetch.assert_called_once_with(timeout=20, record=False)
+        state = install.update_state()
+        self.assertEqual(len(state["failures"]), 1)
+        self.assertEqual(state["failures"][0], {"at": state["last_attempt"], "source": "update-check", "status": "OFFLINE",
+                                                "cause": "NETWORK", "reason": str(failure)})
+        event, = [json.loads(line) for line in usage.ledger_path().read_text().splitlines()]
+        self.assertEqual((event["command"], event["status"], event["cause"]), ("update", "OFFLINE", "NETWORK"))
+
+    def test_failed_and_dead_jobs_are_recorded_once(self):
+        failed = core.Job("engine-update")
+        failed.begin("download")
+        failed.fail("SETUP_FAILED", "the archive could not be verified")
+        core.Job("client-update").update(pid=999, phase="download", started=1, run_id="old")
+        with (mock.patch.object(core, "pid_alive", return_value=False), mock.patch.object(usage, "record_status") as sent):
+            install.observe_update_jobs()
+            install.observe_update_jobs()
+        self.assertEqual(sent.call_count, 2)
+        self.assertEqual({f["cause"] for f in install.update_state()["failures"]}, {"JOB_DIED", "SETUP_FAILED"})
+
+    def test_unverified_channel_is_recorded_once(self):
+        error = api.setup_failed("HASH_MISMATCH", "the release manifest signature is invalid")
+        with (mock.patch.object(install, "fetch_channel_manifest", side_effect=error),
+              mock.patch.object(usage, "record_status") as sent):
+            install.background_update_check()
+        sent.assert_called_once_with("update", "SETUP_FAILED", "HASH_MISMATCH")
+        self.assertIn("signature is invalid", install.update_state()["failures"][-1]["reason"])
+
     def test_setup_fetches_again_if_an_update_accepts_a_newer_manifest_first(self):
         make_runtime(self.home)
         version = "1.0.0-rc.90"
@@ -218,6 +264,13 @@ class EveryEntryPoint(ClientCase):
 
     def update_state(self) -> dict:
         return json.loads((self.box.home / "state" / "update.json").read_text())
+
+    def test_doctor_includes_the_latest_update_failure(self):
+        self.ready()
+        self.set_checked(0, failures=[{"at": 1760000000, "source": "client-update", "reason": "download timed out"}])
+        done = self.client("doctor")
+        self.assertIn("last update failure:", done.stdout)
+        self.assertIn("(client-update): download timed out", done.stdout)
 
     def test_any_command_starts_the_check_when_it_is_due_and_only_then(self):
         self.ready()
@@ -271,6 +324,48 @@ class EveryEntryPoint(ClientCase):
         self.box.wait_jobs()
         self.assertEqual(self.manifest_calls(), before + 1)
 
+
+
+class WindowsJobRecords(HomeCase):
+    """Job.alive on Windows: a starting record (run id, no process yet) holds for its start; after that only a recorded
+    identity proves that a live number is the job's (a number may be reused); a record without one never does."""
+
+    def test_a_starting_record_holds_and_an_identity_less_one_does_not(self):
+        job = core.Job("packs")
+        core.write_json(job.path, {"pid": 0, "phase": "starting", "started": int(time.time()), "run_id": "1"})
+        with mock.patch.object(core, "IS_WINDOWS", True):
+            self.assertTrue(job.alive(), "a job being started: no second one")
+        core.write_json(job.path, {"pid": 4242, "phase": "download", "started": int(time.time()), "updated": int(time.time())})
+        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=True):
+            self.assertFalse(job.alive(), "a live number without a recorded identity may be another program's")
+
+    def test_a_recorded_identity_must_match(self):
+        job = core.Job("packs")
+        now = int(time.time())
+        core.write_json(job.path, {"pid": 4242, "phase": "download", "started": now, "updated": now,
+                                   "image": "C:\\py\\python.exe", "created": 1000.5})
+        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=True):
+            with mock.patch.object(core, "_windows_process_facts", return_value=("C:\\py\\python.exe", 1000.5)):
+                self.assertTrue(job.alive())
+            with mock.patch.object(core, "_windows_process_facts", return_value=("C:\\other\\app.exe", 2000.0)):
+                self.assertFalse(job.alive(), "the PID now belongs to another process")
+
+
+class SetupBeforeSignIn(HomeCase):
+    """0.5.26: on a fresh home the first command starts setup and skips the check while setup runs. Setup before sign-in
+    records the attempt, as the check would (it can only answer SIGN_IN_REQUIRED), so the next command starts no check
+    job (on Windows that job was the extra process tests.test_launcher HotPath counted)."""
+
+    def test_setup_without_sign_in_leaves_the_check_not_due(self):
+        self.assertTrue(install.update_due())
+        with mock.patch.object(install, "install_runtime"), mock.patch.object(install, "compile_client"), \
+                mock.patch.object(account, "import_pending_activation"), mock.patch.object(credentials, "load", return_value=None), \
+                mock.patch.object(commands.Job, "begin"), mock.patch.object(commands.Job, "finish"):
+            self.assertEqual(commands.setup_job(), 0)
+        self.assertFalse(install.update_due())
+        with mock.patch.object(install.Job, "spawn") as spawn:
+            self.assertFalse(install.check_updates_when_due())
+        spawn.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

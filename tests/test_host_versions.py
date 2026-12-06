@@ -91,7 +91,12 @@ if args[:1] == ["plugin"]:
             print("Error: config is read-only", file=sys.stderr); sys.exit(1)
         table('[plugins."theodore@theodore"]', "enabled = true"); sys.exit(0)
     if args[1] == "list":
-        print("theodore@theodore  installed" if '[plugins."theodore@theodore"]' in text() else "no plugins")
+        present = '[plugins."theodore@theodore"]' in text()
+        installed = os.environ.get("FAKE_CODEX_PLUGIN_VERSION")
+        if installed and "--json" in args:
+            print(json.dumps({"installed": [{"pluginId": "theodore@theodore", "version": installed}] if present else []}))
+        else:
+            print("theodore@theodore  installed" if present else "no plugins")
     if args[1] == "remove":
         drop('[plugins."theodore@theodore"]')
     sys.exit(0)
@@ -326,6 +331,33 @@ class CodexByVersion(_Hosts):
         self.assertIn("codex app-server", new)
         self.assertFalse([c for c in new if c.startswith(("codex plugin add", "codex plugin list", "codex plugin marketplace upgrade"))], new)
         self.assertEqual("updated", commands.install.update_state()["plugin_update"]["hosts"]["codex"])
+
+    def test_a_successful_add_that_leaves_codex_on_the_old_version_is_retried_in_the_same_session(self):
+        self.codex("0.172.0")
+        self.assertIn("codex: registered", self.client("hosts", "register").stdout)
+        commands = self.inside(FAKE_CODEX_PLUGIN_VERSION="0.5.13")
+        install, core = commands.install, commands.core
+        local = self.plugin / "plugins" / "theodore" / ".claude-plugin" / "plugin.json"
+        core.write_json(local, {"version": "0.5.25"})
+        install.save_update_state(plugin_latest="0.5.25", plugin_update={"version": "0.5.25", "ok": True, "session": "-"})
+        started = time.time()
+        add = "codex plugin add theodore@theodore"
+        before = self.calls().count(add)
+        with (mock.patch.object(core, "now", return_value=started) as now,
+              mock.patch.object(core, "session_id", return_value=""), mock.patch.object(core.Job, "spawn") as spawn,
+              mock.patch.object(commands, "refresh_stable_launcher", return_value=None), mock.patch.object(install, "announce") as announce):
+            for count, delay in enumerate(install.PLUGIN_RETRY_S, start=1):
+                self.assertTrue(install.start_plugin_update())
+                self.assertEqual(commands.plugin_update_job(), 0)
+                state = install.update_state()["plugin_update"]
+                self.assertFalse(state["ok"])
+                self.assertIn("still reports 0.5.13", state["hosts"]["codex"])
+                self.assertEqual(state["retry"]["codex"], {"count": count, "at": int(now.return_value) + delay})
+                self.assertEqual(self.calls().count(add), before + count)
+                self.assertFalse(install.start_plugin_update(), "the retry is bounded by the backoff")
+                now.return_value += delay
+            self.assertEqual(spawn.call_count, 3)
+            announce.assert_not_called()
 
 
 @unittest.skipIf(IS_WINDOWS, "the fake assistants are scripts with a shebang; Windows is proven on the rig")

@@ -162,13 +162,21 @@ class Timers:
         """The update check when it is due by the clock on disk (install.update_due), with no call in flight (an engine
         already on disk may be switched to); busy, it is asked again at the next tick. A moved channel is _nudged's."""
         from .. import install
-        if not install.update_due() or install.update_state().get("nudge_pending"):
+        if not self.service.router.running and not self.service.draining:
+            install.observe_update_jobs()
+        state = install.update_state()
+        channel_due = install.update_due() and not state.get("nudge_pending")
+        plugin_due = install.plugin_update_due(state)
+        if not (channel_due or plugin_due):
             return
         if self.service.router.running or self.service.draining:
             if getattr(self, "_due", None) is not None:
                 self._due.set()
             return
-        self._updates()
+        if channel_due:
+            self._updates()
+        else:
+            install.start_plugin_update()
 
     def _updates(self, session_id: str | None = None) -> None:
         """install.check_updates as the first command of a session runs it (that session's id names it new)."""
@@ -176,8 +184,7 @@ class Timers:
         from . import context
         ctx = context.CallContext(session=session_id or "", env={"CLAUDE_CODE_SESSION_ID": session_id} if session_id else {})
         with context.entered(ctx):
-            with contextlib.suppress(core.Status):
-                install.check_updates(force=False, wait=0.0, timeout=3.0)
+            install.background_update_check()
 
     def _nudged(self) -> None:
         """The channel moved since the last check (licence or guide answer): the engine and client update job starts now,
@@ -196,8 +203,7 @@ class Timers:
         from .. import install
         from . import context
         with context.entered(context.CallContext(session="", env={})):
-            with contextlib.suppress(core.Status):
-                install.check_updates(force=True, wait=0.0, timeout=5.0)
+            install.background_update_check(force=True)
 
     def session_opened(self, session) -> None:
         """Nothing more at a session's open: its first skill load (`skill pptx`, run in this service) checks for updates
