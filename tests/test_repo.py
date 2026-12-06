@@ -603,7 +603,7 @@ class HostLimits(unittest.TestCase):
         self.assertIn('if not exist "%CONF%" goto :no_conf', cmd)
         self.assertIn("launcher.json is missing", cmd.split("\n:no_conf\n", 1)[1].split("\n:", 1)[0])
 
-    def test_only_embedded_proxy_helpers_use_powershell_script_files(self):
+    def test_embedded_proxy_helpers_run_as_command_text(self):
         for path in (SCRIPTS / "theodore.cmd", ROOT / "install" / "install.cmd"):
             text = path.read_text(encoding="ascii")
             batch, scripts = text.split("\nrem --- attached PowerShell:", 1)
@@ -612,8 +612,10 @@ class HostLimits(unittest.TestCase):
                              ["proxy-resolve.ps1", "proxy-stage.ps1"])
             before, helpers = batch.split("\n:proxy_script_runner\n", 1)
             runner, after = helpers.split("\n:proxy_policy\n", 1)
-            self.assertIn("-ExecutionPolicy Bypass -File ", runner, path.name)
-            self.assertNotRegex(before + after, r"(?i)\.ps1|-File\b", path.name)
+            self.assertIn(". ([ScriptBlock]::Create($env:PX_CODE))", runner, path.name)
+            self.assertNotRegex(runner, r"(?i)\$env:WORK|-ExecutionPolicy\b", path.name)
+            self.assertNotRegex(batch, r"(?i)(?<!\S)-File\b", path.name)
+            self.assertNotRegex(before + after, r"(?i)\.ps1", path.name)
 
     def test_manifests_agree(self):
         claude = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())

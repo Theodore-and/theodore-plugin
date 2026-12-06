@@ -42,16 +42,14 @@ set "PX_RUNNER="
 exit /b 0
 
 :proxy_script_runner
-rem PowerShell reads SELF by its Unicode path and copies the exact marked lines to a private work file using Windows line endings.
-rem The launcher can probe before making WORK; in that case use a unique file in the user's temp folder.
+rem PowerShell reads the marked lines from SELF by its Unicode path and passes only that text in the child's PX_CODE.
+rem A fixed command dot-sources the helper in memory, including on Windows with execution policies for script files.
 set "PX_RUNNER=$ErrorActionPreference='Stop'; $lines=[IO.File]::ReadAllLines($env:SELF); $name=$env:PX_HELPER+'.ps1';"
 set "PX_RUNNER=%PX_RUNNER% $first=[Array]::IndexOf($lines,('rem --- begin '+$name+' ---')); $last=[Array]::IndexOf($lines,('rem --- end '+$name+' ---')); if($first -lt 0 -or $last -le ($first+1)){throw 'Missing proxy helper'};"
-set "PX_RUNNER=%PX_RUNNER% $dir=if($env:WORK){$env:WORK}else{[IO.Path]::GetTempPath()}; $file=Join-Path $dir ([Guid]::NewGuid().ToString('N')+'-'+$name);"
 set "PX_RUNNER=%PX_RUNNER% $ms=if($env:PX_HELPER -eq 'proxy-resolve'){8500}else{[int]$env:PX_LIMIT*1000+1000}; $q=[char]34;"
-set "PX_RUNNER=%PX_RUNNER% try { [IO.File]::WriteAllLines($file,[string[]]$lines[($first+1)..($last-1)]);"
-set "PX_RUNNER=%PX_RUNNER% $i=[Diagnostics.ProcessStartInfo]::new($env:PWSH,('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '+$q+$file+$q)); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true;"
-set "PX_RUNNER=%PX_RUNNER% $p=[Diagnostics.Process]::Start($i); $rc=28; try { $out=$p.StandardOutput.ReadToEndAsync(); if($p.WaitForExit($ms)){ $rc=$p.ExitCode; [Console]::Write($out.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }"
-set "PX_RUNNER=%PX_RUNNER% } finally { [IO.File]::Delete($file) }; exit $rc"
+set "PX_RUNNER=%PX_RUNNER% $i=[Diagnostics.ProcessStartInfo]::new($env:PWSH,('-NoLogo -NoProfile -NonInteractive -Command '+$q+'. ([ScriptBlock]::Create($env:PX_CODE))'+$q)); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true;"
+set "PX_RUNNER=%PX_RUNNER% $i.EnvironmentVariables['PX_CODE']=[string]::Join([string][char]10,[string[]]$lines[($first+1)..($last-1)])+[char]10;"
+set "PX_RUNNER=%PX_RUNNER% $p=[Diagnostics.Process]::Start($i); $out=$p.StandardOutput.ReadToEndAsync(); $rc=28; try { if($p.WaitForExit($ms)){ $rc=$p.ExitCode; [Console]::Write($out.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $rc"
 exit /b 0
 
 :proxy_policy

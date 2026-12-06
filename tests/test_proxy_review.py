@@ -684,11 +684,14 @@ class MacSlowBlockPage(unittest.TestCase):
 
 
 class ReadableBootstrapScripts(unittest.TestCase):
-    def test_published_installers_have_no_encoded_powershell(self):
-        for name in ("install.cmd", "install.sh"):
-            with self.subTest(installer=name):
-                text = (ROOT / "install" / name).read_text(encoding="ascii")
-                self.assertNotRegex(text, r"(?i)-EncodedCommand|FromBase64String|[A-Za-z0-9+/=]{200,}")
+    SKILLS = (support.LAUNCHER_DIR, support.PLUGIN / "skills" / "deck-design" / "scripts")
+    BATCH = (ROOT / "install" / "install.cmd", *(folder / "theodore.cmd" for folder in SKILLS))
+
+    def test_batch_bootstraps_have_no_encoded_powershell_or_file_launch(self):
+        for path in self.BATCH:
+            with self.subTest(path=path.relative_to(ROOT)):
+                text = path.read_text(encoding="ascii")
+                self.assertNotRegex(text, r"(?i)(?<!\S)-File\b|-EncodedCommand|FromBase64String|[A-Za-z0-9+/=]{200,}")
 
     def test_embedded_helpers_match_their_sources(self):
         folder = ROOT / "install"
@@ -697,17 +700,24 @@ class ReadableBootstrapScripts(unittest.TestCase):
         environment = "function Get-TheodoreEnvProxy" + after.split("function Get-TheodoreEnvProxy", 1)[1]
         resolver = before + environment
         transfer = environment.split("function Get-TheodoreRoute", 1)[0]
-        cmd = (folder / "install.cmd").read_bytes()
-        for name, shared in (("proxy-resolve", resolver + "\n"), ("proxy-stage", transfer)):
-            with self.subTest(helper=name):
-                begin = f"\r\nrem --- begin {name}.ps1 ---\r\n".encode("ascii")
-                end = f"rem --- end {name}.ps1 ---\r\n".encode("ascii")
-                body = cmd.split(begin, 1)[1].split(end, 1)[0]
-                source = (folder / f"{name}.ps1.txt").read_text(encoding="ascii")
-                self.assertEqual(body, (shared + source).replace("\n", "\r\n").encode("ascii"))
-        shell = (folder / "install.sh").read_text(encoding="ascii")
-        wsl = shell.split("<<'THEODORE_WSL_PROXY'\n", 1)[1].split("THEODORE_WSL_PROXY\n", 1)[0]
-        self.assertEqual(wsl, resolver + (folder / "proxy-wsl.ps1.txt").read_text(encoding="ascii"))
+        for path in self.BATCH:
+            cmd = path.read_bytes()
+            for name, shared in (("proxy-resolve", resolver + "\n"), ("proxy-stage", transfer)):
+                with self.subTest(path=path.relative_to(ROOT), helper=name):
+                    begin = f"\r\nrem --- begin {name}.ps1 ---\r\n".encode("ascii")
+                    end = f"rem --- end {name}.ps1 ---\r\n".encode("ascii")
+                    body = cmd.split(begin, 1)[1].split(end, 1)[0]
+                    source = (folder / f"{name}.ps1.txt").read_text(encoding="ascii")
+                    self.assertEqual(body, (shared + source).replace("\n", "\r\n").encode("ascii"))
+
+    def test_wsl_handoff_matches_0_5_24(self):
+        # SHA-256 of the WSL transfer branch in be3c454, including its encoded helper and stdin hand-off.
+        expected = "860916de7609f3c45086abb5f41e083f023b89a907d669bd3ea99dd2958bebf9"
+        for path in (ROOT / "install" / "install.sh", *(folder / "theodore" for folder in self.SKILLS)):
+            with self.subTest(path=path.relative_to(ROOT)):
+                shell = path.read_bytes()
+                branch = shell.split(b'  if [ "$pt_route" = WSL ]; then\n', 1)[1].split(b"\n  else\n", 1)[0]
+                self.assertEqual(hashlib.sha256(branch).hexdigest(), expected)
 
 
 class BatchProxyPolicy(unittest.TestCase):
@@ -786,7 +796,7 @@ class BatchProxyPolicy(unittest.TestCase):
                 try:
                     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as root:
                         winreg.SetValueEx(root, "ProxyEnable", 0, winreg.REG_DWORD, 1)    # a policy: the resolver runs
-                    work = Path(temp, "Theodore-install اختبار")
+                    work = Path(temp, "Theodore-install [اختبار]")
                     work.mkdir()
                     batch = work / "resolver.cmd"
                     batch.write_bytes(script.replace("\n", "\r\n").encode("ascii"))
@@ -797,7 +807,8 @@ class BatchProxyPolicy(unittest.TestCase):
                     # once, not seen on the Windows test machine, where WPAD answered "none" in 25-90 ms). NO_PROXY
                     # names the address, which the resolver answers DIRECT before any discovery; the batch line,
                     # PowerShell, the compiled helper, the watchdog and the answer's parsing all still run.
-                    env.update(NO_PROXY="theodore.invalid", WORK=str(work), LOCALAPPDATA=str(work.parent))
+                    env.update(NO_PROXY="theodore.invalid", WORK=str(work / "missing"),
+                               LOCALAPPDATA=str(work.parent), PSExecutionPolicyPreference="AllSigned", PX_CODE="exit 96")
                     result = subprocess.run(support.cmd_command(str(batch)), capture_output=True,
                                             text=True, timeout=60, env=env)
                     said = result.stdout + result.stderr
@@ -830,8 +841,9 @@ class BatchProxyPolicy(unittest.TestCase):
                 script = (harness + runner + transfer + "\nrem --- begin proxy-stage.ps1 ---\n"
                           + command + "\nrem --- end proxy-stage.ps1 ---\n")
                 batch.write_text(script, encoding="ascii", newline="\r\n")
-                result = subprocess.run(support.cmd_command(str(batch)), capture_output=True, text=True, timeout=15,
-                                        env={**os.environ, "PX_LIMIT": str(limit)})
+                env = {**os.environ, "PX_LIMIT": str(limit), "PSExecutionPolicyPreference": "AllSigned"}
+                result = subprocess.run(support.cmd_command(str(batch)), capture_output=True, text=True,
+                                        timeout=15, env=env)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(expected, result.stdout.strip(), (work / "curl.err").read_text())
                 self.assertEqual(list(work.glob("*.ps1")), [])
