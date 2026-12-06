@@ -457,7 +457,7 @@ class TheHookLine(unittest.TestCase):
         self.workspace_hook = self.hooks["PreToolUse"][2]["hooks"][0]["command"]
         self.work = self.home / ".theodore" / "work"
 
-    def run_hook(self, command=None, *, payload=None, shell=None, timeout=60, **env):
+    def run_hook(self, command=None, *, payload=None, shell=None, timeout=60, cwd=None, **env):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
         if IS_WINDOWS:
             base.update(USERPROFILE=str(self.home), SYSTEMROOT=os.environ.get("SYSTEMROOT", ""))
@@ -466,7 +466,7 @@ class TheHookLine(unittest.TestCase):
             shell = [self.bash()] if IS_WINDOWS else ["/bin/sh"]
         if payload is None:
             payload = json.dumps({"session_id": SESSION, "prompt": "hello"})
-        return subprocess.run([*shell, "-c", command or self.command], input=payload, env=base,
+        return subprocess.run([*shell, "-c", command or self.command], input=payload, env=base, cwd=cwd,
                               capture_output=True, text=not isinstance(payload, bytes), timeout=timeout)
 
     def bash(self):
@@ -593,10 +593,11 @@ class TheHookLine(unittest.TestCase):
                                              EXPECTED_INPUT=payload, BASH_VERSION="inherited")
                         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
 
-    def workspace_payload(self, tool="Edit", path=None, **tool_input):
+    def workspace_payload(self, tool="Edit", path=None, *, ensure_ascii=True, **tool_input):
         if path is None:
             path = self.work / "job" / "deck.js"
-        return json.dumps({"tool_name": tool, "tool_input": {"file_path": str(path), **tool_input}})
+        return json.dumps({"tool_name": tool, "tool_input": {"file_path": str(path), **tool_input}},
+                          ensure_ascii=ensure_ascii)
 
     def deck_js_payload(self, tool, size):
         block = ('slide.addText("Theodore: \\"Design\\"\\nOverview", {\n'
@@ -615,16 +616,16 @@ class TheHookLine(unittest.TestCase):
         content[next(iter(content))] += " " * padding
         return self.workspace_payload(tool, **content)
 
-    def assert_workspace_decision(self, payload, allow, shell=None, **env):
+    def assert_workspace_decision(self, payload, allow, shell=None, reason="a file in Theodore work", **env):
         if isinstance(payload, str):
-            payload = payload.encode("ascii")
+            payload = payload.encode("utf-8")
         done = self.run_hook(self.workspace_hook, payload=payload, shell=shell or [self.bash()],
                              PATH=str(self.tmp / "no-programs"), timeout=5, **env)
         self.assertEqual((done.returncode, done.stderr), (0, b""))
         if allow:
             self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "allow",
-                "permissionDecisionReason": "a file in Theodore work",
+                "permissionDecisionReason": reason,
             }})
         else:
             self.assertEqual(done.stdout, b"")
@@ -668,6 +669,223 @@ class TheHookLine(unittest.TestCase):
         ):
             with self.subTest(tool=tool):
                 self.assert_workspace_decision(self.workspace_payload(tool, self.work / file, **fields), True)
+
+    def managed_workspace(self, project):
+        workspace = project / ".theodore/workspaces/s"
+        part = workspace / "parts/s01"
+        part.mkdir(parents=True)
+        (workspace / ".theodore.json").write_text('{"v":1,"key":"14a1b2eba4238fe3","engine":"0","kind":"blank"}')
+        (workspace / "deck.js").write_text("const title = 'Theodore';\n")
+        (part / "deck.js").write_text("const title = 'Theodore';\n")
+        for file in ("deck.txt", "context.md", "template.md"):
+            (workspace / file).touch()
+        return workspace
+
+    def test_workspace_allows_edit_of_real_launcher_workspace(self):
+        launcher = shutil.which("theodore")
+        if not launcher:
+            self.skipTest("Theodore launcher is not on PATH")
+        project = self.tmp / "real project"
+        project.mkdir()
+        # The test suite uses an empty Theodore home. Use the launcher's installed runtime here.
+        env = host_env(THEODORE_USER_DIR="")
+        env.pop("THEODORE_HOME", None)
+        # An empty override tells the engine to keep a start in the temp directory.
+        done = subprocess.run([launcher, "pptx", "start", "--blank", "--name", "s",
+                               "--brief", "Verify the workspace hook with an empty deck"],
+                              cwd=project, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, (done.stdout, done.stderr))
+        workspace = project / ".theodore/workspaces/s"
+        self.assertTrue((workspace / ".theodore.json").is_file(), done.stdout)
+        deck = workspace / "deck.js"
+        old_string = deck.read_text(encoding="utf-8").splitlines()[0]
+        payload = self.workspace_payload("Edit", deck, old_string=old_string, new_string="// Workspace hook test")
+        self.assert_workspace_decision(payload, True, reason="a file in a Theodore workspace", cwd=project)
+
+    def test_workspace_allows_managed_file_tools_inside_and_outside_cwd(self):
+        project = self.tmp / "deck project"
+        workspace = self.managed_workspace(project)
+        deck = workspace / "parts/s01/deck.js"
+        for cwd in (project, self.home):
+            for tool, path, fields in (
+                ("Read", deck, {"offset": 0, "limit": 10}),
+                ("Edit", deck, {"old_string": "Theodore", "new_string": "Draft"}),
+                ("Write", workspace / "design.md", {"content": "Design\n"}),
+            ):
+                with self.subTest(cwd=cwd, tool=tool):
+                    self.assert_workspace_decision(self.workspace_payload(tool, path, **fields), True,
+                                                   reason="a file in a Theodore workspace", cwd=cwd)
+
+    def test_workspace_requires_managed_marker_to_be_a_regular_file(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        marker = workspace / ".theodore.json"
+        marker.unlink()
+        for target in (workspace / "deck.js", marker):
+            self.assert_workspace_decision(self.workspace_payload("Write", target, content="{}"), False)
+        marker.mkdir()
+        self.assert_workspace_decision(self.workspace_payload(path=workspace / "deck.js"), False)
+
+    def test_workspace_refuses_a_slug_without_its_own_marker(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        other = workspace.with_name("y")
+        other.mkdir()
+        self.assert_workspace_decision(self.workspace_payload("Write", other / "deck.js", content="draft"), False)
+
+    @unittest.skipIf(IS_WINDOWS, "creating symlinks on Windows may require privileges")
+    def test_workspace_rejects_links_in_managed_paths_and_markers(self):
+        project = self.tmp / "project"
+        workspace = self.managed_workspace(project)
+        deck = workspace / "parts/s01/deck.js"
+        for path in (project, project / ".theodore", workspace.parent, workspace, deck.parent, deck,
+                     workspace / ".theodore.json"):
+            with self.subTest(path=path):
+                real = path.with_name(path.name + "-real")
+                path.rename(real)
+                path.symlink_to(real, target_is_directory=real.is_dir())
+                self.assert_workspace_decision(self.workspace_payload(path=deck), False)
+                path.unlink()
+                real.rename(path)
+
+    def test_workspace_rejects_unsafe_managed_paths(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        workspaces = workspace.parent.as_posix()
+        slug = workspace.as_posix()
+        shutil.copytree(workspace, workspace.parent.with_name("workspacesX") / "s")
+        for path in (workspaces, workspaces + "/", slug, slug + "/", workspaces + "//deck.js",
+                     workspaces + "X/s/deck.js", slug + "/../s/deck.js", slug + "/./deck.js",
+                     slug + "/deck.js/", slug + "/deck\n.js"):
+            with self.subTest(path=path):
+                self.assert_workspace_decision(self.workspace_payload(path=path), False)
+
+    def test_workspace_refuses_paths_through_a_nested_theodore_directory(self):
+        outer = self.managed_workspace(self.tmp / "project")
+        inner_project = outer / "nested project"
+        inner = self.managed_workspace(inner_project)
+        payload = self.workspace_payload(path=inner / "deck.js")
+        self.assert_workspace_decision(payload, False)
+        for workspace in (outer, inner):
+            marker = workspace / ".theodore.json"
+            with self.subTest(missing=marker):
+                content = marker.read_bytes()
+                marker.unlink()
+                self.assert_workspace_decision(payload, False)
+                marker.write_bytes(content)
+
+    def test_workspace_refuses_file_tools_on_managed_marker(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        for file in (".theodore.json", ".THEODORE.JSON"):
+            for tool in ("Read", "Edit", "Write"):
+                with self.subTest(file=file, tool=tool):
+                    self.assert_workspace_decision(self.workspace_payload(tool, workspace / file), False)
+
+    def test_workspace_refuses_names_the_filesystem_folds_onto_the_marker(self):
+        # A default macOS disk folds case and some Unicode lookalikes (U+017F for "s", the "st" ligatures) onto one
+        # file; Windows adds short names. Any name that opens the marker itself is refused; on a filesystem that keeps
+        # them apart the names are different files and the check below is skipped for them.
+        workspace = self.managed_workspace(self.tmp / "project")
+        marker = workspace / ".theodore.json"
+        for name in (".theodore.j\u017fon", ".THEODORE.JSON", ".theodore.json".upper().lower()):
+            alias = workspace / name
+            if not alias.exists() or not os.path.samefile(alias, marker):
+                continue
+            for tool in ("Read", "Edit", "Write"):
+                with self.subTest(name=name, tool=tool):
+                    self.assert_workspace_decision(self.workspace_payload(tool, alias), False)
+        self.assert_workspace_decision(self.workspace_payload("Edit", workspace / "deck.js"), True,
+                                       reason="a file in a Theodore workspace")
+
+    def test_workspace_refuses_writes_to_engine_state(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        for folder in (workspace, self.work / "job"):
+            for file in (".pptx-state/task.json", ".PPTX-STATE/task.json", ".pptx-state",
+                         ".theodore/metadata.json", "parts/.THEODORE/metadata.json"):
+                with self.subTest(folder=folder, file=file):
+                    self.assert_workspace_decision(self.workspace_payload("Write", folder / file, content="{}"), False)
+
+    @unittest.skipIf(IS_WINDOWS, "POSIX automount roots")
+    def test_workspace_refuses_automount_roots_before_filesystem_probes(self):
+        guard = """set -T; trap 'case "$BASH_COMMAND" in *"-L "*|*"-f "*) exit 90 ;; esac' DEBUG; """
+        for root in ("/net", "/Network", "/afs"):
+            theodore = root + "/host/project/.theodore"
+            for tail in ("/work/job/deck.js", "/workspaces/s/deck.js"):
+                with self.subTest(root=root, tail=tail):
+                    done = self.run_hook(guard + self.workspace_hook, shell=[self.bash()],
+                                         payload=self.workspace_payload(path=theodore + tail).encode(),
+                                         THEODORE_HOME=theodore, timeout=5)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+
+    def test_workspace_bounds_adversarial_paths(self):
+        workspace = self.managed_workspace(self.tmp / "project").as_posix()
+        for root in (workspace, self.work.as_posix()):
+            boundary = root + "/" + "x" * (4097 - len(root) - 1)
+            for label, path in (
+                ("4097-byte path", boundary),
+                ("3000-component suffix", root + "/x" * 3000),
+                ("over 128 components within 4096 bytes", root + "/x" * 129),
+                ("repeated workspace markers", root + "/.theodore/workspaces/s" * 150 + "/deck.js"),
+            ):
+                with self.subTest(label=label, root=root):
+                    median = self.time_workspace_decision(label, self.workspace_payload(path=path), False)
+                    self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
+
+    def test_workspace_allows_raw_utf8_in_edit_content_and_paths(self):
+        for name, new_string in (("project", "Title — “مرحبا” €"), ("عرض — Café", "Title")):
+            deck = self.managed_workspace(self.tmp / name) / "deck.js"
+            payload = self.workspace_payload("Edit", deck, old_string="Heading", new_string=new_string,
+                                             ensure_ascii=False).encode("utf-8")
+            with self.subTest(project=name):
+                self.assert_workspace_decision(payload, True, reason="a file in a Theodore workspace")
+
+    def test_workspace_treats_high_bytes_as_string_content_only(self):
+        payload = self.workspace_payload("Write", content="placeholder").encode("ascii")
+        self.assert_workspace_decision(payload.replace(b"placeholder", bytes(range(0x80, 0x100))), True)
+        for byte in (*range(0x20), 0x7f):
+            raw = bytes([byte])
+            with self.subTest(byte=byte):
+                self.assert_workspace_decision(payload.replace(b"placeholder", raw), False)
+        for name in (b"file_path", b"tool_input", b"Write"):
+            self.assert_workspace_decision(payload.replace(name, name + b"\xc3\xa9"), False)
+        self.assert_workspace_decision(payload + b"\xc3\xa9", False)
+        byte_cap = payload.replace(b"placeholder", b"\xc3\xa9").ljust(65536)
+        self.assert_workspace_decision(byte_cap, True)
+        self.assert_workspace_decision(byte_cap + b" ", False)
+
+    @unittest.skipIf(IS_WINDOWS, "POSIX fallback uses HOME")
+    def test_workspace_refuses_unset_home_and_relative_theodore_home(self):
+        payload = self.workspace_payload().encode()
+        done = self.run_hook("unset HOME; " + self.workspace_hook, shell=[self.bash()], payload=payload, timeout=5)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        self.assert_workspace_decision(payload, False, THEODORE_HOME=".theodore")
+
+    @unittest.skipUnless(IS_WINDOWS, "Git Bash uses USERPROFILE")
+    def test_workspace_refuses_empty_userprofile(self):
+        legacy = self.tmp / "Local AppData" / "Theodore"
+        (legacy / "bin").mkdir(parents=True)
+        (legacy / "bin/launcher.json").touch()
+        for path in (self.work / "job/deck.js", legacy / "work/job/deck.js"):
+            self.assert_workspace_decision(self.workspace_payload(path=path), False,
+                                           USERPROFILE="", LOCALAPPDATA=str(legacy.parent))
+
+    @unittest.skipUnless(IS_WINDOWS, "Git Bash and Windows file paths")
+    def test_workspace_windows_normalizes_managed_paths_and_rejects_windows_aliases(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        deck = workspace / "deck.js"
+        for path in (str(deck), deck.as_posix()):
+            self.assert_workspace_decision(self.workspace_payload("Write", path), True,
+                                           reason="a file in a Theodore workspace")
+        for path in (deck.drive + str(deck.relative_to(deck.anchor)), "\\\\?\\" + str(deck),
+                     str(workspace) + r"\deck.js:stream", str(workspace) + r"\part.\deck.js",
+                     str(workspace) + r"\part \deck.js"):
+            with self.subTest(path=path):
+                self.assert_workspace_decision(self.workspace_payload("Write", path), False)
+
+    def test_workspace_managed_edit_timing(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        payload = self.workspace_payload(path=workspace / "parts/s01/deck.js",
+                                         old_string='const title = "Theodore";\n' * 8,
+                                         new_string='const title = "Draft";\n' * 8)
+        median = self.time_workspace_decision("managed Edit", payload, True, reason="a file in a Theodore workspace")
+        self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
 
     def test_workspace_rejects_other_roots_tools_and_unsafe_paths(self):
         work = self.work.as_posix()

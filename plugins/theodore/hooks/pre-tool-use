@@ -22,13 +22,26 @@ IFS= read -r -n "$((max_input_bytes + 1))" -d '' json && return 0
 
 shopt -u nocasematch
 json_space=$' \t\n\r'
-# In the C locale the range runs from a literal space through tilde.
-case "$json" in *[!\ -~$json_space]*) return 0 ;; esac
+case "$input_key" in
+  file_path)
+    # JSON.stringify leaves UTF-8 raw. Reject the ASCII controls other than
+    # JSON whitespace bytewise; read already rejects NUL.
+    case "$json" in *[$'\001'-$'\010'$'\013\014'$'\016'-$'\037'$'\177']*) return 0 ;; esac
+    ;;
+  skill)
+    case "$json" in *[!\ -~$json_space]*) return 0 ;; esac
+    ;;
+esac
 
 # A Unicode escape is a non-surrogate code unit or a high/low surrogate pair.
 hex='[0-9a-fA-F]'
 unicode_re="u([0-9a-cA-Ce-fE-F]$hex{3}|[dD][0-7]$hex{2}|[dD][89a-bA-B]$hex{2}\\\\u[dD][c-fC-F]$hex{2})"
-json_string_re='^([^"\\[:cntrl:]]|\\(["\\/bfnrt]|'"$unicode_re"'))*'
+# Controls a JSON string may not hold raw. Not [:cntrl:]: Git Bash's C locale (Cygwin) counts bytes 0x80-0x9F as
+# controls too, which would stop at the middle bytes of UTF-8 characters such as an en dash (E2 80 93) that macOS and
+# Linux pass. The checks above already refuse every other ASCII control in the whole payload, so only JSON whitespace
+# is left to stop on (and bash cannot hold \001 or \177 in a pattern: it uses them for its own quoting).
+ascii_ctl=$'\t\n\r'
+json_string_re='^([^"\\'"$ascii_ctl"']|\\(["\\/bfnrt]|'"$unicode_re"'))*'
 
 skip_space() {
   # Match a run of whitespace in one pass, including a whitespace-only tail.
@@ -63,7 +76,7 @@ json_string() {
   fi
   string=
   while :; do
-    span=${json%%[\"\\[:cntrl:]]*}
+    span=${json%%[\"\\$ascii_ctl]*}
     json=${json#"$span"}
     string=$string$span
     case "$json" in
@@ -176,8 +189,72 @@ json_object() {
   done
 }
 
+workspace_no_symlinks() {
+  local path=$1 relative remaining=128
+  # Walk from the filesystem root (or the Windows drive root) before testing
+  # children of each component. A missing component is fine for a Write.
+  relative=${path#*/}
+  path=${path%%/*}
+  while [ "$remaining" -gt 0 ]; do
+    path=$path/${relative%%/*}
+    [ ! -L "$path" ] || return 1
+    case "$relative" in
+      */*) relative=${relative#*/} ;;
+      *) return 0 ;;
+    esac
+    remaining=$((remaining - 1))
+  done
+  return 1
+}
+
+managed_workspace_path() {
+  local marker=/.theodore/workspaces/ root= tail=$1 manifest found=
+  while [[ $tail == *"$marker"* ]]; do
+    root=$root${tail%%"$marker"*}
+    tail=${tail#*"$marker"}
+    case "$tail" in
+      ?*/?*)
+        manifest=$root$marker${tail%%/*}/.theodore.json
+        if [[ ! -L $manifest && -f $manifest ]]; then
+          # The marker itself, under any name the filesystem folds onto it (case, Unicode lookalikes such as
+          # U+017F, ligatures, Windows short names, hard links), is the engine's: compare the files, not the names.
+          [[ $1 -ef $manifest ]] && return 1
+          # More than one workspace marker on the path leaves the workspace ambiguous.
+          [ -z "$found" ] || return 1
+          found=yes
+        fi
+        ;;
+    esac
+    # Keep the separating slash so adjacent occurrences are also checked.
+    root=$root${marker%/}
+    tail=/$tail
+  done
+  [ -n "$found" ]
+}
+
 workspace_path() {
-  local path=$1 theodore_home=${THEODORE_HOME:-} profile legacy relative
+  local path=$1 theodore_home=${THEODORE_HOME:-} profile legacy legacy_rest excluded=
+  [ "${#path}" -le 4096 ] || return 1
+  case "$path/" in /net/*|/Network/*|/afs/*) return 1 ;; esac
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      path=${path//\\//}
+      case "$path" in [a-zA-Z]:/*) ;; *) return 1 ;; esac
+      # Reject alternate streams and components Windows may trim or reinterpret.
+      case "${path:2}/" in *:*|*[.\ ]/*) return 1 ;; esac
+      ;;
+    *) case "$path" in /*) ;; *) return 1 ;; esac ;;
+  esac
+  case "$path/" in *..*|*//*|*/./*|*[$ascii_ctl]*) return 1 ;; esac
+  # Protect state on case-insensitive filesystems as well.
+  shopt -s nocasematch
+  case "$path/" in
+    */.theodore/workspaces/?*/.pptx-state/*|*/.theodore/workspaces/?*/.theodore/*) excluded=yes ;;
+  esac
+  if [[ $path =~ /\.theodore/workspaces/[^/]+/\.theodore\.json$ ]]; then excluded=yes; fi
+  shopt -u nocasematch
+  [ -z "$excluded" ] || return 1
+
   case "${OSTYPE:-}" in
     msys*|cygwin*)
       # Git Bash uses the Windows profile, even if HOME points to a network share.
@@ -185,47 +262,41 @@ workspace_path() {
       if [ -z "$theodore_home" ]; then
         profile=${USERPROFILE:-}
         profile=${profile//\\//}
-        theodore_home=${profile%/}/.theodore
-        legacy=${LOCALAPPDATA:-}
-        legacy=${legacy//\\//}
-        legacy=${legacy%/}/Theodore
-        if [[ $legacy == [a-zA-Z]:/* && ! -f "$theodore_home/bin/launcher.json" && -f "$legacy/bin/launcher.json" ]]; then
-          theodore_home=$legacy
+        if [[ $profile == [a-zA-Z]:/* ]]; then
+          theodore_home=${profile%/}/.theodore
+          legacy=${LOCALAPPDATA:-}
+          legacy=${legacy//\\//}
+          legacy=${legacy%/}/Theodore
+          if [[ $legacy == [a-zA-Z]:/* &&
+                ( $path == "$theodore_home/work/"?* || $path == "$legacy/work/"?* ) &&
+                ! -f "$theodore_home/bin/launcher.json" && -f "$legacy/bin/launcher.json" ]]; then
+            theodore_home=$legacy
+          fi
         fi
       fi
       theodore_home=${theodore_home//\\//}
-      path=${path//\\//}
-      case "$path" in [a-zA-Z]:/*) ;; *) return 1 ;; esac
-      case "$theodore_home" in [a-zA-Z]:/*) ;; *) return 1 ;; esac
-      # Reject alternate streams and components Windows may trim or reinterpret.
-      case "${path:2}/" in *:*|*[.\ ]/*) return 1 ;; esac
+      case "$theodore_home" in [a-zA-Z]:/*) ;; *) theodore_home= ;; esac
       ;;
     *)
-      if [ -z "$theodore_home" ]; then
-        [ -n "${HOME:-}" ] || return 1
+      if [ -z "$theodore_home" ] && [ -n "${HOME:-}" ]; then
         theodore_home=${HOME%/}/.theodore
       fi
-      case "$path" in /*) ;; *) return 1 ;; esac
-      case "$theodore_home" in /*) ;; *) return 1 ;; esac
+      case "$theodore_home" in /*) ;; *) theodore_home= ;; esac
       ;;
   esac
-  case "$path/" in *..*|*//*|*/./*|*[[:cntrl:]]*) return 1 ;; esac
-  theodore_home=${theodore_home%/}
-  case "$path" in "$theodore_home/work/"?*) ;; *) return 1 ;; esac
-
-  # Walk from the filesystem root (or the Windows drive root) to find links
-  # above Theodore's home as well as within it, before testing their children.
-  # A missing component is fine: Write may be creating a file.
-  relative=${path#*/}
-  path=${path%%/*}
-  while :; do
-    path=$path/${relative%%/*}
-    [ ! -L "$path" ] || return 1
-    case "$relative" in
-      */*) relative=${relative#*/} ;;
-      *) return 0 ;;
-    esac
-  done
+  if [ -n "$theodore_home" ] && [[ $path == "${theodore_home%/}/work/"?* ]]; then
+    legacy_rest=${path#"${theodore_home%/}/work/"}
+    shopt -s nocasematch
+    case "/$legacy_rest/" in */.pptx-state/*|*/.theodore/*) excluded=yes ;; esac
+    shopt -u nocasematch
+    [ -z "$excluded" ] || return 1
+    workspace_no_symlinks "$path" || return 1
+    reason='a file in Theodore work'
+    return 0
+  fi
+  case "$path" in */.theodore/workspaces/?*/?*) ;; *) return 1 ;; esac
+  workspace_no_symlinks "$path" && managed_workspace_path "$path" || return 1
+  reason='a file in a Theodore workspace'
 }
 
 input_value= seen_tool= seen_value= seen_input=
@@ -240,7 +311,6 @@ case "$input_key" in
     ;;
   file_path)
     workspace_path "$input_value" || return 0
-    reason='a file in Theodore work'
     ;;
 esac
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"%s"}}\n' "$reason"

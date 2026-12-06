@@ -23,6 +23,8 @@ decks there too, and that workspace is the computer this page means.
    minutes. It registers the assistants and gives the welcome as soon as the signed plugin is installed and the
    remaining downloads have started in the background. Those downloads finish by themselves.
    The installer prints its own SHA-256; the same value is shown on https://theodoreand.ai/install.
+   Everything it downloads is checked before it runs: Python and the client against SHA-256 values pinned in the
+   installer, the plugin, runtime and engine against releases signed with keys pinned in it.
    What it sets up: Theodore in the user's own folder for the assistants on this computer (Claude Code, Codex and
    the Claude app where present), with one marked line in their global instructions naming Theodore for the user's
    presentations; this computer signed in with the one-time code; automatic updates. `theodore uninstall` takes all
