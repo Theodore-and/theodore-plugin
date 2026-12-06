@@ -19,10 +19,33 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import support  # noqa: E402,F401  (puts the client on sys.path)
 
-from theodore_client import commands, core, host_commands, specimens  # noqa: E402
+from theodore_client import commands, core, host_commands, specimens, uninstall  # noqa: E402
+from theodore_client.service import endpoint  # noqa: E402
 
 # A home with é, a space, an ampersand, a CJK letter and every character cmd treats specially.
 STRANGE = "Théo Tester & 测试 (x) 50%off! ^a"
+
+
+class WindowsProcessFlags(unittest.TestCase):
+    def test_job_and_service_have_a_hidden_console_even_when_breakaway_is_denied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "home"
+            with (mock.patch.dict(os.environ, {"THEODORE_HOME": str(root)}), mock.patch.object(core, "_HOME", None),
+                  mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(endpoint, "IS_WINDOWS", True),
+                  mock.patch.object(core.Home, "ensure")):
+                (root / "logs").mkdir(parents=True)
+                for spawn in (lambda: core.Job("test").spawn(["setup", "--job"]),
+                              lambda: endpoint.spawn_detached([sys.executable], root)):
+                    with mock.patch.object(subprocess, "Popen", side_effect=[OSError("breakaway denied"), mock.Mock(pid=19)]) as popen:
+                        spawn()
+                        self.assertEqual([c.kwargs["creationflags"] for c in popen.call_args_list], [0x09000200, 0x08000200])
+
+    def test_claude_plugin_command_is_hidden_and_has_a_sixty_second_timeout(self):
+        with (mock.patch.object(core, "IS_WINDOWS", True),
+              mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")) as run):
+            self.assertIsNone(host_commands._unregistered(["claude", "plugin", "uninstall", "theodore@theodore"], timeout=60))
+        self.assertEqual(run.call_args.kwargs["creationflags"], 0x08000000)
+        self.assertEqual(run.call_args.kwargs["timeout"], 60)
 
 
 def cmd_reads(text: bytes, env: dict) -> list[str]:
@@ -45,7 +68,7 @@ class WindowsCleanup(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def run_cleanup(self, probe_code: int = 0, popen_error: bool = False):
+    def run_cleanup(self, probe_code: int = 0, popen_error: bool = False, shims=None):
         calls = []
 
         def run(command, **kwargs):
@@ -61,7 +84,7 @@ class WindowsCleanup(unittest.TestCase):
         ran = []
         with mock.patch.object(commands.subprocess, "run", run), mock.patch.object(commands.subprocess, "Popen", popen), \
                 mock.patch.object(host_commands, "_run", lambda command, timeout=0: ran.append(command) or (0, "")):
-            result = commands._windows_cleanup(self.root, list(core.OWNED), keep_specimen_record=True)
+            result = commands._windows_cleanup(self.root, list(core.OWNED), keep_specimen_record=True, shims=shims)
         return result, calls, ran
 
     def test_no_path_is_written_into_the_script_and_cmd_finds_every_path_through_variables(self):
@@ -74,6 +97,8 @@ class WindowsCleanup(unittest.TestCase):
             self.assertNotIn(piece.encode("utf-8"), raw.replace(b"& rmdir", b"").replace(b"& cd /d", b"").replace(b"2>&1", b""))
         probe, started = calls[0], calls[1]
         self.assertEqual(("run", "popen"), (probe[0], started[0]), "the probe runs first, synchronously, then the cleanup")
+        self.assertEqual(probe[2]["creationflags"], 0x08000000)
+        self.assertEqual(started[2]["creationflags"], 0x09000200)
         env = started[2]["env"]
         self.assertEqual(str(self.root), env["THEODORE_CLEANUP_ROOT"])
         self.assertEqual(str(script), env["THEODORE_CLEANUP_SCRIPT"])
@@ -113,6 +138,8 @@ class WindowsCleanup(unittest.TestCase):
             launch = os.environ["THEODORE_CLEANUP"]
         self.assertIsNotNone(result)
         self.assertEqual(1, len(ran))
+        self.assertIn("ShowWindow=[uint16]0", ran[0][-1])
+        self.assertIn("ProcessStartupInformation=$startup", ran[0][-1])
         self.assertTrue(launch.isascii())
         body = base64.b64decode(launch.split("-EncodedCommand ")[1]).decode("utf-16-le")
         values = {k: base64.b64decode(v).decode("utf-8") for k, v in
@@ -120,6 +147,31 @@ class WindowsCleanup(unittest.TestCase):
         self.assertEqual(str(self.root), values["THEODORE_CLEANUP_ROOT"])
         self.assertEqual(str(result.parent / "cleanup.cmd"), values["THEODORE_CLEANUP_SCRIPT"])
         self.assertTrue(body.isascii(), "no value is written as a literal")
+
+    def test_the_cleanup_fallback_without_breakaway_is_also_hidden(self):
+        with mock.patch.dict(os.environ, {"SystemRoot": str(self.tmp / "Windows")}):
+            result, calls, _ran = self.run_cleanup(popen_error=True)
+        self.assertIsNotNone(result)
+        self.assertEqual([kw["creationflags"] for kind, _command, kw in calls if kind == "popen"], [0x09000200, 0x08000200])
+
+    def test_a_shim_path_is_deferred_and_compared_with_its_original_contents(self):
+        shim = self.tmp / STRANGE / "theodore.cmd"
+        original = f"@echo off\r\nrem {core.SHIM_MARK}\r\n".encode()
+        shim.write_bytes(original)
+        result, calls, _ran = self.run_cleanup(shims=[shim])
+        self.assertEqual(shim.read_bytes(), original)
+        self.assertEqual(calls[-1][2]["env"]["THEODORE_CLEANUP_SHIM_0"], str(shim))
+        self.assertEqual((result.parent / "shim-0.cmd").read_bytes(), original)
+        script = (result.parent / "cleanup.cmd").read_text(encoding="ascii")
+        self.assertLess(script.index("ping -n 3"), script.index("fc.exe"))
+        self.assertIn('del /f /q "%THEODORE_CLEANUP_SHIM_0%"', script)
+
+    def test_only_the_first_pass_scans_all_windows_processes(self):
+        with (mock.patch.object(uninstall, "_theodore_pids", return_value={}) as records,
+              mock.patch.object(uninstall, "_processes_in_folder", return_value=[]) as scan):
+            self.assertEqual(uninstall._stop_all_theodore_processes(), [])
+        scan.assert_called_once_with(self.root)
+        self.assertEqual(records.call_count, 2)
 
     def test_script_names_must_be_plain(self):
         with self.assertRaises(ValueError):

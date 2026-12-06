@@ -161,7 +161,7 @@ def write(path: Path, assistant: str = "claude") -> tuple[str, bool]:
     return ("written" if span is None else "updated"), created
 
 
-def remove(path: Path, created: bool) -> str | None:
+def remove(path: Path, created: bool, edits: list[str] | None = None) -> str | None:
     """Take the block out of one file; delete the file when Theodore created it and nothing else is in it. Returns a
     problem, or None (also when the block or the file is not there any more)."""
     path = _real(path)
@@ -182,9 +182,13 @@ def remove(path: Path, created: bool) -> str | None:
     try:
         if created and not rest.strip():
             path.unlink()
+            if edits is not None:
+                edits.append(f"Theodore's instructions file {path} was removed")
         else:
             mode = path.stat().st_mode & 0o777
             core.write_atomic(path, rest, mode)
+            if edits is not None:
+                edits.append(f"Theodore's routing line was removed from {path}")
     except OSError as exc:
         return f"{path}: {exc.__class__.__name__}"
     return None
@@ -248,7 +252,7 @@ def chosen() -> bool:
         return False
 
 
-def take_back(record: dict, left: list[str]) -> dict:
+def take_back(record: dict, left: list[str], edits: list[str] | None = None) -> dict:
     """Remove each recorded block. Problems go to `left`; the record keeps only the entries not taken back."""
     entries = dict(record.get(RECORD_KEY) or {})
     for name, entry in list(entries.items()):
@@ -256,7 +260,7 @@ def take_back(record: dict, left: list[str]) -> dict:
         if not entry.get("path"):
             entries.pop(name)
             continue
-        problem = remove(path, bool(entry.get("file_created")))
+        problem = remove(path, bool(entry.get("file_created")), edits)
         if problem:
             left.append(f"Theodore's lines in {path} ({problem})")
         else:

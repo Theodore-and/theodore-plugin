@@ -10,6 +10,7 @@ nothing new, it never fails or outlasts an install, and an engine with no worker
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -24,7 +25,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import ENGINE_DEPENDENCY, FAKE_PPTX, IS_WINDOWS, ClientCase, sandbox_processes, zip_bytes  # noqa: E402
 
-from theodore_client import core, install  # noqa: E402
+from theodore_client import commands, core, install  # noqa: E402
 
 # A stand-in worker (C2: frames on its standard output, a 4-byte length then JSON). It records how it was started,
 # loads a module that sits beside it, says what FIRST_START_SAYS names, and ends when its input closes.
@@ -124,6 +125,59 @@ class AtInstall(ClientCase):
 
     def test_an_engine_whose_worker_says_nothing_is_installed_all_the_same(self):
         self.says("nothing", "no answer")
+
+
+class InterruptedSelfTest(unittest.TestCase):
+    def test_interrupted_update_retries_once_and_keeps_the_archive_without_a_hold_or_report(self):
+        version = "1.0.9"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            record = root / "attempts"
+            archive = zip_bytes({"skills/pptx/scripts/pptx.py": (
+                "import os, sys\n"
+                "with open(os.environ['SELF_TEST_ATTEMPTS'], 'a') as out: out.write('attempt\\n')\n"
+                "sys.exit(-1073741510)\n").encode()})
+            entry = {"version": version, "runtime_id": "rt-test", "sha256": hashlib.sha256(archive).hexdigest()}
+            env = {"THEODORE_HOME": str(root / "home"), "SELF_TEST_ATTEMPTS": str(record)}
+
+            def download(_url, dest, **_kwargs):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(archive)
+
+            run = subprocess.run
+
+            def run_self_test(command, **kwargs):
+                self.assertEqual(kwargs.pop("creationflags"), 0x08000000)
+                if IS_WINDOWS:
+                    return run(command, creationflags=0x08000000, **kwargs)
+                # POSIX exposes only the low eight bits of a child's exit status.
+                done = run(command, **kwargs)
+                self.assertEqual(done.returncode, 0x3A)
+                done.returncode = 0xC000013A if len(record.read_text().splitlines()) == 1 else -1073741510
+                return done
+
+            with (mock.patch.dict(os.environ, env), mock.patch.object(core, "_HOME", None), mock.patch.object(core, "_LOG_FILE", None),
+                  mock.patch.object(install, "IS_WINDOWS", True), mock.patch.object(install, "runtime_ready", return_value=True),
+                  mock.patch.object(install, "engine_python", return_value=Path(sys.executable)),
+                  mock.patch.object(install, "_prepare_engine"), mock.patch.object(install.credentials, "load", return_value={"installation_secret": "test"}),
+                  mock.patch.object(install.api, "url_for", return_value="https://example.invalid/engine"),
+                  mock.patch.object(install.api, "download", side_effect=download) as fetched,
+                  mock.patch.object(install.subprocess, "run", side_effect=run_self_test),
+                  mock.patch.object(commands, "file_internal_report") as report):
+                home = core.home()
+                core.write_json(home.state / "engine-update.json", entry)
+                core.write_json(home.engines / "current.json", {"version": "1.0.8"})
+                core.write_json(home.engines / "1.0.8" / ".theodore-engine.json", {"version": "1.0.8"})
+                for attempts in (2, 4):
+                    self.assertEqual(commands.engine_update_job(), 75)
+                    self.assertEqual(record.read_text().splitlines(), ["attempt"] * attempts)
+                    self.assertEqual(core.Job("engine-update").read()["failed"]["cause"], "RETRY")
+                    self.assertEqual((home.staging / f"engine-{version}.zip").read_bytes(), archive)
+                    self.assertEqual(install.current_engine(), "1.0.8")
+                    self.assertNotIn("failed", install.update_state())
+                    self.assertFalse(list(home.engines.glob("*.partial")))
+                fetched.assert_called_once()
+                report.assert_not_called()
 
 
 class FirstStartUnit(unittest.TestCase):

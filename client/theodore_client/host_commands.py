@@ -19,7 +19,8 @@ from .core import Status, quoted_launcher
 
 def _run(command: list[str], timeout: float = 300.0) -> tuple[int, str]:
     try:
-        done = subprocess.run(command, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        done = subprocess.run(command, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                              creationflags=core.CREATE_NO_WINDOW if core.IS_WINDOWS else 0)
         return done.returncode, (core.child_text(done.stdout) + core.child_text(done.stderr)).strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, str(exc)
@@ -785,7 +786,7 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
     core.remove_tree(_hosts_unregistered_path())
     if claude:
         record["claude_path"] = claude                              # found again at uninstall, also when off PATH
-        code, out = _run([claude, "plugin", "list", "--json"])
+        code, out = _run([claude, "plugin", "list", "--json"], timeout=60)
         if code == 0 and '"theodore@theodore"' in out:
             lines.append("claude-code: already registered")
             record.setdefault("claude_registered", False)          # there before Theodore's own: not ours to remove
@@ -801,13 +802,13 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
                 _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=20)
                 code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=20)
             if code != 0 and url:
-                code, out = _run([claude, "plugin", "install", "theodore", "--marketplace", url])
+                code, out = _run([claude, "plugin", "install", "theodore", "--marketplace", url], timeout=60)
             if code != 0 and url:
-                _run([claude, "plugin", "marketplace", "add", url])
-                code, out = _run([claude, "plugin", "install", "theodore@theodore"])
+                _run([claude, "plugin", "marketplace", "add", url], timeout=60)
+                code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
             if code != 0 and local_marketplace and not local:
-                _run([claude, "plugin", "marketplace", "add", str(plugin_dir)])
-                code, out = _run([claude, "plugin", "install", "theodore@theodore"])
+                _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=60)
+                code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
             lines.append("claude-code: registered" if code == 0 else f"claude-code: FAILED ({out.splitlines()[-1] if out else 'no output'})")
             if code == 0:           # what the registration itself added to the settings file
                 after = _load_settings(settings_path) or {}
@@ -1252,7 +1253,7 @@ def _shim_apply(only_new: bool = False) -> str:
     return f"short command: {core.SHIM_NAME} ({', '.join(str(p) for p in targets)})"
 
 
-def _shim_take_back(left: list[str], notes: list[str]) -> None:
+def _shim_take_back(left: list[str], notes: list[str], deferred_shims: list[Path] | None = None) -> None:
     record = _host_record()
     shim = record.pop("shim", None)
     if not shim:
@@ -1263,6 +1264,10 @@ def _shim_take_back(left: list[str], notes: list[str]) -> None:
             continue
         if not _shim_ours(path):
             notes.append(f"{path} was replaced after Theodore wrote it, so it was left as it is")
+            continue
+        if deferred_shims is not None and path.suffix.lower() == ".cmd":
+            # cmd.exe still needs the batch file after the uninstall's Python exits.
+            deferred_shims.append(path)
             continue
         try:
             front.discard(path)
@@ -1389,12 +1394,12 @@ def _claude_settings_restore(file_ours: bool = False, registration: dict | None 
     return None, notes
 
 
-def _take_back_instructions(left: list[str]) -> None:
+def _take_back_instructions(left: list[str], edits: list[str] | None = None) -> None:
     """Remove the routing block from each file the record names, and those entries from the record."""
     record = _host_record()
     if routing.RECORD_KEY not in record:
         return
-    record = routing.take_back(record, left)
+    record = routing.take_back(record, left, edits)
     if record:
         _save_host_record(record)
     else:
@@ -1613,7 +1618,8 @@ def _toml_key(key: str) -> str:
     return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else f'"{key}"'
 
 
-def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], edits: list[str] | None = None) -> list[str]:
+def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], edits: list[str] | None = None,
+                      deferred_shims: list[Path] | None = None) -> list[str]:
     """Remove the plugin from each assistant; its marketplace only when Theodore added it (or when no record says);
     then the settings Theodore recorded. An assistant whose command cannot be found (off PATH and not where its
     installers put it) has the entries Theodore's registration added taken out of its files directly, said in `edits`.
@@ -1661,10 +1667,13 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
         else:
             steps.append(market_args)
         for args in steps:
-            problem = _unregistered([tool, *args])
+            started = time.monotonic()
+            problem = _unregistered([tool, *args], timeout=60 if key == "claude" else 300)
+            core.log(f"unregister: {name} {' '.join(args)} took {time.monotonic() - started:.2f}s")
             if problem:
                 left.append(f"the {name} registration ({' '.join(args)}: {problem})")
             elif key == "claude" and args is plugin_args:
+                edits.append("the Claude Code plugin registration was cleared")
                 _claude_cache_take_back(settings_path.parent, left)
     registration = _claude_registration(record) if not claude else {}
     unremoved: list[str] = []
@@ -1691,7 +1700,7 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
         if changed:
             edits.append(f"codex: its codex command was not found, so Theodore took back its registration by removing its two tables "
                          f"from {', '.join(changed)} directly (nothing else in the file changed)")
-    _shim_take_back(left, notes)
+    _shim_take_back(left, notes, deferred_shims)
     _codex_rules_take_back(left, notes)
     record = _host_record()
     if "agents_skills" in record:
@@ -1714,7 +1723,7 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
             _save_host_record(record)
         else:
             core.remove_tree(_host_record_path())
-    _take_back_instructions(left)
+    _take_back_instructions(left, edits)
     _codex_leftovers()                      # reads the record: before it goes
     if len(left) == problems_before:
         # Everything taken back: the record has done its job (a stale one could later claim a settings file the user
@@ -1779,9 +1788,9 @@ _NOT_THERE = ("not found", "not installed", "not configured", "no such", "does n
               "not registered", "is not a known", "no plugin named", "no marketplace named")
 
 
-def _unregistered(command: list[str]) -> str | None:
+def _unregistered(command: list[str], timeout: float = 300) -> str | None:
     """Run one unregistration; None when it worked or there was nothing to remove, else what went wrong."""
-    code, out = _run(command)
+    code, out = _run(command, timeout=timeout)
     if code == 0 or any(text in out.lower() for text in _NOT_THERE):
         return None
     return (out.splitlines()[-1] if out else f"exit {code}")[:160]

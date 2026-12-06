@@ -1262,6 +1262,8 @@ def setup_job() -> int:
                 install.save_update_state(last_check=int(core.now()), latest=version, guides=manifest.get("guides") or {},
                                           tools=manifest.get("tools") or {})
                 install.start_packs_job(manifest.get("packs") or [])
+            except install.EngineInterrupted:
+                raise
             except (Status, api.ApiError, api.NetworkError, install.EngineError, install.StaleDocument, KeyError) as exc:
                 if getattr(exc, "cause", None) in ("WEB_FILTER", "TLS_INTERCEPT"):
                     raise api.setup_failed(exc.cause, getattr(exc, "detail", None) or exc.summary.partition(": ")[2]) from None

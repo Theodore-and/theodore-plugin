@@ -73,9 +73,7 @@ class Installer(unittest.TestCase):
         return reached, said
 
     def wait_gone(self, path: Path, seconds: float = 30.0, output: str = "") -> float:
-        """Wait for the folder the uninstall's cleanup removes; on failure say what is left, what the cleanup wrote and
-        what the client logged about the processes it stopped. Returns the seconds it took."""
-        import re
+        """Wait for the folder the uninstall's cleanup removes and return the seconds it took."""
         import time
         began = time.monotonic()
         if not wait_until(lambda: not path.exists(), seconds):
@@ -83,9 +81,7 @@ class Installer(unittest.TestCase):
                 left = sorted(p.name for p in path.iterdir())
             except OSError:
                 left = "(gone while listing)"
-            found = re.search(r"its result is written to (.+?result\.txt)", output)
-            result = Path(found.group(1)).read_text(errors="replace") if found and Path(found.group(1)).exists() else "(no result yet)"
-            self.fail(f"{path} is still there after {seconds:.0f} s: {left}; cleanup result: {result!r}; status: {output[:600]}")
+            self.fail(f"{path} is still there after {seconds:.0f} s: {left}; status: {output[:600]}")
         return time.monotonic() - began
 
     @unittest.skipUnless(IS_WINDOWS, "a running Theodore process that holds a file in the folder: Windows cannot delete it")
@@ -120,6 +116,38 @@ class Installer(unittest.TestCase):
         self.assertNotIn("run the same command again", removed.stdout)
         holder.wait(timeout=30)                 # stopped by its job file's pid, with its child
         self.wait_gone(home, output=removed.stdout)
+
+    @unittest.skipUnless(IS_WINDOWS, "runs the installed short command through cmd.exe")
+    def test_uninstall_through_the_windowsapps_shim_exits_cleanly_and_removes_both_paths(self):
+        self.box.home = self.box.user_home / ".theodore"
+        local = self.box.user_home / "AppData" / "Local"
+        windows_apps = local / "Microsoft" / "WindowsApps"
+        windows_apps.mkdir(parents=True)
+        self.box.env.update(THEODORE_HOME=str(self.box.home), LOCALAPPDATA=str(local),
+                            PATH=f"{windows_apps}{os.pathsep}{self.box.env['PATH']}")
+        desktop = Path(self.box.env["APPDATA"]) / "Claude" / "claude_desktop_config.json"
+        desktop.parent.mkdir(parents=True)
+        desktop.write_text('{"preferences": {}}', encoding="utf-8")
+        self.api.issue_activation_code("ABCD-1234")
+        installed = self.install("--code", "ABCD-1234", env=ASSISTANT)
+        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        self.box.wait_jobs()
+        shim = windows_apps / "theodore.cmd"
+        self.assertTrue(shim.is_file(), installed.stdout)
+        removed = self.box.run_launcher("uninstall", launcher=shim)
+        output = removed.stdout + removed.stderr
+        self.assertEqual(removed.returncode, 0, output)
+        self.assertNotIn("batch file cannot be found", output.lower())
+        self.assertEqual(len(removed.stdout.strip().splitlines()), 3, output)
+        first, nxt, tell = status_lines(removed.stdout)
+        for part in ("Claude Code plugin", "claude-desktop: its theodore entry was removed", "CLAUDE.md", "AGENTS.md", "sign-in"):
+            self.assertIn(part, first)
+        self.assertIn("nothing to check", nxt)
+        self.assertNotIn("result.txt", output)
+        self.assertIn("Theodore is uninstalled. Start a new Claude Code session.", tell)
+        self.wait_gone(self.box.home, seconds=60, output=output)
+        self.assertFalse(shim.exists(), shim)
+        self.assertEqual(json.loads(desktop.read_text(encoding="utf-8")), {"preferences": {}})
 
     def install(self, *args, env=None, installer=None):
         import subprocess
@@ -595,7 +623,6 @@ class Installer(unittest.TestCase):
         # ACCEPT-LOCAL2 observation (b): a second install on the same profile right after an uninstall said "signed in"
         # and ended with SIGN_IN_REQUIRED. On Windows the first uninstall's cleanup was still running and removed the new
         # installation's state (its sign-in) as it was written. Elsewhere the removal is done before uninstall returns.
-        import re
         self.api.issue_activation_code("ABCD-1234")
         self.assertEqual(self.install("--code", "ABCD-1234").returncode, 0)
         self.box.wait_jobs()
@@ -606,11 +633,6 @@ class Installer(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertTrue(status_lines(again.stdout)[0].startswith("THEODORE OK: Theodore is set up and signed in"), again.stdout)
         self.box.wait_jobs()
-        if IS_WINDOWS:
-            found = re.search(r"its result is written to (.+?result\.txt)", removed.stdout)
-            if found:
-                result = Path(found.group(1))
-                self.assertTrue(wait_until(result.is_file, 300), f"the first uninstall is still cleaning up: {result}")
         status = self.box.run_launcher("status", launcher=self.box.home / "bin" / STABLE)
         self.assertTrue(status_lines(status.stdout)[0].startswith("THEODORE OK"), status.stdout + status.stderr)
 

@@ -389,6 +389,9 @@ def setup_status() -> Status:
         job.clear()
         if failed.get("cause") in SETUP_FAILED_CAUSES:
             return api.setup_failed(failed["cause"], failed.get("detail", "setup failed"))
+        if failed.get("cause") == "RETRY":
+            return Status("RETRY", failed.get("detail") or "Theodore's setup was interrupted.", "run the same command again.",
+                          "Theodore's setup was interrupted. Please try again.")
         return core.internal(f"setup failed: {failed.get('detail', 'unknown error')}")
     if not job.alive():
         job.spawn(["setup", "--job"])
@@ -613,7 +616,8 @@ def _prepare_engine(directory: Path, runtime_id: str) -> None:
     python = home.runtime_python(runtime_id)
     try:
         done = subprocess.run([str(python), "-I", "-m", "venv", "--system-site-packages", "--without-pip", str(directory / ".venv")],
-                              capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=300,
+                              creationflags=core.CREATE_NO_WINDOW if IS_WINDOWS else 0)
     except subprocess.TimeoutExpired:
         raise EngineError("could not create the engine's Python environment: it did not finish within 300 s") from None
     if done.returncode != 0:
@@ -631,6 +635,12 @@ class EngineError(Exception):
     pass
 
 
+class EngineInterrupted(Status):
+    def __init__(self, returncode: int):
+        super().__init__("RETRY", f"Windows interrupted the engine's self-test (exit {returncode}).",
+                         "run the same command again.", "Windows interrupted a Theodore update. Please try again.")
+
+
 # Beside an installed engine: the verbs its usage line lists (`pptx --help`, read by the self-test at install).
 ENGINE_VERBS_FILE = ".theodore-verbs.json"
 _USAGE_CHOICES = re.compile(r"\{([a-z][a-z0-9_-]*(?:,[a-z][a-z0-9_-]*)+)\}")
@@ -646,11 +656,15 @@ def _self_test(directory: Path, runtime_id: str) -> None:
     script = directory / "skills" / "pptx" / "scripts" / "pptx.py"
     if not script.is_file():
         raise EngineError("the engine archive has no skills/pptx/scripts/pptx.py")
+    flags = core.CREATE_NO_WINDOW if IS_WINDOWS else 0
     try:
         done = subprocess.run([str(engine_python(directory)), str(script), "--help"], env=engine_env(directory),
-                              capture_output=True, timeout=180, cwd=str(directory))
+                              capture_output=True, timeout=180, cwd=str(directory), creationflags=flags)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EngineError(f"the engine did not start: {exc}") from None
+    # STATUS_CONTROL_C_EXIT and STATUS_DLL_INIT_FAILED, in signed or unsigned form.
+    if IS_WINDOWS and (done.returncode & 0xFFFFFFFF) in (0xC000013A, 0xC0000142):
+        raise EngineInterrupted(done.returncode)
     if done.returncode != 0:
         raise EngineError(f"the engine's self-test exited {done.returncode}: {core.child_text(done.stderr or done.stdout).strip()[-200:]}")
     verbs = usage_verbs(core.child_text(done.stdout))
@@ -667,7 +681,7 @@ def _self_test(directory: Path, runtime_id: str) -> None:
             raise EngineError(f"the runtime {runtime_id} lacks the Node module {name}")
     node = core.home().runtime / runtime_id / "bin" / ("node.exe" if IS_WINDOWS else "node")
     try:
-        if subprocess.run([str(node), "--version"], capture_output=True, timeout=60).returncode != 0:
+        if subprocess.run([str(node), "--version"], capture_output=True, timeout=60, creationflags=flags).returncode != 0:
             raise EngineError("the runtime's Node did not start")
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise EngineError(f"the runtime's Node did not start: {exc}") from None
@@ -688,7 +702,6 @@ def _self_test(directory: Path, runtime_id: str) -> None:
 # the session it runs beside. It never fails an install: an engine that does not start as a worker still runs one-shot.
 FIRST_START_WAIT_S = 180.0
 _BELOW_NORMAL_PRIORITY = 0x00004000     # Windows BELOW_NORMAL_PRIORITY_CLASS
-_NO_WINDOW = 0x08000000                 # Windows CREATE_NO_WINDOW
 
 
 def _worker_frames(raw: bytes) -> list[dict]:
@@ -721,7 +734,7 @@ def first_start(directory: Path, runtime_id: str | None = None, label: str | Non
         env = engine_env(directory)
         env["THEODORE_RESIDENT"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
-        flags = {"creationflags": _NO_WINDOW | _BELOW_NORMAL_PRIORITY} if IS_WINDOWS else {}
+        flags = {"creationflags": core.CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY} if IS_WINDOWS else {}
         process = subprocess.Popen([str(python), "-I", str(script), "serve", "--protocol", "1"], stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=str(directory), **flags)
         if not IS_WINDOWS:
@@ -828,12 +841,16 @@ def stage_engine(entry: dict, job: Job | None = None, lock_timeout: float = 600.
             raise api.sign_in_required()
         system, arch = core.platform_arch()
         archive = home.staging / f"engine-{version}.zip"
-        if job:
-            job.progress(f"downloading engine {version}", 0)
+        verified = False
+        with contextlib.suppress(OSError):
+            verified = archive.is_file() and core.sha256_file(archive) == entry["sha256"]
         try:
-            api.download(api.url_for("release_engine", {"platform": system, "arch": arch}, version=version), archive,
-                         sha256=entry["sha256"], bearer=cred["installation_secret"], size=int(entry.get("size") or 0) or None, redirects=False,
-                         progress=(lambda pct: job.progress(f"downloading engine {version}", pct)) if job else None)
+            if not verified:
+                if job:
+                    job.progress(f"downloading engine {version}", 0)
+                api.download(api.url_for("release_engine", {"platform": system, "arch": arch}, version=version), archive,
+                             sha256=entry["sha256"], bearer=cred["installation_secret"], size=int(entry.get("size") or 0) or None, redirects=False,
+                             progress=(lambda pct: job.progress(f"downloading engine {version}", pct)) if job else None)
         except api.ApiError as error:
             raise api.status_from(error, f"engine {version} download") from None
         except api.NetworkError as error:
@@ -844,8 +861,18 @@ def stage_engine(entry: dict, job: Job | None = None, lock_timeout: float = 600.
             extract_zip(archive, partial)
             _hoist(partial, "package.json")
             _prepare_engine(partial, runtime_id)
-            _self_test(partial, runtime_id)
+            try:
+                _self_test(partial, runtime_id)
+            except EngineInterrupted as exc:
+                if job is None:
+                    raise
+                core.log(f"engine {version}: {exc} Retrying the self-test once.")
+                job.progress(f"retrying engine {version} self-test")
+                _self_test(partial, runtime_id)
             first_start(partial, runtime_id, label=version)
+        except EngineInterrupted:
+            core.remove_tree(partial)
+            raise
         except EngineError as exc:
             core.remove_tree(partial)
             core.remove_tree(archive)
@@ -1795,6 +1822,8 @@ def _restore_engine(workspace: Path, record: dict) -> str:
         try:
             return stage_engine({"version": version, "sha256": sha, "kind": record.get("kind"), "runtime_id": record.get("runtime_id")},
                                 lock_timeout=ENGINE_LOCK_WAIT_S)
+        except EngineInterrupted:
+            raise
         except EngineError as exc:
             reason = str(exc)
         except Status as status:

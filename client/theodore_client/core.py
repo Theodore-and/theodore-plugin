@@ -19,6 +19,9 @@ from . import __version__, hot
 from .contract import CLIENT_STATUSES, EXIT
 
 IS_WINDOWS = os.name == "nt"
+CREATE_NO_WINDOW = 0x08000000
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+HIDDEN_PROCESS_GROUP = CREATE_NO_WINDOW | 0x00000200  # CREATE_NEW_PROCESS_GROUP
 
 
 def write_denied(error: OSError) -> bool:
@@ -1714,24 +1717,21 @@ class Job:
         write_json(self.path, {"pid": 0, "phase": "starting", "percent": 0, "started": int(time.time())})
         client_dir = Path(__file__).resolve().parent.parent
         command = [sys.executable, "-I", str(client_dir), *argv]
-        log = open(home().logs / "client.log", "ab")
-        kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": log, "stderr": log, "env": {**os.environ, JOB_ENV: self.name},
+        kwargs: dict = {"stdin": subprocess.DEVNULL, "env": {**os.environ, JOB_ENV: self.name},
                         "cwd": str(home().root)}
         if IS_WINDOWS:
-            # Detached, new group, no window; and out of the job object the assistant's command may run in (one that is
-            # closed at a time limit takes its processes with it), when that job allows it.
-            kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000 | 0x01000000
-            try:
-                child = subprocess.Popen(command, **kwargs)
-            except OSError:                  # a job that forbids breaking away: detached all the same
-                kwargs["creationflags"] &= ~0x01000000
-                child = subprocess.Popen(command, **kwargs)
-            log.close()
+            # Give the job its own hidden console so its children have one to inherit.
+            # Break away from the assistant's job object if it permits it.
+            with open(home().logs / "client.log", "ab") as log:
+                kwargs.update(stdout=log, stderr=log)
+                try:
+                    child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
+                except OSError:
+                    child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP, **kwargs)
             self.update(pid=child.pid)
             return
         # Through a shell that starts the job in its own session and exits at once: the job is then nobody's child, so a
         # host that stops the assistant's command with the whole process tree under it (a time limit) does not stop it.
-        log.close()
         kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         relay = ["/bin/sh", "-c", 'log=$1; shift; "$@" </dev/null >>"$log" 2>&1 & echo $!', "sh", str(home().logs / "client.log"), *command]
         try:

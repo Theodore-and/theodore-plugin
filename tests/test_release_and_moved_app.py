@@ -158,7 +158,7 @@ class UninstallRelease(unittest.TestCase):
               contextlib.redirect_stdout(io.StringIO()) as out):
             code = cli.main(["uninstall", "--keep-hosts"])
         self.assertEqual(code, 0, out.getvalue())
-        cleanup.assert_called_once_with(self.home, list(core.OWNED), False)
+        cleanup.assert_called_once_with(self.home, list(core.OWNED), False, shims=[])
         self.assertEqual(list(self.home.iterdir()), [])
         self.assertEqual(self.calls, [RELEASE])
 
