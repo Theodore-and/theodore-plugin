@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.25
+
+- On Windows, the installer and the skills' launchers carry their network helpers as readable text, so an assistant
+  that inspects the installer finds nothing compressed to audit before it runs.
+
 ## 0.5.24
 
 - In Claude Code, reading and editing a deck's own files in a project's Theodore workspace no longer asks for
