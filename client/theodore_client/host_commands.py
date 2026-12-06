@@ -332,6 +332,63 @@ def _codex_registered(codex: str, cli: dict | None = None) -> bool | None:
     return _codex_lists(codex, cli, "plugin")
 
 
+_THEODORE_PLUGIN_ID = "theodore@theodore"
+
+
+def _installed_version(rows: list) -> str:
+    versions = [str(row.get("version") or "") for row in rows if isinstance(row, dict)]
+    return min((v for v in versions if core._SEMVER.fullmatch(v)), key=core.version_key, default="")
+
+
+def _claude_plugin_version(claude: str) -> str | None:
+    path = _claude_settings_path().parent / "plugins" / "installed_plugins.json"
+    plugins = core.read_json(path).get("plugins")
+    if isinstance(plugins, dict):
+        rows = plugins.get(_THEODORE_PLUGIN_ID)
+        return _installed_version(rows) if isinstance(rows, list) and rows else None
+    code, out = _run([claude, "plugin", "list", "--json"], timeout=60)
+    if code == 0:
+        with contextlib.suppress(ValueError):
+            rows = json.loads(out)
+            if isinstance(rows, list):
+                ours = [row for row in rows if isinstance(row, dict) and row.get("id") == _THEODORE_PLUGIN_ID]
+                return _installed_version(ours) if ours else None
+    return None
+
+
+def _codex_plugin_version(codex: str, cli: dict) -> str | None:
+    """The installed version reported by Codex. Empty means installed with unknown version, None means absent."""
+    installed = False
+    if _codex_offers(cli, "plugin", "list"):
+        code, out = _run([codex, "plugin", "list", "--json", "--marketplace", "theodore"], timeout=60)
+        if code == 0:
+            with contextlib.suppress(ValueError):
+                doc, _ = json.JSONDecoder().raw_decode(out)   # _run appends stderr after the JSON on stdout
+                if isinstance(doc, dict) and isinstance(doc.get("installed"), list):
+                    rows = [row for row in doc["installed"] if isinstance(row, dict) and row.get("pluginId") == _THEODORE_PLUGIN_ID]
+                    if not rows:
+                        return None
+                    installed = True
+                    if version := _installed_version(rows):
+                        return version
+        if not installed:
+            code, out = _run([codex, "plugin", "list"], timeout=60)
+            if code == 0:
+                for line in out.splitlines():
+                    match = re.match(r"^\s*theodore@theodore(?:\s+|$)(.*)$", line)
+                    if match:
+                        installed = True
+                        for field in re.split(r"\s{2,}", match[1].strip(), maxsplit=2)[:2]:
+                            version = field.strip("()v")
+                            if core._SEMVER.fullmatch(version):
+                                return version
+    plugins = (_codex_tables() or {}).get("plugins")
+    entry = plugins.get(_THEODORE_PLUGIN_ID) if isinstance(plugins, dict) else None
+    if isinstance(entry, dict) and entry.get("enabled", True):
+        return _installed_version([entry])
+    return "" if installed else None
+
+
 def _codex_app_server_install(codex: str, marketplace: Path, timeout: float = 120.0) -> tuple[int, str, bool]:
     """Install Theodore's plugin through Codex's app server, as its /plugins menu does: `codex app-server` speaks JSON-RPC
     lines on stdio (initialize, then initialized, then plugin/install with the marketplace file and the plugin's name).

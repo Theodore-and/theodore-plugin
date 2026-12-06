@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -127,6 +128,39 @@ class CredentialBoundary(unittest.TestCase):
             api.download(other, home / "out.bin", sha256=self.sha, bearer="secret-value")
             api.download(self.api.base + "/dl/thing.bin", home / "out2.bin", sha256=self.sha, bearer="secret-value")
         self.assertEqual([r["auth"] for r in self.api.requests if r["path"] == "/dl/thing.bin"], [False, True])
+
+    def test_an_interrupted_download_keeps_its_prefix_and_requests_the_remaining_bytes(self):
+        payload = b"payload" * 16384
+        sha = hashlib.sha256(payload).hexdigest()
+        self.api.files["archive.zip"] = payload
+        self.api.dl_stalls["archive.zip"] = (4096, 0.2)
+        with client_home(api_base=self.api.base) as home:
+            url = self.api.base + "/dl/archive.zip"
+            dest = home / "archive.zip"
+            partial = home / f"{sha}.part"
+            with mock.patch.object(api, "DOWNLOAD_ATTEMPTS", 1), self.assertRaises(api.NetworkError):
+                api.download(url, dest, sha256=sha, size=len(payload), resume=True)
+            self.assertEqual(partial.read_bytes(), payload[:4096])
+            self.assertFalse(dest.exists())
+            api.download(url, dest, sha256=sha, size=len(payload), resume=True)
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertFalse(partial.exists())
+        self.assertEqual(self.api.dl_ranges["archive.zip"], ["bytes=4096-"])
+
+    def test_a_full_response_to_a_range_request_replaces_the_prefix(self):
+        payload = b"payload"
+        with client_home(api_base=self.api.base) as home:
+            partial = home / f"{self.sha}.part"
+            partial.write_bytes(b"stale")
+            response = io.BytesIO(payload)
+            response.status, response.target_url = 200, self.api.base + "/dl/thing.bin"
+            response.headers = {"Content-Type": "application/octet-stream", "Content-Length": str(len(payload))}
+            dest = home / "thing.bin"
+            with mock.patch.object(api, "_exchange", return_value=contextlib.nullcontext(response)) as exchange:
+                api.download(response.target_url, dest, sha256=self.sha, size=len(payload), resume=True)
+            self.assertEqual(exchange.call_args.args[0].get_header("Range"), "bytes=5-")
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertFalse(partial.exists())
 
     def test_a_redirect_to_another_host_is_refused_and_one_on_the_same_origin_is_followed(self):
         import threading
@@ -831,6 +865,8 @@ class ClaudeGitBash(unittest.TestCase):
             env = {"CLAUDE_CONFIG_DIR": str(claude_dir), "ProgramFiles": str(home / "pf"), "ProgramFiles(x86)": str(home / "pf86"),
                    "ProgramW6432": str(home / "pf"), "LOCALAPPDATA": str(home / "lad"), "CLAUDE_CODE_GIT_BASH_PATH": ""}
             with mock.patch.dict(os.environ, env), mock.patch.object(core, "IS_WINDOWS", True), \
+                    mock.patch.object(core, "lock", return_value=contextlib.nullcontext()), \
+                    mock.patch.object(core, "_windows_process_facts", return_value=(sys.executable, 123.5)), \
                     mock.patch.object(commands.shutil, "which", side_effect=lambda n: r"C:\claude.exe" if n == "claude" else None), \
                     mock.patch.object(install, "git_pin", return_value=pin), \
                     mock.patch.object(install.api, "download", side_effect=lambda url, path, **k: (Path(path).parent.mkdir(parents=True, exist_ok=True), Path(path).write_bytes(b"sfx"))), \

@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,13 +33,45 @@ class WindowsProcessFlags(unittest.TestCase):
             root = Path(tmp) / "home"
             with (mock.patch.dict(os.environ, {"THEODORE_HOME": str(root)}), mock.patch.object(core, "_HOME", None),
                   mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(endpoint, "IS_WINDOWS", True),
-                  mock.patch.object(core.Home, "ensure")):
+                  mock.patch.object(core.Home, "ensure"), mock.patch.object(core, "lock", return_value=contextlib.nullcontext()),
+                  mock.patch.object(core, "_windows_process_facts", return_value=(sys.executable, 123.5))):
                 (root / "logs").mkdir(parents=True)
                 for spawn in (lambda: core.Job("test").spawn(["setup", "--job"]),
                               lambda: endpoint.spawn_detached([sys.executable], root)):
                     with mock.patch.object(subprocess, "Popen", side_effect=[OSError("breakaway denied"), mock.Mock(pid=19)]) as popen:
                         spawn()
                         self.assertEqual([c.kwargs["creationflags"] for c in popen.call_args_list], [0x09000200, 0x08000200])
+                self.assertEqual(core.Job("test").read()["image"], sys.executable)
+                self.assertEqual(core.Job("test").read()["created"], 123.5)
+
+    def test_a_live_pid_must_match_the_image_and_creation_time_recorded_for_the_job(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "IS_WINDOWS", True):
+            job = core.Job.__new__(core.Job)
+            job.name, job.path = "engine-update", Path(tmp) / "job.json"
+            record = {"pid": 19, "image": sys.executable, "created": 123.5, "started": int(time.time())}
+            core.write_json(job.path, record)
+            with (mock.patch.object(core, "pid_alive", return_value=True),
+                  mock.patch.object(core, "_windows_process_facts") as facts):
+                for image, created in (("unrelated.exe", 123.5), (sys.executable, 124.5)):
+                    facts.return_value = image, created
+                    self.assertFalse(job.alive())
+                facts.return_value = sys.executable, 123.5
+                self.assertTrue(job.alive())
+                core.write_json(job.path, {"pid": 19, "started": record["started"]})
+                self.assertFalse(job.alive(), "legacy records cannot prove ownership")
+
+    def test_a_matching_windows_job_without_progress_stops_blocking_updates(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "IS_WINDOWS", True):
+            job = core.Job.__new__(core.Job)
+            job.name, job.path = "client-update", Path(tmp) / "job.json"
+            now = int(time.time())
+            record = {"pid": 19, "image": sys.executable, "created": 123.5, "started": now - job.STALE_AFTER_S - 10}
+            with (mock.patch.object(core, "pid_alive", return_value=True),
+                  mock.patch.object(core, "_windows_process_facts", return_value=(sys.executable, 123.5))):
+                core.write_json(job.path, {**record, "updated": now - job.STALE_AFTER_S - 1})
+                self.assertFalse(job.alive())
+                core.write_json(job.path, {**record, "updated": now - 5})
+                self.assertTrue(job.alive(), "a recent heartbeat keeps an older job alive")
 
     def test_claude_plugin_command_is_hidden_and_has_a_sixty_second_timeout(self):
         with (mock.patch.object(core, "IS_WINDOWS", True),

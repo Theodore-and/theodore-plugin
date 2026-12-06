@@ -361,7 +361,7 @@ def install_runtime(job: Job | None = None, timeout: float = 20.0, runtime_id: s
                     archive = home.staging / (Path(urlparse(part["url"]).path).name or f"runtime-{rid}-{name}.tar")
                     size = int(part.get("size") or 0)
                     try:
-                        api.download(part["url"], archive, sha256=part["sha256"], size=size or None, redirects=False,
+                        api.download(part["url"], archive, sha256=part["sha256"], size=size or None, redirects=False, resume=True,
                                      progress=(lambda pct, d=done, s=size: job.progress(f"downloading {name}", (d + s * pct / 100.0) * 100.0 / total)) if job else None)
                     except api.NetworkError as error:
                         raise api.setup_network_failed(error, f"the runtime part {name} could not be downloaded") from None
@@ -604,6 +604,8 @@ def fetch_channel_manifest(timeout: float = 20.0, *, record: bool = True) -> dic
     system, arch = core.platform_arch()
     query = {"platform": system, "arch": arch}      # the channel is the account's, decided by the server
     envelope = api.call_json("releases_manifest", bearer=cred["installation_secret"], query=query, timeout=timeout)
+    if not isinstance(envelope, dict):
+        raise api.setup_failed("HASH_MISMATCH", "the release manifest is not a signed document")
     manifest = account.verify_signed(envelope, "release manifest", CHANNEL_MANIFEST_SCHEMA)
     if record:
         accept_fresh("channel", manifest, "release manifest")
@@ -849,7 +851,8 @@ def stage_engine(entry: dict, job: Job | None = None, lock_timeout: float = 600.
                 if job:
                     job.progress(f"downloading engine {version}", 0)
                 api.download(api.url_for("release_engine", {"platform": system, "arch": arch}, version=version), archive,
-                             sha256=entry["sha256"], bearer=cred["installation_secret"], size=int(entry.get("size") or 0) or None, redirects=False,
+                             sha256=entry["sha256"], bearer=cred["installation_secret"], size=int(entry.get("size") or 0) or None,
+                             redirects=False, resume=True,
                              progress=(lambda pct: job.progress(f"downloading engine {version}", pct)) if job else None)
         except api.ApiError as error:
             raise api.status_from(error, f"engine {version} download") from None
@@ -1221,41 +1224,53 @@ def refresh_plugin_latest(timeout: float) -> None:
         envelope = json.loads(raw.decode("utf-8"))
         doc = account.verify_signed(envelope, "the plugin release document", PLUGIN_LATEST_SCHEMA, platform=False)
         version = str(doc.get("version") or "")
-        if core._SEMVER.match(version):
-            _save_check_state(plugin_latest=version)
+        if not core._SEMVER.fullmatch(version):
+            raise api.setup_failed("HASH_MISMATCH", "the signed plugin release document has no valid version")
+        _save_check_state(plugin_latest=version)
     except (api.NetworkError, api.ApiError, ValueError, AttributeError, Status) as exc:
-        core.log(f"plugin version check: {exc.__class__.__name__}")
+        record_update_failure("plugin-check", exc, "OFFLINE" if isinstance(exc, api.NetworkError) else "RETRY",
+                              getattr(exc, "cause", None) or getattr(exc, "code", None) or "MANIFEST")
 
 
 def _newer(a: str, b: str) -> bool:
     return bool(a) and core._SEMVER.match(a) is not None and (not b or core.version_key(a) > core.version_key(b))
 
 
-def start_plugin_update() -> None:
-    """Start the background plugin update when the published plugin is newer than this computer's and it was not tried
-    for that version in this session (a failed try is tried again next session). Never fails the caller."""
+PLUGIN_RETRY_S = (3600, 6 * 3600, DAY)
+
+
+def plugin_update_due(state: dict) -> bool:
+    latest = str(state.get("plugin_latest") or "")
+    attempt = state.get("plugin_update") or {}
+    return core._SEMVER.fullmatch(latest) is not None and (
+        attempt.get("version") != latest or core.now() >= float(attempt.get("next_check") or 0))
+
+
+def start_plugin_update() -> bool:
+    """Schedule a check of the hosts' installed versions, independently of the calling client's plugin or session."""
     try:
-        state = update_state()
-        latest = str(state.get("plugin_latest") or "")
-        done = state.get("plugin_update") or {}
-        if not _newer(latest, core.plugin_version()):
-            return
-        if core.cloud_sandbox():          # a cloud chat's plugin is the account's: only its owner can update it there
-            return
-        session = core.session_id() or "-"
-        if done.get("version") == latest and (done.get("ok") or done.get("session") == session):
-            return                          # done for this release (this session still runs the old files), or tried here
-        with update_lock():                 # one job per release, also when two sessions start together
-            done = update_state().get("plugin_update") or {}
-            if done.get("version") == latest and (done.get("ok") or done.get("session") == session or Job("plugin-update").alive()
-                                                  or core.now() - float(done.get("started") or 0) < 300):
-                return                      # another session just started it
-            save_update_state(plugin_update={**done, "version": latest, "session": session, "ok": False, "started": int(core.now())})
-        Job("plugin-update").spawn(["update", "--plugin-job"])
+        if not plugin_update_due(update_state()) or core.cloud_sandbox():
+            return False
+        with update_lock():
+            state = update_state()
+            job = Job("plugin-update")
+            if not plugin_update_due(state) or job.alive():
+                return False
+            observe_update_jobs()
+            latest = state["plugin_latest"]
+            attempt = state.get("plugin_update") or {}
+            if attempt.get("version") != latest:
+                attempt = {}
+            now = int(core.now())
+            # A job that is killed before it can schedule a retry gets a one-hour retry as well.
+            save_update_state(plugin_update={**attempt, "version": latest, "started": now, "next_check": now + PLUGIN_RETRY_S[0]})
+            job.spawn(["update", "--plugin-job"])
+        return True
     except Exception as exc:
-        core.log(f"plugin update: not started ({exc.__class__.__name__}: {exc})")
+        record_update_failure("plugin-update", exc, cause="JOB_START")
         from . import faults
         faults.job_failed("plugin-update", exc)
+        return False
 
 
 def plugin_update_action(host: str | None = None) -> str:
@@ -1285,7 +1300,7 @@ def plugin_notice(daily: bool) -> str | None:
         done = state.get("plugin_update") or {}
         host = core.host_name()
         reached = (done.get("hosts") or {}).get(host)
-        if done.get("version") == latest and reached == "updated":
+        if done.get("version") == latest and reached in ("updated", "current"):
             return None                                   # the new files are there: they load at the next session
         if done.get("version") == latest and Job("plugin-update").alive():
             return None                                   # being updated now
@@ -1349,7 +1364,63 @@ def enforce_restrictions(engine_version: str | None = None, *, rules: dict | Non
 # start, every call the service answers (the chat tool's too), the service's start and its clock. Not due, the answer
 # is a stat of update.json and nothing else; due, the check starts without anyone waiting for it.
 UPDATE_CHECK_JOB = "update-check"
+BACKGROUND_UPDATE_TIMEOUT_S = 20.0
+UPDATE_JOBS = (UPDATE_CHECK_JOB, "client-update", "engine-update", "plugin-update")
 _UPDATE_HOOK = None         # the service's clock (service/timers.py) when this process is the service
+
+
+def record_update_failure(source: str, error, status: str = "RETRY", cause: str | None = None, *, run_id: str | None = None) -> None:
+    reason = " ".join(core.scrub_secrets(str(getattr(error, "summary", error))).split())[:300]
+    if isinstance(error, Status):
+        status, cause = error.name, error.cause or cause
+    if status not in core.EXIT or status == "OK":
+        cause, status = cause or status, "RETRY"
+    with contextlib.suppress(Exception):
+        with update_lock():
+            state = update_state()
+            reported = dict(state.get("reported_update_jobs") or {})
+            if run_id and reported.get(source) == run_id:
+                return
+            if run_id:
+                reported[source] = run_id
+            failures = list(state.get("failures") or [])[-19:]
+            failures.append({"at": int(core.now()), "source": source, "status": status, "cause": cause, "reason": reason})
+            save_update_state(failures=failures, reported_update_jobs=reported)
+    core.log(f"{source}: {status}: {reason}")
+    usage.record_status("update", status, cause)
+
+
+def observe_update_jobs() -> None:
+    """Record a failed or abandoned update job once, before its next run replaces the job record."""
+    for name in UPDATE_JOBS:
+        job = Job(name)
+        state = job.read()
+        if not state or state.get("done"):
+            continue
+        run_id = str(state.get("run_id") or state.get("started") or state.get("updated") or state.get("pid"))
+        if (update_state().get("reported_update_jobs") or {}).get(name) == run_id:
+            continue
+        if failure := state.get("failed"):
+            cause = failure.get("cause") or "JOB_FAILED"
+            status = cause if cause in core.EXIT else ("OFFLINE" if cause == "NETWORK" else "RETRY")
+            record_update_failure(name, failure.get("detail") or cause, status, cause, run_id=run_id)
+        elif not job.alive() and job.read() == state:
+            record_update_failure(name, f"job stopped without finishing ({state.get('phase') or 'starting'})", cause="JOB_DIED", run_id=run_id)
+
+
+def background_update_check(*, force: bool = False) -> None:
+    try:
+        check_updates(force=force, wait=0.0, timeout=BACKGROUND_UPDATE_TIMEOUT_S)
+    except Status as status:
+        record_update_failure(UPDATE_CHECK_JOB, status, cause="MANIFEST")
+    except StaleDocument as error:
+        record_update_failure(UPDATE_CHECK_JOB, error.message, cause="MANIFEST")
+    except TimeoutError as error:
+        record_update_failure(UPDATE_CHECK_JOB, error, "OFFLINE", "NETWORK")
+    except Exception as error:
+        record_update_failure(UPDATE_CHECK_JOB, error, "INTERNAL", "JOB_FAILED")
+        from . import faults
+        faults.job_failed(UPDATE_CHECK_JOB, error)
 
 
 def set_update_hook(hook) -> None:
@@ -1375,24 +1446,34 @@ def check_updates_when_due() -> bool:
     service's clock in the service, else as the detached job `update --check-job`. Never raises, never prints, never
     waits. True when a check was started."""
     try:
-        if not update_due() or core.cloud_sandbox() or not core.home().launcher().exists():
+        due = update_due()
+        plugin_due = plugin_update_due(update_state())
+        if not (due or plugin_due) or core.cloud_sandbox() or not core.home().launcher().exists():
             return False
         hook = _UPDATE_HOOK
         if hook is not None:
             hook()
             return True
+        if not due:
+            return start_plugin_update()
         # Setup checks the channel itself. A detached check started by status could accept a newer manifest while
         # setup fetches the first engine, then skip that download because setup is still alive.
         if not current_engine() and (not runtime_ready() or Job("setup").alive()):
             return False
-        job = Job(UPDATE_CHECK_JOB)
-        if job.alive():
-            return False
-        job.spawn(["update", "--check-job"])
+        with core.lock("update-check-start", timeout=0.0):
+            job = Job(UPDATE_CHECK_JOB)
+            if job.alive():
+                return False
+            observe_update_jobs()
+            job.spawn(["update", "--check-job"])
         return True
+    except Status as status:
+        if not core.lock_busy(status):
+            record_update_failure(UPDATE_CHECK_JOB, status, cause="JOB_START")
+        return False
     except Exception as exc:        # noqa: BLE001  an update check is never the reason a command fails
         with contextlib.suppress(Exception):
-            core.log(f"update check: not started ({exc.__class__.__name__}: {exc})")
+            record_update_failure(UPDATE_CHECK_JOB, exc, cause="JOB_START")
         return False
 
 
@@ -1473,6 +1554,7 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
     below-minimum engine, or a plugin too old) when the fix could not be applied. Those restrictions are kept from
     the last verified manifest and enforced between checks too.
     """
+    observe_update_jobs()
     state = update_state()
     if (state.get("pending") or {}).get("version") and not Job("engine-update").alive():
         # a download that outlasted an earlier guide: it applies now, at this guide, never in the middle of a build
@@ -1494,6 +1576,7 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
     session = core.session_id()
     new_session = bool(session) and state.get("checked_session") != session
     if not force and not new_session and core.now() - last < UPDATE_CHECK_INTERVAL_S:
+        start_plugin_update()
         enforce_restrictions(enforced_engine())
         return None
     attempt = {"last_attempt": int(core.now())}
@@ -1507,8 +1590,9 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
             raise
         if not _record_channel_check(manifest, attempt, timeout):
             return manifest
-    except api.NetworkError:
+    except api.NetworkError as error:
         _save_check_state(**attempt)
+        record_update_failure(UPDATE_CHECK_JOB, error, "OFFLINE", error.cause)
         enforce_restrictions(enforced_engine())
         return None
     except StaleDocument as stale:
@@ -1516,6 +1600,7 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
         core.log(f"update check: {stale.message}")
         if force:
             raise
+        record_update_failure(UPDATE_CHECK_JOB, stale.message, cause="MANIFEST")
         enforce_restrictions(enforced_engine())
         return None
     except api.ApiError as error:
@@ -1525,6 +1610,7 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
         ):
             raise api.status_from(error, "update check") from None
         _save_check_state(**attempt)
+        record_update_failure(UPDATE_CHECK_JOB, error, cause=error.code)
         enforce_restrictions(enforced_engine())
         return None
     engine = engine_artifact(manifest)
@@ -1638,7 +1724,7 @@ def below_pin(version: str, manifest_client: dict | None = None) -> bool:
     return bool(pin) and core.version_key(version) < core.version_key(pin)
 
 
-def update_client(version: str, sha256: str, runtime_id: str | None = None, issued: float | None = None) -> None:
+def update_client(version: str, sha256: str, runtime_id: str | None = None, issued: float | None = None, *, job: Job | None = None) -> None:
     """Install the client the channel manifest names: the `client` part of the engine's runtime. Verify, unpack
     beside the running one, switch. It takes effect the next time the launcher starts the client. The switch is
     decided under the update lock: not when a newer accepted document names another client, not below the floor of
@@ -1653,7 +1739,10 @@ def update_client(version: str, sha256: str, runtime_id: str | None = None, issu
                     url = part["url"]
         except Status:
             pass
-        archive = api.download(url, home.staging / f"client-{version}.archive", sha256=sha256, redirects=False)
+        archive = api.download(url, home.staging / f"client-{version}.archive", sha256=sha256, redirects=False, resume=True,
+                               progress=(lambda pct: job.progress(f"downloading client {version}", pct)) if job else None)
+        if job:
+            job.progress(f"unpacking client {version}")
         partial = home.client / f"{version}.partial"
         core.remove_tree(partial)
         extract_tar(archive, partial)

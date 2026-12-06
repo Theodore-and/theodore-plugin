@@ -1432,6 +1432,7 @@ def doctor(as_json: bool) -> int:
     ensure_hosts()
     _host_commands.ensure_instructions()
     resumed = resume_background()
+    install.observe_update_jobs()
     home = core.home()
     snap = _snapshot()
     checks: list[tuple[str, str, str]] = []
@@ -1518,16 +1519,23 @@ def doctor(as_json: bool) -> int:
                 "or Git for Windows (https://git-scm.com/downloads/win) provides Git Bash")
     notice = install.plugin_notice(daily=False)
     update = install.update_state().get("plugin_update") or {}
-    if Job("plugin-update").alive():
+    plugin_job = Job("plugin-update")
+    if plugin_job.alive() and (install._newer(str(update.get("version") or ""), snap["plugin_version"])
+                               or plugin_job.read().get("phase", "").startswith("updating ")):
         add("ok", "plugin files", f"updating to {update.get('version')} in the background; used from the next session")
     elif notice:
         add("warn", "plugin files", notice.removeprefix("THEODORE NOTICE: ").removesuffix(" Tell the user once; it does not stop this task."))
-    elif update.get("hosts"):
-        add("ok", "plugin files", f"last update to {update.get('version')}: " + "; ".join(f"{h} {r}" for h, r in sorted(update["hosts"].items())))
+    elif update.get("retry") or "updated" in (update.get("hosts") or {}).values():
+        add("warn" if update.get("retry") else "ok", "plugin files",
+            f"last update to {update.get('version')}: " + "; ".join(f"{h} {r}" for h, r in sorted(update["hosts"].items())))
     engine_failed = install.update_state().get("failed") or {}
     if engine_failed.get("version") and engine_failed.get("version") != snap.get("engine"):
         add("warn", "engine update", f"engine {engine_failed['version']} is pending: it failed its check ({engine_failed.get('reason', 'unknown')}); "
             f"engine {snap.get('engine')} keeps working and the update is tried again after six hours")
+    if failures := install.update_state().get("failures"):
+        failure = failures[-1]
+        when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(failure["at"]))
+        add("warn", "last update failure", f"{when} ({failure['source']}): {failure['reason']}")
     if core.host_executable("claude") or core.host_executable("codex"):
         state = _host_commands._host_record().get("settings")
         off = state == "off"
@@ -1815,61 +1823,115 @@ def update_check_job() -> int:
     state and said by the next command; nothing is printed here."""
     job = Job(install.UPDATE_CHECK_JOB)
     job.begin("check")
-    try:
-        if install.update_due():
-            if install.update_state().get("nudge_pending"):
-                install.save_update_state(nudge_pending=False)
-            install.check_updates(force=False, wait=0.0, timeout=10.0)
-    except Status as status:
-        core.log(f"update check: {status.name}: {status.summary}")
-    except Exception as exc:  # noqa: BLE001  logged, filed only when it is Theodore's own (faults.machine_condition)
-        core.log(f"update check: {exc.__class__.__name__}: {exc}")
-        faults.job_failed("update-check", exc)
+    if install.update_due():
+        nudged = bool(install.update_state().get("nudge_pending"))
+        if nudged:
+            install.save_update_state(nudge_pending=False)
+        install.background_update_check(force=nudged)
     job.finish()
     return 0
 
 
 def plugin_update_job() -> int:
-    """Background: bring the plugin's files up to the published version in each assistant Theodore is registered in,
-    through that assistant's own command (see install.py, "How a release reaches a user"). Records per assistant
-    "updated" or why not; announces a success once."""
     job = Job("plugin-update")
     job.begin("plugin")
+    try:
+        _update_plugins(job)
+    except Exception as exc:
+        job.fail("INTERNAL", str(getattr(exc, "summary", exc)))
+        install.observe_update_jobs()
+        faults.job_failed("plugin-update", exc)
+        return 78
+    job.finish()
+    return 0
+
+
+def _update_plugins(job: Job) -> None:
     state = install.update_state()
     latest = str(state.get("plugin_latest") or "")
+    attempt = state.get("plugin_update") or {}
+    retry = dict(attempt.get("retry") or {}) if attempt.get("version") == latest else {}
+    results = dict(attempt.get("hosts") or {}) if attempt.get("version") == latest else {}
+    results.pop("launcher", None)
     record = _host_commands._host_record()
-    results: dict[str, str] = {}
-    try:                                    # Theodore's own copy (Codex's local marketplace; Claude Code's fallback one)
-        keys = " ".join(f"{kid}={x}" for kid, x in core.manifest_keys().items())
-        with contextlib.redirect_stdout(sys.stderr):
-            install_plugin(str(core.config().get("dl_base") or ""), keys)
-        results["theodore"] = "updated"
-    except Status as status_:
-        results["theodore"] = f"its copy could not be refreshed: {status_.summary}"[:200]
+    now = int(core.now())
+    updated = False
+
+    def due(host: str) -> bool:
+        return now >= (retry.get(host) or {}).get("at", 0)
+
+    def result(host: str, detail: str) -> None:
+        nonlocal updated
+        results[host] = detail
+        if detail in ("current", "updated"):
+            retry.pop(host, None)
+            updated |= host != "theodore" and detail == "updated"
+        else:
+            count = (retry.get(host) or {}).get("count", 0) + 1
+            delay = install.PLUGIN_RETRY_S[min(count, len(install.PLUGIN_RETRY_S)) - 1]
+            retry[host] = {"count": count, "at": int(core.now()) + delay}
+            install.record_update_failure(f"plugin-update/{host}", detail, cause="PLUGIN_UPDATE")
+
+    plugin = core.home().plugin
     claude = core.host_executable("claude")
-    if claude and record.get("claude_registered") is not False and _host_commands._listed([claude, "plugin", "list", "--json"], "theodore@theodore"):
-        _host_commands._run([claude, "plugin", "marketplace", "update", "theodore"], timeout=300)
-        code, out = _host_commands._run([claude, "plugin", "update", "theodore@theodore"], timeout=300)
-        results["claude-code"] = "updated" if code == 0 else f"claude plugin update failed: {(out.splitlines() or ['no output'])[-1]}"[:200]
+    claude_version = _host_commands._claude_plugin_version(claude) if claude and record.get("claude_registered") is not False else None
     codex = core.host_executable("codex")
     cli = _host_commands._codex_cli(codex) if codex and record.get("codex_registered") is not False else None
-    if cli and _host_commands._codex_lists(codex, cli, "plugin"):
-        if _host_commands._codex_offers(cli, "marketplace", "upgrade") and not _host_commands._codex_lists(codex, cli, "marketplace", str(core.home().plugin)):
+    codex_version = _host_commands._codex_plugin_version(codex, cli) if cli is not None else None
+    local = core.read_json(plugin / "plugins" / "theodore" / ".claude-plugin" / "plugin.json").get("version")
+    if latest and local and not install._newer(latest, str(local)):
+        result("theodore", "current")
+    elif due("theodore") and (not latest or local or any(v is not None and install._newer(latest, v)
+                                                        for v in (claude_version, codex_version))):
+        try:
+            job.progress("refreshing Theodore's local marketplace")
+            keys = " ".join(f"{kid}={x}" for kid, x in core.manifest_keys().items())
+            with contextlib.redirect_stdout(sys.stderr):
+                install_plugin(str(core.config().get("dl_base") or ""), keys)
+            result("theodore", "updated")
+        except Status as status:
+            result("theodore", f"its copy could not be refreshed: {status.summary}"[:200])
+
+    if claude_version is None:
+        results.pop("claude-code", None)
+        retry.pop("claude-code", None)
+    elif latest and claude_version and not install._newer(latest, claude_version):
+        result("claude-code", "current")
+    elif due("claude-code"):
+        job.progress("updating Claude Code's plugin")
+        _host_commands._run([claude, "plugin", "marketplace", "update", "theodore"], timeout=60)
+        code, out = _host_commands._run([claude, "plugin", "update", "theodore@theodore"], timeout=60)
+        result("claude-code", "updated" if code == 0 else f"claude plugin update failed: {(out.splitlines() or ['no output'])[-1]}"[:200])
+
+    if codex_version is None:
+        results.pop("codex", None)
+        retry.pop("codex", None)
+    elif latest and codex_version and not install._newer(latest, codex_version):
+        result("codex", "current")
+    elif due("codex"):
+        job.progress("updating Codex's plugin")
+        if _host_commands._codex_offers(cli, "marketplace", "upgrade") and not _host_commands._codex_lists(codex, cli, "marketplace", str(plugin)):
             _host_commands._run([codex, "plugin", "marketplace", "upgrade", "theodore"], timeout=300)
-        code, out, _kind = _host_commands._codex_install(codex, core.home().plugin, cli)
-        results["codex"] = "updated" if code == 0 else f"codex plugin add failed: {out}"[:300]
+        code, out, _kind = _host_commands._codex_install(codex, plugin, cli)
+        installed = _host_commands._codex_plugin_version(codex, cli) if code == 0 and latest else None
+        if code != 0:
+            result("codex", f"codex plugin add failed: {out}"[:300])
+        elif latest and installed != latest:
+            result("codex", f"codex still reports {installed or 'no installed version'} after add (expected {latest})")
+        else:
+            result("codex", "updated")
     refreshed = refresh_stable_launcher()
     if refreshed:
         results["launcher"] = refreshed
-    hosts = {k: v for k, v in results.items() if k not in ("theodore", "launcher")}
-    ok = bool(hosts) and all(v == "updated" for v in hosts.values())
-    done = install.update_state().get("plugin_update") or {}
-    install.save_update_state(plugin_update={**done, "version": latest, "ok": ok, "hosts": results, "finished": int(core.now())})
-    if any(v == "updated" for v in hosts.values()):
+    finished = int(core.now())
+    hosts = {k: results[k] for k in ("claude-code", "codex") if k in results}
+    ok = bool(hosts) and all(v in ("current", "updated") for v in hosts.values())
+    install.save_update_state(plugin_update={**attempt, "version": latest, "ok": ok, "hosts": results, "retry": retry,
+                                             "finished": finished, "next_check": min((r["at"] for r in retry.values()),
+                                                                                     default=finished + install.DAY)})
+    if updated:
         install.announce("plugin", latest)
     core.log(f"plugin update to {latest}: {results}")
-    job.finish()
-    return 0
 
 
 def _stale_status(stale) -> Status:
@@ -1893,13 +1955,16 @@ def engine_update_job() -> int:
         return 0
     except install.EngineError as exc:
         job.fail("SELF_TEST", str(exc))
+        install.observe_update_jobs()
         file_internal_report(f"the engine could not be installed: {core.scrub_secrets(str(exc))[:300]}", "update")
         return 1
     except Status as status:
         job.fail(status.name, status.summary)
+        install.observe_update_jobs()
         return status.code
     except Exception as exc:
         job.fail("INTERNAL", f"{exc.__class__.__name__}: {exc}")
+        install.observe_update_jobs()
         if not faults.machine_condition(exc):
             file_internal_report(f"the engine could not be installed: {core.scrub_secrets(f'{exc.__class__.__name__}: {exc}')[:300]}", "update")
         return 78
@@ -1909,12 +1974,14 @@ def client_update_job(version_: str, sha256: str, runtime_id: str | None = None,
     job = Job("client-update")
     job.begin("client")
     try:
-        install.update_client(version_, sha256, runtime_id or None, float(issued) if issued else None)
-        refresh_stable_launcher()       # the plugin that called may carry a newer launcher than <home>/bin's
+        with core.lock("client-update"):
+            install.update_client(version_, sha256, runtime_id or None, float(issued) if issued else None, job=job)
+            refresh_stable_launcher()       # the plugin that called may carry a newer launcher than <home>/bin's
         job.finish()
         return 0
     except Exception as exc:
-        job.fail("INTERNAL", str(getattr(exc, "summary", exc)))
+        job.fail(getattr(exc, "cause", None) or getattr(exc, "name", "INTERNAL"), str(getattr(exc, "summary", exc)))
+        install.observe_update_jobs()
         faults.job_failed("client-update", exc)
         faults.wait_idle()
         return 1

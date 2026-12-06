@@ -735,6 +735,7 @@ def keep_removed_home() -> None:
 # (0.5.10): a job that was on its way when an uninstall removed the folder (a licence refresh waiting for its answer,
 # a download, an update check) writes nothing there and ends without a word (cli._run, home_removed).
 JOB_ENV = "THEODORE_DETACHED_JOB"
+JOB_RUN_ENV = "THEODORE_DETACHED_JOB_RUN"
 
 
 def home_removed() -> bool:
@@ -1663,6 +1664,7 @@ class Job:
     # 7 suites side by side, 25 Nov). A record that is there but held is read again; held this long, it is taken for
     # a job still running (an ended job's record is readable).
     UNREADABLE_WAIT_S = 30.0
+    STALE_AFTER_S = 20 * 60
 
     def _state(self) -> dict | None:
         """The record; {} when there is none or it is not a JSON object; None while it is there but held (Windows)."""
@@ -1679,19 +1681,60 @@ class Job:
         state = self._state()
         while state is None:
             if time.monotonic() >= deadline:
-                return True
+                try:
+                    return time.time() - self.path.stat().st_mtime < self.STALE_AFTER_S
+                except OSError:
+                    return False
             time.sleep(0.1)
             state = self._state()
-        return bool(state) and not state.get("done") and not state.get("failed") and pid_alive(int(state.get("pid") or 0))
+        if not state or state.get("done") or state.get("failed"):
+            return False
+        try:
+            pid = int(state.get("pid") or 0)
+            started = float(state.get("started") or 0)
+            updated = float(state.get("updated") or started)
+        except (TypeError, ValueError):
+            return False
+        if pid == 0 and state.get("phase") == "starting" and state.get("run_id"):
+            return 0 <= time.time() - started < self.UNREADABLE_WAIT_S
+        if not IS_WINDOWS:
+            return pid_alive(pid)
+        if time.time() - updated >= self.STALE_AFTER_S or not pid_alive(pid):
+            return False
+        expected_image, expected_created = state.get("image"), state.get("created")
+        if not isinstance(expected_image, str) or expected_created is None:
+            return False                  # an older record cannot prove that the PID still belongs to its job
+        image, created = _windows_process_facts(pid)
+        return bool(image) and os.path.normcase(image) == os.path.normcase(expected_image) and created == expected_created
+
+    def _run_id(self) -> str | None:
+        return os.environ.get(JOB_RUN_ENV) if os.environ.get(JOB_ENV) == self.name else None
+
+    def _identity(self, pid: int) -> dict:
+        if IS_WINDOWS:
+            image, created = _windows_process_facts(pid)
+            if image and created is not None:
+                return {"image": image, "created": created}
+        return {}
 
     def update(self, **fields) -> None:
-        state = self.read()
-        state.update(fields)
-        state["updated"] = int(time.time())
-        write_json(self.path, state)
+        with lock(f"job-{self.name}") if IS_WINDOWS else contextlib.nullcontext():
+            state = self.read()
+            run_id = self._run_id()
+            if run_id and state.get("run_id") != run_id:
+                return                    # a stale job cannot change its replacement's record
+            state.update(fields)
+            state["updated"] = int(time.time())
+            write_json(self.path, state)
 
     def begin(self, phase: str = "starting") -> None:
-        write_json(self.path, {"pid": os.getpid(), "phase": phase, "percent": 0, "started": int(time.time())})
+        with lock(f"job-{self.name}"):
+            pid = os.getpid()
+            run_id = self._run_id()
+            if run_id and self.read().get("run_id") != run_id:
+                raise Status("RETRY", "this job was replaced before it started", "run the command again.", None)
+            write_json(self.path, {"pid": pid, "phase": phase, "percent": 0, "started": int(time.time()),
+                                   "run_id": run_id or str(time.time_ns()), **self._identity(pid)})
 
     def progress(self, phase: str, percent: float | None = None) -> None:
         fields = {"phase": phase}
@@ -1714,32 +1757,37 @@ class Job:
     def spawn(self, argv: list[str]) -> None:
         """Start `theodore <argv>` detached from this process (it outlives the assistant's tool call)."""
         home().ensure()
-        write_json(self.path, {"pid": 0, "phase": "starting", "percent": 0, "started": int(time.time())})
+        run_id = str(time.time_ns())
+        starting = {"pid": 0, "phase": "starting", "percent": 0, "started": int(time.time()), "run_id": run_id}
         client_dir = Path(__file__).resolve().parent.parent
         command = [sys.executable, "-I", str(client_dir), *argv]
-        kwargs: dict = {"stdin": subprocess.DEVNULL, "env": {**os.environ, JOB_ENV: self.name},
+        kwargs: dict = {"stdin": subprocess.DEVNULL, "env": {**os.environ, JOB_ENV: self.name, JOB_RUN_ENV: run_id},
                         "cwd": str(home().root)}
-        if IS_WINDOWS:
-            # Give the job its own hidden console so its children have one to inherit.
-            # Break away from the assistant's job object if it permits it.
-            with open(home().logs / "client.log", "ab") as log:
-                kwargs.update(stdout=log, stderr=log)
-                try:
-                    child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
-                except OSError:
-                    child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP, **kwargs)
-            self.update(pid=child.pid)
-            return
-        # Through a shell that starts the job in its own session and exits at once: the job is then nobody's child, so a
-        # host that stops the assistant's command with the whole process tree under it (a time limit) does not stop it.
-        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-        relay = ["/bin/sh", "-c", 'log=$1; shift; "$@" </dev/null >>"$log" 2>&1 & echo $!', "sh", str(home().logs / "client.log"), *command]
-        try:
-            out = subprocess.run(relay, timeout=30, **kwargs).stdout
-            pid = int(out.decode("ascii", "replace").strip() or 0)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pid = 0
-        self.update(pid=pid)
+        # Publish the process identity before the child can begin, progress, or finish the record.
+        with lock(f"job-{self.name}"):
+            write_json(self.path, starting)
+            try:
+                if IS_WINDOWS:
+                    # A separate hidden console for the job and its children. Break away when the host permits it.
+                    with open(home().logs / "client.log", "ab") as log:
+                        kwargs.update(stdout=log, stderr=log)
+                        try:
+                            child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
+                        except OSError:
+                            child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP, **kwargs)
+                    pid = child.pid
+                else:
+                    # The relay exits immediately, leaving the job in its own session outside the caller's tree.
+                    kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                    relay = ["/bin/sh", "-c", 'log=$1; shift; "$@" </dev/null >>"$log" 2>&1 & echo $!', "sh", str(home().logs / "client.log"), *command]
+                    out = subprocess.run(relay, timeout=30, **kwargs).stdout
+                    pid = int(out.decode("ascii", "replace").strip() or 0)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                write_json(self.path, {**starting, "phase": "start failed"})
+                if IS_WINDOWS:
+                    raise
+                return
+            write_json(self.path, {**starting, "pid": pid, **self._identity(pid)})
 
     def wait(self, seconds: float) -> bool:
         """Wait until the job is no longer running. True when it finished (done or failed)."""
