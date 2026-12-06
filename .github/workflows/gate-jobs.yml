@@ -88,7 +88,7 @@ jobs:
           persist-credentials: false
       - name: ci/run.sh ${{ matrix.target }}
         env:
-          CI_linuxS: ${{ (matrix.job == 'shim' || matrix.job == 'runtime') && matrix.job || '' }}
+          CI_JOBS: ${{ (matrix.job == 'shim' || matrix.job == 'runtime') && matrix.job || '' }}
           CI_SHIM_PART: ${{ matrix.part }}
         run: |
           # No token here (none in the environment, none in .git/config): the result goes to the status job as an
@@ -172,7 +172,8 @@ jobs:
           New-Item -ItemType Directory -Force ci\out\windows-x64 | Out-Null
           Copy-Item C:\theodore-ci\out\*.log, C:\theodore-ci\out\*.result, C:\theodore-ci\out\*.txt ci\out\windows-x64\ -ErrorAction SilentlyContinue
           if (Test-Path C:\theodore-ci\out\failed) { Copy-Item -Recurse C:\theodore-ci\out\failed ci\out\windows-x64\ }
-          $R = Join-Path $env:RUNNER_TEMP 'gate-results'; New-Item -ItemType Directory -Force $R | Out-Null
+          # (PowerShell names ignore case: $r below is not this folder)
+          $resultsDir = Join-Path $env:RUNNER_TEMP 'gate-results'; New-Item -ItemType Directory -Force $resultsDir | Out-Null
           $rc = 0
           foreach ($job in 'shim', 'runtime') {
             $r = (Get-Content "ci\out\windows-x64\$job.result" -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -180,11 +181,11 @@ jobs:
             if ($code) { $rc = 1 }
             "windows-x64 ${job}: $r"
             $label = "windows-x64-${job}:${k}of${n}"; $safe = $label -replace '[:/@]', '_'
-            [IO.File]::WriteAllText((Join-Path $R "$safe.result"), "$label`t$code`n")
+            [IO.File]::WriteAllText((Join-Path $resultsDir "$safe.result"), "$label`t$code`n")
             # a test module that could not import only because no runtime bundle was built is not a mark (ci/run.sh note_parts)
             $lines = @(Get-Content "ci\out\windows-x64\$job.log" -ErrorAction SilentlyContinue)
             if ($lines -match 'REAL_BUNDLE\)\.glob') { $lines = @($lines | Where-Object { $_ -notmatch '_FailedTest' }) }
-            [IO.File]::WriteAllLines((Join-Path $R "$safe.log"), [string[]]$lines)
+            [IO.File]::WriteAllLines((Join-Path $resultsDir "$safe.log"), [string[]]$lines)
           }
           if ($k -eq '1' -and (Test-Path C:\theodore-ci\out\bundle)) { Copy-Item -Recurse C:\theodore-ci\out\bundle ci\out\windows-x64\bundle }
           exit $rc
@@ -240,7 +241,7 @@ jobs:
           persist-credentials: false
       - name: ci/run.sh ${{ matrix.target }}
         env:
-          CI_macosS: ${{ (matrix.job == 'shim' || matrix.job == 'runtime') && matrix.job || '' }}
+          CI_JOBS: ${{ matrix.job }}
           CI_SHIM_PART: ${{ matrix.part }}
         run: |
           # No token here (none in the environment, none in .git/config): the result goes to the status job as an

@@ -386,6 +386,14 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("theodore-controller", body, name + ": the commit's code never runs on the controller")
             elif name != "wake":
                 self.assertEqual(name, "status", "only the status job posts")
+        # the variables ci/run.sh reads (CI_JOBS splits shim from runtime), and no PowerShell variable spelled twice
+        # in different case: PowerShell names ignore case, so a loop's $r would overwrite the results folder's $R
+        self.assertEqual(len(re.findall(r"^ +CI_JOBS: ", jobs_text, re.M)), 2)
+        for ps in re.findall(r"shell: pwsh\n.*?run: \|\n(.*?)(?=^      - |^  [\w-]+:\n|\Z)|run: \|\n(\s+\$ErrorActionPreference.*?)(?=^      - |^  [\w-]+:\n|\Z)", jobs_text, re.M | re.S):
+            names = {}
+            for v in re.findall(r"\$(\w+)", "".join(ps)):
+                names.setdefault(v.lower(), set()).add(v)
+            self.assertEqual({k: v for k, v in names.items() if len(v) > 1}, {}, "PowerShell variables that differ only in case")
 
     def test_the_combined_runtime_index_keeps_lock_sha256(self):
         import runtime_index
