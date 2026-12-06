@@ -558,8 +558,8 @@ REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim
 #               they come from the gate's statuses too
 # The record names the run. CI_POOL=off ignores the gate's statuses; inside the workflow itself they are never read.
 CI_GITHUB_REPO=${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}
-pool_parts_of() { # part: the gate's statuses that make its record (a shim job, and Windows, in 2 parts)
-  case "$1" in *-shim|windows-x64-runtime) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
+pool_parts_of() { # part: the gate's statuses that make its record (Windows in 3 parts, every other shim job in 2)
+  case "$1" in windows-x64-shim|windows-x64-runtime) echo "$1:1of3 $1:2of3 $1:3of3" ;; *-shim) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
 }
 import_pool() { # sha: the gate's green parts at that commit become per-target records here, its test-failure marks marks
   [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_POOL:-on}" != off ] && [ -f "$ROOT/.github/ci/gate-status.sh" ] || return 0
