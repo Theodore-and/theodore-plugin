@@ -216,6 +216,9 @@ managed_workspace_path() {
       ?*/?*)
         manifest=$root$marker${tail%%/*}/.theodore.json
         if [[ ! -L $manifest && -f $manifest ]]; then
+          # The marker itself, under any name the filesystem folds onto it (case, Unicode lookalikes such as
+          # U+017F, ligatures, Windows short names, hard links), is the engine's: compare the files, not the names.
+          [[ $1 -ef $manifest ]] && return 1
           # More than one workspace marker on the path leaves the workspace ambiguous.
           [ -z "$found" ] || return 1
           found=yes

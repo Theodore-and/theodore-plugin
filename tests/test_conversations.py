@@ -778,6 +778,22 @@ class TheHookLine(unittest.TestCase):
                 with self.subTest(file=file, tool=tool):
                     self.assert_workspace_decision(self.workspace_payload(tool, workspace / file), False)
 
+    def test_workspace_refuses_names_the_filesystem_folds_onto_the_marker(self):
+        # A default macOS disk folds case and some Unicode lookalikes (U+017F for "s", the "st" ligatures) onto one
+        # file; Windows adds short names. Any name that opens the marker itself is refused; on a filesystem that keeps
+        # them apart the names are different files and the check below is skipped for them.
+        workspace = self.managed_workspace(self.tmp / "project")
+        marker = workspace / ".theodore.json"
+        for name in (".theodore.j\u017fon", ".THEODORE.JSON", ".theodore.json".upper().lower()):
+            alias = workspace / name
+            if not alias.exists() or not os.path.samefile(alias, marker):
+                continue
+            for tool in ("Read", "Edit", "Write"):
+                with self.subTest(name=name, tool=tool):
+                    self.assert_workspace_decision(self.workspace_payload(tool, alias), False)
+        self.assert_workspace_decision(self.workspace_payload("Edit", workspace / "deck.js"), True,
+                                       reason="a file in a Theodore workspace")
+
     def test_workspace_refuses_writes_to_engine_state(self):
         workspace = self.managed_workspace(self.tmp / "project")
         for folder in (workspace, self.work / "job"):
