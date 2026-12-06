@@ -422,6 +422,44 @@ class Workflows(unittest.TestCase):
         rows = [l.strip().split("|") for l in re.search(r"^  JOB_ROWS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines()]
         self.assertEqual(sorted(label for _, labels in rows for label in labels.split()), sorted(block("REQUIRED_PARTS")))
 
+    def test_a_clean_log_another_job_planted_hides_no_test_failure(self):
+        """Review 3: the mark read the first <row>.log in glob order, from any artifact; a job could plant a clean one
+        under another row's name. Every log of the row is read now: one that shows a failed test marks it."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        script = self._step_script(jobs_text, "Each row from its job's conclusion")
+        block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).strip()
+        name, labels = block("JOB_ROWS").splitlines()[0].strip().split("|")
+        label = labels.split()[0]
+        sha, slug = "a" * 40, "o/r"
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            api = t / "api"
+            def put(endpoint, body):
+                f = api / (re.sub(r"[^A-Za-z0-9._/-]", "_", endpoint) + ".json")
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(body if isinstance(body, str) else json.dumps(body))
+            (t / "bin").mkdir()
+            shutil.copy(ROOT / ".github" / "ci" / "gh-standin.sh", t / "bin" / "gh")
+            (t / "bin" / "gh").chmod(0o755)
+            put(f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100", {"workflow_runs": []})
+            put(f"repos/{slug}/actions/runs/7/jobs?filter=all&per_page=100",
+                {"jobs": [{"name": "gate / " + name, "run_attempt": 1, "conclusion": "failure"}]})
+            put(f"repos/{slug}/contents/.github/workflows/gate-jobs.yml?ref=main", jobs_text)
+            put(f"repos/{slug}/commits/{sha}/statuses?per_page=100", [])
+            res = t / "temp" / "gate-results"
+            safe = re.sub(r"[:/@]", "_", label)
+            for art, text in (("gate-result-aaa-a1", "all passed\n"), ("gate-result-zzz-a1", "FAILED tests/test_x.py::t\n")):
+                (res / art).mkdir(parents=True)
+                (res / art / f"{safe}.log").write_text(text)
+            env = dict(os.environ, PATH=f"{t / 'bin'}{os.pathsep}{os.environ['PATH']}", GH_STANDIN=str(api),
+                       GITHUB_REPOSITORY=slug, GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=sha,
+                       GITHUB_SERVER_URL="https://github.com", RUNNER_TEMP=str(t / "temp"), GATE_REPO="plugin",
+                       JOB_ROWS=block("JOB_ROWS"), REQUIRED_PARTS=block("REQUIRED_PARTS"))
+            done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            posted = (api / "posted").read_text()
+            self.assertIn(f"context=gate/plugin/testfail/{label}", posted)
+
     def test_the_index_takes_each_platforms_newest_attempt(self):
         """Review 2: after a rerun of only the failed jobs, the other platforms' bundles are in an earlier attempt."""
         jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()

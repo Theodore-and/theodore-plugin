@@ -3,7 +3,7 @@
 # (.github/workflows/gate.yml, which only calls the jobs of gate-jobs.yml at main) runs each part as a job on the pool.
 # A part's result is its job's conclusion, as GitHub Actions records it (the job's newest attempt): never a file, an
 # artifact or a status a job could write. A row counts only from a run of the gate itself (gr_run): gate.yml at that
-# very commit, the same file as main's gate.yml, started by a push or by hand, and calling gate-jobs.yml at
+# very commit, a file main's gate.yml has been (main is the trust root), started by a push or by hand, and calling gate-jobs.yml at
 # refs/heads/main; the job of each row is named in JOB_ROWS of the gate-jobs.yml that ran. The commit statuses the
 # status job posts (gate/<repo>/<part>, gate/<repo>) are for people to read, and an index of candidates; the one status
 # read is the test-failure mark gate/<repo>/testfail/<part>, which can only keep a stamp off.
@@ -22,16 +22,23 @@
 #                                                          test, the same expression)
 # These run anywhere gh is signed in with read access to the repository.
 set -uo pipefail
-# >>> gate rows: the same lines in gate-jobs.yml's status job (a test of each repository compares them)
+# >>> gate rows: the same lines in gate-jobs.yml (its status job; the engine's native base fetches too), compared by a test
 GATE_WORKFLOW=.github/workflows/gate.yml
 JOBS_FILE=.github/workflows/gate-jobs.yml
 TESTFAILED='^[[:space:]]+[0-9]+ failed( |$)|Tests? +[0-9]+ failed|Test Files +[0-9]+ failed|^# fail [1-9]|^(FAIL|ERROR): test|^FAILED tests/|[0-9]+ failed[,;]? .*passed|=+ .*[0-9]+ failed'
-GR_MAIN_BLOB= GR_BAD=
+GR_MAIN_BLOBS= GR_BAD=
 gr_block() { # <name>: the lines of the env block `<name>: |` of the gate-jobs.yml on stdin
   awk -v k="  $1: |" '$0 == k { on = 1; next } on && !/^    [^ ]/ { on = 0 } on { sub(/^ +/, ""); print }'
 }
 gr_jobs_file() { # <owner/repo> <ref>: gate-jobs.yml at <ref>
   gh api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/$JOBS_FILE?ref=$2"
+}
+gr_main_blobs() { # <owner/repo>: every blob gate.yml has had on main, a line each (exit 1 when none is readable)
+  local c b out=
+  for c in $(gh api --paginate "repos/$1/commits?sha=main&path=$GATE_WORKFLOW&per_page=100" --jq '.[].sha'); do
+    b=$(gh api "repos/$1/contents/$GATE_WORKFLOW?ref=$c" --jq .sha 2>/dev/null) && [ -n "$b" ] && out="$out$b"$'\n'
+  done
+  [ -n "$out" ] && printf '%s' "$out"
 }
 gr_run() { # <owner/repo> <run id> <sha>: when the run is the gate's, print the commit of the gate-jobs.yml it ran
   local slug=$1 id=$2 sha=$3 got path head event jobs_sha blob
@@ -41,10 +48,11 @@ gr_run() { # <owner/repo> <run id> <sha>: when the run is the gate's, print the 
   IFS=$'\t' read -r path head event jobs_sha <<< "$got"
   if [ "$path" = "$GATE_WORKFLOW" ] && [ "$head" = "$sha" ] && { [ "$event" = push ] || [ "$event" = workflow_dispatch ]; } \
       && [ -n "$jobs_sha" ]; then
-    # gate.yml at <sha> is main's own file: a commit cannot add a job of its own (on a hosted runner, say) to the run
-    [ -n "$GR_MAIN_BLOB" ] || GR_MAIN_BLOB=$(gh api "repos/$slug/contents/$GATE_WORKFLOW?ref=main" --jq .sha) || return 1
+    # gate.yml at <sha> is a file main has had (main is the trust root): a commit cannot add a job of its own (on a
+    # hosted runner, say) to the run, and a later edit of gate.yml on main leaves the commits gated before it gated
+    [ -n "$GR_MAIN_BLOBS" ] || GR_MAIN_BLOBS=$(gr_main_blobs "$slug") || return 1
     blob=$(gh api "repos/$slug/contents/$GATE_WORKFLOW?ref=$sha" --jq .sha) || return 1
-    if [ -n "$blob" ] && [ "$blob" = "$GR_MAIN_BLOB" ]; then echo "$jobs_sha"; return 0; fi
+    if [ -n "$blob" ] && printf '%s\n' "$GR_MAIN_BLOBS" | grep -qxF "$blob"; then echo "$jobs_sha"; return 0; fi
   fi
   GR_BAD="$GR_BAD $id"; return 1
 }

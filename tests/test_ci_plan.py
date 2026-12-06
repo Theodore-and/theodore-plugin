@@ -268,7 +268,10 @@ class PoolRecords(unittest.TestCase):
         self.put(f"repos/{s}/actions/runs?head_sha={sha}&per_page=100", {"workflow_runs": [{"id": 7, "path": ".github/workflows/gate.yml"}]})
         self.put(f"repos/{s}/actions/runs/7", {"path": ".github/workflows/gate.yml", "head_sha": sha, "event": "push",
                  "referenced_workflows": [{"path": f"{s}/.github/workflows/gate-jobs.yml@main", "ref": ref, "sha": "j1"}]})
-        self.put(f"repos/{s}/contents/.github/workflows/gate.yml?ref=main", {"sha": "b1"})
+        # main's gate.yml was b1, then b9 (edited after this commit was gated): a file main has had counts
+        self.put(f"repos/{s}/commits?sha=main&path=.github/workflows/gate.yml&per_page=100", [{"sha": "m2"}, {"sha": "m1"}])
+        self.put(f"repos/{s}/contents/.github/workflows/gate.yml?ref=m2", {"sha": "b9"})
+        self.put(f"repos/{s}/contents/.github/workflows/gate.yml?ref=m1", {"sha": "b1"})
         self.put(f"repos/{s}/contents/.github/workflows/gate.yml?ref={sha}", {"sha": blob})
         self.put(f"repos/{s}/contents/.github/workflows/gate-jobs.yml?ref=j1", workflow)
         self.put(f"repos/{s}/contents/.github/workflows/gate-jobs.yml?ref=main", workflow)
