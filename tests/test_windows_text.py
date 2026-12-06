@@ -429,30 +429,7 @@ class PowerShellInstallLine(unittest.TestCase):
         page = (support.ROOT / "install" / "install.md").read_text(encoding="utf-8")
         run = next(l for l in page.splitlines() if l.strip().startswith("Windows PowerShell: ")).strip()
         self.assertTrue(run.startswith("Windows PowerShell: try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "), run)
-        self.assertIn("else { & $f --code ", run, "the installer runs in the same line, after the UTF-8 setting")
-
-    @unittest.skipUnless(os.name == "nt", "inbox Windows PowerShell and cmd")
-    def test_both_page_downloads_clear_stale_files_on_failure(self):
-        import re
-        page = (support.ROOT / "install" / "install.md").read_text(encoding="utf-8").split("\n\n", 1)[0]
-        ps, cmd = (re.search(rf"{shell} `([^`]+)`", page)[1] for shell in ("PowerShell", "cmd"))
-        with tempfile.TemporaryDirectory() as temp:
-            profile = Path(temp) / "Théo With Spaces"
-            folder = profile / "Theodore-install"
-            folder.mkdir(parents=True)
-            stale = folder / "install.md"
-            env = {**os.environ, "LOCALAPPDATA": str(profile), "HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""}
-            for command, line in (("powershell", ps), ("cmd", cmd)):
-                with self.subTest(shell=command):
-                    stale.write_text("stale setup page")
-                    line = line.replace("{{ACTIVATION_CODE}}", "ABCD-2345").replace("https://theodoreand.ai/", "https://127.0.0.1:1/")
-                    # cmd gets the line as typed: a list would be quoted for C programs (\" escapes cmd does not read)
-                    argv = (["powershell", "-NoProfile", "-NonInteractive", "-Command", line] if command == "powershell"
-                            else subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/c"]) + f' "{line}"')
-                    child = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
-                    self.assertNotEqual(child.returncode, 0)
-                    self.assertFalse(stale.exists())
-                    self.assertNotIn("ABCD-2345", child.stderr + child.stdout)
+        self.assertIn("{ & $f --code ", run, "the installer runs in the same line, after the UTF-8 setting")
 
 
 class UninstallRecord(unittest.TestCase):

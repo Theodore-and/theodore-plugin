@@ -34,13 +34,10 @@ CODE = "ABCD-2345"
 
 
 def published():
-    heading, body = PAGE.read_text(encoding="utf-8").split("\n\n", 1)
-    lines = body.splitlines()
-    page = re.search(r"macOS/Linux `([^`]+)`", heading)[1]
-    installer = next(line.strip().partition(":")[2].strip() for line in lines if line.strip().startswith("macOS/Linux:"))
-    cmd_page = re.search(r"cmd `([^`]+)`", heading)[1]
-    cmd_install = next(line.strip().partition(":")[2].strip() for line in lines if line.strip().startswith("Windows cmd:"))
-    return page, installer, cmd_page, cmd_install
+    """The installer lines of the page: macOS/Linux, Windows PowerShell, Windows cmd."""
+    lines = PAGE.read_text(encoding="utf-8").splitlines()
+    return tuple(next(line.strip().partition(":")[2].strip() for line in lines if line.strip().startswith(label + ":"))
+                 for label in ("macOS/Linux", "Windows PowerShell", "Windows cmd"))
 
 
 def route_env(folder):
@@ -100,65 +97,44 @@ exit "${NATIVE_EXIT:-0}"
                               capture_output=True, text=True)
 
     def test_review_published_commands_execute_under_zsh_bash_and_sh(self):
-        page, installer, *_ = published()
+        installer = published()[0]
         script = b'printf "ran installer %s %s\\n" "$@"\n'
-        install = installer.replace("{{SHA256_INSTALL_SH}}", hashlib.sha256(script).hexdigest())
-        curl_opts = ["-q", "--proto", "=https", "-fsS", "--connect-timeout", "10"]
+        install = installer.replace("{{SHA256_INSTALL_SH}}", hashlib.sha256(script).hexdigest()).replace("{{ACTIVATION_CODE}}", CODE)
+        opts = ["-q", "--proto", "=https", "-fsS", "--connect-timeout", "10", "--retry", "2", "--retry-delay", "2", "--retry-connrefused"]
         for name in ("zsh", "bash", "sh"):
             resolved = shutil.which(name)
             if not resolved:
                 continue
             shell = [resolved] + (["-f"] if name == "zsh" else [])
             for code in (0, 7):
-                for command, url, payload, output, opts, calls in (
-                    (page.replace("{{ACTIVATION_CODE}}", CODE), f"https://theodoreand.ai/install.md?code={CODE}",
-                     b"Theodore fixture page\n", "Theodore fixture page", curl_opts, 3),
-                    (page.replace("?code={{ACTIVATION_CODE}}", ""), "https://theodoreand.ai/install.md",
-                     b"Theodore fixture page\n", "Theodore fixture page", curl_opts, 3),
-                    (install.replace("{{ACTIVATION_CODE}}", CODE), TARGET, script, f"ran installer --code {CODE}",
-                     curl_opts + ["--retry", "2", "--retry-delay", "2", "--retry-connrefused"], 1),
-                ):
-                    with self.subTest(shell=name, curl_exit=code, url=url):
-                        (self.folder / "served").write_bytes(payload)
-                        result = self.run_line(shell, command, CURL_EXIT=str(code))
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertIn(output, result.stdout)
-                        args = (self.folder / "curl-args").read_text().splitlines()
-                        self.assertEqual(args[:-3], opts)
-                        self.assertEqual((args[-3], args[-1]), ("-o", url))
-                        output_dir = Path(args[-2]).parent
-                        self.assertTrue(output_dir.is_relative_to(self.folder))
-                        self.assertEqual(output_dir.stat().st_mode & 0o077, 0, "the download folder is private")
-                        trace = (self.folder / "fetches").read_text().splitlines()
-                        self.assertEqual(trace, ["curl"] * calls + ["native"] if code else ["curl"])
-                        if code:
-                            native = (self.folder / "native-args").read_text().splitlines()
-                            self.assertEqual(native[0:3], ["--ignore-location", "-m", "35"])
-                            self.assertEqual(native[-1], url)
+                with self.subTest(shell=name, curl_exit=code):
+                    (self.folder / "served").write_bytes(script)
+                    result = self.run_line(shell, install, CURL_EXIT=str(code))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"ran installer --code {CODE}", result.stdout)
+                    args = (self.folder / "curl-args").read_text().splitlines()
+                    self.assertEqual(args[:-3], opts)
+                    self.assertEqual((args[-3], args[-1]), ("-o", TARGET))
+                    output_dir = Path(args[-2]).parent
+                    self.assertTrue(output_dir.is_relative_to(self.folder))
+                    self.assertEqual(output_dir.stat().st_mode & 0o077, 0, "the download folder is private")
+                    trace = (self.folder / "fetches").read_text().splitlines()
+                    self.assertEqual(trace, ["curl", "native"] if code else ["curl"])
+                    if code:      # macOS's own client: the system proxy settings and their credentials
+                        native = (self.folder / "native-args").read_text().splitlines()
+                        self.assertEqual(native, ["-m", "35", "-o", args[-2], TARGET])
 
-    def test_native_fallback_is_gated_by_curl_error_and_requires_http_200(self):
-        page = published()[0].replace("{{ACTIVATION_CODE}}", CODE)
-        (self.folder / "served").write_text("fixture block page")
-        for code, response, attempted in ((5, "", True), (6, "", True), (7, "", True), (28, "", True),
-                                          (35, "", True), (56, "", True), (22, "error: 407", True),
-                                          (22, "error: 403", False), (60, "", False)):
-            with self.subTest(curl_exit=code, response=response):
-                result = self.run_line(["/bin/sh"], page, CURL_EXIT=str(code), CURL_ERROR=response, NATIVE_STATUS="404")
-                self.assertEqual(result.returncode, code)
-                self.assertNotIn("fixture block page", result.stdout)
-                trace = (self.folder / "fetches").read_text().splitlines()
-                self.assertEqual(trace.count("native"), int(attempted))
-        for status, exit_code in (("302", "0"), ("407", "0"), ("200", "7")):
-            with self.subTest(native_status=status, native_exit=exit_code):
-                result = self.run_line(["/bin/sh"], page, CURL_EXIT="7", NATIVE_STATUS=status, NATIVE_EXIT=exit_code)
-                self.assertEqual(result.returncode, 7)
-                self.assertNotIn("fixture block page", result.stdout)
-        install = published()[1].replace("{{SHA256_INSTALL_SH}}", "0" * 64).replace("{{ACTIVATION_CODE}}", CODE)
+    def test_the_native_fallback_download_is_checked_like_curls(self):
+        install = published()[0].replace("{{SHA256_INSTALL_SH}}", "0" * 64).replace("{{ACTIVATION_CODE}}", CODE)
         (self.folder / "served").write_text("<!doctype html><title>fixture block page</title>")
-        result = self.run_line(["/bin/sh"], install, CURL_EXIT="7")
-        self.assertEqual(result.returncode, 68)
-        self.assertIn("The download from theodoreand.ai was replaced", result.stderr)
-        self.assertNotIn("fixture block page", result.stdout + result.stderr)
+        for curl_exit, native_exit in ((7, "0"), (56, "0"), (22, "0"), (7, "1")):
+            with self.subTest(curl_exit=curl_exit, native_exit=native_exit):
+                result = self.run_line(["/bin/sh"], install, CURL_EXIT=str(curl_exit), NATIVE_EXIT=native_exit)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((self.folder / "fetches").read_text().splitlines(), ["curl", "native"])
+                self.assertNotIn("ran installer", result.stdout)
+                self.assertNotIn("fixture block page", result.stdout + result.stderr)
+                self.assertEqual("SHA-256 mismatch" in result.stderr, native_exit == "0", result.stderr)
 
     def test_review_gnome_manual_proxy_is_used_before_runtime(self):
         executable(self.folder, "gsettings", '''
@@ -205,141 +181,47 @@ esac
 
 
 class WindowsFirstHop(unittest.TestCase):
-    def test_published_first_hops_fit_the_release_budget_without_payloads(self):
-        from tools import sync_launchers
-
-        text = PAGE.read_text(encoding="utf-8")
-        for env in sync_launchers.ORIGINS:
-            heading, body = sync_launchers.stamp_site(text, env).split("\n\n", 1)
-            self.assertLessEqual(max(map(len, heading.splitlines())), 2243 + 400)
-            for shell, published_label, release_size in (
-                ("macOS/Linux", "macOS/Linux", 1227),
-                ("PowerShell", "Windows PowerShell", 1774),
-                ("cmd", "Windows cmd", 1895),
-            ):
-                with self.subTest(env=env, shell=shell):
-                    installer = next(line for line in body.splitlines() if line.strip().startswith(published_label + ":"))
-                    page = re.search(rf"{re.escape(shell)} `([^`]+)`", heading)[1]
-                    for command in (page, installer):
-                        self.assertLessEqual(len(command), release_size + 400, len(command))
-                        self.assertNotRegex(command, r"(?i)base64|gzip|encodedcommand|px_script|osascript")
+    def test_published_installer_lines_carry_no_payloads(self):
+        for shell, line in zip(("macOS/Linux", "PowerShell", "cmd"), published()):
+            with self.subTest(shell=shell):
+                self.assertNotRegex(line, r"(?i)base64|gzip|encodedcommand|px_script|osascript|-Command")
 
     def test_review_cmd_limit_includes_expanded_profile_pin_and_code(self):
         profile = "C:\\Users\\Redirected Profile\\" + "x" * 130
         profile = profile[:130]
         self.assertEqual(len(profile), 130)
-        for raw in published()[2:]:
-            with self.subTest(installer="certutil" in raw):
-                line = raw.replace("{{SHA256_INSTALL_CMD}}", "0123456789abcdef" * 4)
-                line = line.replace("{{ACTIVATION_CODE}}", CODE)
-                line = line.replace("%LOCALAPPDATA%", profile).replace("%SystemRoot%", r"C:\Windows")
-                filename, url = re.search(r'for %I in \("([^"]+)"\) do @for /f "delims=" %U in \("([^"]+)"\)', line).groups()
-                expanded = {"%I": f'"{filename}"', "%~I": filename, "%~dpI": filename.rsplit("\\", 1)[0] + "\\",
-                            "%U": url, "%~U": url}
-                line = re.sub(r"%~dpI|%~I|%~U|%I|%U", lambda match: expanded[match[0]], line)
-                self.assertLessEqual(len(line), 8191, f"expanded cmd length {len(line)}")
-                self.assertIn(r'%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe', raw)
-
-    def test_inbox_web_fallback_checks_status_and_saves_raw_bytes(self):
-        powershell = proxy.windows_command() if os.name == "nt" else ([shutil.which("pwsh"), "-NoProfile", "-NonInteractive"])
-        if not powershell[0]:
-            self.skipTest("PowerShell is unavailable")
-        fixture = """
-function Invoke-WebRequest {
-    param($Uri, [switch]$UseBasicParsing, $Proxy, [switch]$ProxyUseDefaultCredentials,
-          $TimeoutSec, $MaximumRedirection, $OutFile, [switch]$PassThru)
-    if ($Proxy -ne 'http://proxy.invalid:3128' -or !$ProxyUseDefaultCredentials -or !$UseBasicParsing -or
-        !$PassThru -or $TimeoutSec -ne 35 -or $MaximumRedirection -ne 0 -or $OutFile -ne $env:TH_FILE) { exit 42 }
-    [pscustomobject]@{StatusCode=[int]$env:TH_STATUS; RawContentStream=[IO.MemoryStream]::new([byte[]](1,2,3))}
-}
-"""
-        for raw in published()[2:]:
-            native = re.search(r'-Command "([^"]+)" 2>nul', raw)[1]
-            native = native.replace("[Net.WebRequest]::GetSystemWebProxy().GetProxy($u)", "[uri]'http://proxy.invalid:3128'")
-            for status in (200, 204, 407):
-                with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
-                    target = Path(folder, "saved")
-                    env = {**os.environ, "TH_STATUS": str(status), "TH_FILE": str(target), "TH_URL": TARGET}
-                    result = subprocess.run(powershell + ["-Command", fixture + native], timeout=10,
-                                            capture_output=True, env=env)
-                    self.assertEqual(result.returncode, int(status != 200), result.stderr)
-                    if status == 200:
-                        self.assertEqual(target.read_bytes(), b"\x01\x02\x03")
-                    else:
-                        self.assertFalse(target.exists())
-
-    def test_cmd_first_hops_bind_the_url_as_a_string(self):
-        # Rig proof, 5 Dec 2026: in a plain `for %U in ("...")` set, `?` and `*` are file wildcards. The page URL's
-        # `?code=` matched no file, so the published cmd page download ran nothing and still exited 0.
-        for raw in published()[2:]:
-            with self.subTest(installer="certutil" in raw):
-                for match in re.finditer(r'\bfor (/f "delims=" )?%(\w) in \(("[^"]*")\)', raw):
-                    if not match.group(1):
-                        self.assertNotRegex(match.group(3), r"[?*]", f"for %{match.group(2)} set holds a wildcard")
-                self.assertIn('for /f "delims=" %U in ("https://theodoreand.ai/install', raw)
+        line = published()[2].replace("{{SHA256_INSTALL_CMD}}", "0123456789abcdef" * 4).replace("{{ACTIVATION_CODE}}", CODE)
+        line = line.replace("%LOCALAPPDATA%", profile)
+        self.assertNotIn("%", line, "every variable of the line is expanded here")
+        self.assertLessEqual(len(line), 8191, f"expanded cmd length {len(line)}")
 
     @unittest.skipUnless(os.name == "nt", "runs the published command in cmd.exe")
-    def test_published_cmd_page_download_runs_with_a_code_in_the_url(self):
+    def test_published_cmd_line_runs_the_installer_only_on_a_match(self):
         with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp)
-            trace = folder / "trace"
-            page = published()[2].replace("{{ACTIVATION_CODE}}", CODE)
-            # curl stands in for itself: it records its URL argument and writes the page
-            fixture = folder / "curl-stand-in.py"
+            profile = Path(temp) / "Th\u00e9o With Spaces"
+            target = profile / "Theodore-install" / "install.cmd"
+            script = b"@echo ran %*> \"%~dp0ran\"\r\n"
+            fixture = Path(temp) / "curl-stand-in.py"
             fixture.write_text("import os, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
-                               "Path(os.environ['TH_TRACE']).write_text(args[args.index('-o') + 2], encoding='utf-8')\n"
-                               "Path(args[args.index('-o') + 1]).write_text('page')\n", encoding="ascii")
-            page = page.replace("curl.exe", '"%TH_TEST_PY%" "%TH_TEST_SCRIPT%"', 1)
-            env = {**os.environ, "LOCALAPPDATA": str(folder), "TH_TRACE": str(trace),
+                               "out = Path(args[args.index('-o') + 1]); out.parent.mkdir(parents=True, exist_ok=True)\n"
+                               "out.write_bytes(Path(os.environ['TH_SERVED']).read_bytes())\n", encoding="ascii")
+            served = Path(temp) / "served"
+            served.write_bytes(script)
+            env = {**os.environ, "LOCALAPPDATA": str(profile), "TH_SERVED": str(served),
                    "TH_TEST_PY": sys.executable, "TH_TEST_SCRIPT": str(fixture)}
-            cmd = subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/v:off", "/c"]) + f' "{page}"'
-            result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(trace.read_text(encoding="utf-8"), f"https://theodoreand.ai/install.md?code={CODE}")
-            self.assertEqual((folder / "Theodore-install" / "install.md").read_text(), "page")
-
-    @unittest.skipUnless(os.name == "nt", "runs the published command in cmd.exe")
-    def test_published_cmd_first_hop_retries_only_route_failures(self):
-        with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp)
-            fixture = folder / "first-hop.py"
-            fixture.write_text('''import os, sys
-from pathlib import Path
-mode, *args = sys.argv[1:]
-with Path(os.environ['TH_TRACE']).open('a', encoding='utf-8') as log: print(mode, file=log)
-if mode == 'native':
-    Path(os.environ['TH_FILE']).write_text('native fixture page')
-else:
-    rc = int(os.environ['TH_TEST_RC'])
-    if rc:
-        print('error: ' + os.environ['TH_TEST_HTTP'], file=sys.stderr)
-        sys.exit(rc)
-    Path(args[args.index('-o') + 1]).write_text('direct fixture page')
-''', encoding="ascii")
-            page = published()[2].replace("{{ACTIVATION_CODE}}", CODE)
-            runner = '"%TH_TEST_PY%" "%TH_TEST_SCRIPT%" '
-            page = page.replace("curl.exe", runner + "curl")
-            page = re.sub(r'"%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe" -NoProfile -NonInteractive -Command "[^"]+"',
-                          runner + "native", page)
-            trace = folder / "trace"
-            profile = folder / "Théo With Spaces"
-            target = profile / "Theodore-install" / "install.md"
-            env = {**os.environ, "LOCALAPPDATA": str(profile), "TH_TRACE": str(trace),
-                   "TH_TEST_PY": sys.executable, "TH_TEST_SCRIPT": str(fixture)}
-            cmd = subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/v:off", "/c"]) + f' "{page}"'
-            for code, http_status, expected in ((0, "", "direct"), (7, "", "native"), (22, "407", "native"),
-                                                (22, "403", ""), (60, "", "")):
-                with self.subTest(curl_exit=code, http=http_status):
-                    trace.unlink(missing_ok=True)
-                    result = subprocess.run(cmd, env={**env, "TH_TEST_RC": str(code), "TH_TEST_HTTP": http_status},
-                                            capture_output=True, text=True, timeout=30)
-                    self.assertEqual(result.returncode == 0, bool(expected), result.stdout + result.stderr)
-                    self.assertEqual(trace.read_text(encoding="utf-8").splitlines(),
-                                     ["curl", "native"] if expected == "native" else ["curl"])
-                    if expected:
-                        self.assertEqual(target.read_text(), expected + " fixture page")
+            for sha, runs in ((hashlib.sha256(script).hexdigest(), True), ("0" * 64, False)):
+                with self.subTest(runs=runs):
+                    (target.parent / "ran").unlink(missing_ok=True)
+                    line = published()[2].replace("{{SHA256_INSTALL_CMD}}", sha).replace("{{ACTIVATION_CODE}}", CODE)
+                    line = line.replace("curl.exe", '"%TH_TEST_PY%" "%TH_TEST_SCRIPT%"', 1)
+                    cmd = subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/v:off", "/c"]) + f' "{line}"'
+                    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode == 0, runs, result.stdout + result.stderr)
+                    self.assertEqual((target.parent / "ran").exists(), runs)
+                    if runs:
+                        self.assertIn(f"--code {CODE}", (target.parent / "ran").read_text())
                     else:
-                        self.assertFalse(target.exists())
+                        self.assertIn("SHA-256 mismatch, so nothing ran", result.stderr)
 
     @unittest.skipUnless(os.name == "nt", "runs the actual Windows batch labels")
     def test_review_batch_env_challenge_and_unconfigured_direct_path(self):

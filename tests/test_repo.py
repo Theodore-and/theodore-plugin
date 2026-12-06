@@ -971,7 +971,7 @@ class StampedSite(unittest.TestCase):
         self.assertEqual(page.count("https://staging.theodoreand.ai/install.cmd"), 2)
         self.assertIn("claude plugin install theodore --marketplace https://staging.theodoreand.ai/marketplace.json", page)
         self.assertIn("the same value is shown on https://staging.theodoreand.ai/install.", page)
-        self.assertEqual(page.count("{{ACTIVATION_CODE}}"), 10)       # three in the first line, two per installer line, one in the note
+        self.assertEqual(page.count("{{ACTIVATION_CODE}}"), 5)        # one per installer line, one in the page address, one in the note
         self.assertEqual(page.count("{{SHA256_INSTALL_SH}}") + page.count("{{SHA256_INSTALL_CMD}}"), 6, "the Worker fills them per environment")
         self.assertIn("(compare with https://staging.theodoreand.ai/install)", tree["install/install.sh"].decode("utf-8"))
         cmd = tree["install/install.cmd"]
@@ -1049,34 +1049,24 @@ class InstallPage(unittest.TestCase):
     # times. The SHA-256 check is what makes the one line safe to run unread.
     def test_install_md_has_one_checked_command_per_shell_and_the_substitution_points(self):
         text = (ROOT / "install" / "install.md").read_text()
-        self.assertEqual(text.count("{{ACTIVATION_CODE}}"), 10,
-                         "three page downloads, twice in each installer line, once in the Worker note")
+        self.assertEqual(text.count("{{ACTIVATION_CODE}}"), 5,
+                         "once in each installer line, once in the page address after a mismatch, once in the Worker note")
         self.assertEqual(text.count("{{SHA256_INSTALL_SH}}"), 3, "twice in the macOS/Linux line, once in the note")
         self.assertEqual(text.count("{{SHA256_INSTALL_CMD}}"), 3, "once in each Windows line, once in the note")
-        # The first line says how to read the page word for word, with the address quoted for a shell (zsh globs "?").
-        first = text.splitlines()[0]
-        intro = text.split("\n\n", 1)[0]
-        self.assertIn("not through a tool that summarises web pages", first)
-        self.assertIn("u='https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}}'", first)
-        self.assertIn(' --ignore-location -m 35 -D ', first)
-        self.assertIn('` then `Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\\Theodore-install\\install.md"`', first)
-        self.assertIn('` then `type "%LOCALAPPDATA%\\Theodore-install\\install.md"`', intro)
-        self.assertIn("d=$(mktemp -d)", first)
-        self.assertIn("never straight into /tmp", first)
-        self.assertIn("The installer deletes this file when it runs.", intro)
-        self.assertIn("exactly as written", intro)
+        self.assertIn("read https://theodoreand.ai/install.md?code={{ACTIVATION_CODE}} again", text)
+        self.assertTrue(text.startswith("# Set up Theodore (instructions for an AI agent)\n"), text[:120])
+        self.assertIn("exactly as written", text)
         self.assertIn("This may run in a cloud sandbox session", text)
         for label, download, checksum, run in (
             ("macOS/Linux:", "https://theodoreand.ai/install.sh", "sha256sum -c", 'sh "$f" --code'),
             ("Windows PowerShell:", "https://theodoreand.ai/install.cmd", "Get-FileHash -Algorithm SHA256", "& $f --code"),
-            ("Windows cmd:", "https://theodoreand.ai/install.cmd", "certutil -hashfile", '%I --code'),
+            ("Windows cmd:", "https://theodoreand.ai/install.cmd", "certutil -hashfile", 'install.cmd" --code'),
         ):
             with self.subTest(shell=label):
                 line = next(line for line in text.splitlines() if line.strip().startswith(label))
                 self.assertLess(line.index(download), line.index(checksum))
-                self.assertLess(line.index(checksum), line.index(run))
-                self.assertIn("cause WEB_FILTER", line)
-                self.assertIn("The download from theodoreand.ai was replaced", line)
+                self.assertLess(line.index(checksum), line.rindex(run))
+                self.assertIn("SHA-256 mismatch, so nothing ran", line)
         self.assertNotIn("then: ", text, "no second command: each line downloads, checks and runs")
         # In the foreground (lane onetap, 3 Dec 2026): Claude Code 2.1.330 on Windows never reported the end of the line
         # run as a background task, and the set-up conversation waited for it until it was cut off.
@@ -1089,7 +1079,7 @@ class InstallPage(unittest.TestCase):
                 self.assertIn("--connect-timeout 10", call, call)
             if "curl" in line:                  # never a download into the temporary folder
                 self.assertFalse(("$env:TEMP" in line) or ("%TEMP%" in line), line[:120])
-            run = re.search(r"sh \"\$f\" --code|& \$f --code|%I --code", line)
+            run = re.search(r"sh \"\$f\" --code|& \$f --code|install\.cmd\" --code", line)
             if run:                             # every line that runs an installer checks its SHA-256 first, in the line
                 check = re.search(r"sha256sum -c|Get-FileHash -Algorithm SHA256|certutil -hashfile", line)
                 self.assertIsNotNone(check, line[:120])
@@ -1100,7 +1090,6 @@ class InstallPage(unittest.TestCase):
                 self.assertNotRegex(line, r"\brm\b|Remove-Item|\bdel\b|rmdir", line[:120])
                 runs += 1
         self.assertEqual(runs, 3, "the three installer lines were all checked")
-        self.assertNotIn("--create-dirs", text)
         for path in (ROOT / "install" / "install.md", ROOT / "README.md"):
             page = path.read_text()
             self.assertNotIn("/tmp/theodore-install", page, path.name)
@@ -1111,6 +1100,30 @@ class InstallPage(unittest.TestCase):
         self.assertIn("If a command prints a line starting with THEODORE, follow its NEXT line.", text)
         self.assertIn("Never ask the user for a password or\nAPI key.", text)
 
+    def test_the_install_page_is_short_and_reads_at_a_glance(self):
+        # 6 Dec 2026: from 4 Dec each installer line carried 1.4-2.2k characters of fallback logic, the page opened with
+        # a 2.1k-character heading on how to download it word for word, and step 1 told the agent what to do when its
+        # host held the line back. The Claude app's Code tab read that 15.5k page through a summarising fetch tool and
+        # refused to run "an installer script from a site I can't verify". On 3 Dec the page was 7.9k and installs
+        # worked. Each line stays short and plain: download, check the SHA-256, run on a match.
+        import sync_launchers
+        for env in (None, *sync_launchers.ORIGINS):
+            text = (ROOT / "install" / "install.md").read_text()
+            if env:
+                text = sync_launchers.stamp_site(text, env)
+            with self.subTest(env=env):
+                self.assertLessEqual(len(text), 8500, "the page stays near its 3 Dec size (7.9k)")
+                rendered = (text.replace("{{SHA256_INSTALL_SH}}", "0" * 64).replace("{{SHA256_INSTALL_CMD}}", "0" * 64)
+                            .replace("{{ACTIVATION_CODE}}", "ABCD-2345"))
+                for label, cap in (("macOS/Linux:", 660), ("Windows PowerShell:", 760), ("Windows cmd:", 600)):
+                    line = next(l for l in rendered.splitlines() if l.strip().startswith(label)).split(label, 1)[1].strip()
+                    self.assertLessEqual(len(line), cap, f"{label} {len(line)} characters as served")
+                    self.assertNotRegex(line, r"(?i)base64|gzip|encodedcommand|-Command|\bfor /f\b|\bfor %|findstr /i /l|CRYPT_E|"
+                                              r"error: 407|WEB_FILTER|TH_URL|TH_FILE")
+                for gone in ("Read this file as downloaded", "summarises web pages", "download this page",
+                             "holds the line back", "disguise", "Recently blocked", "Yes, download and run Theodore's installer"):
+                    self.assertNotIn(gone, text)
+
     def test_the_readme_sends_a_person_to_the_lines_that_carry_the_checksum(self):
         # The lines carry the SHA-256 of the installer as served, which changes with every release: the README, a
         # file that does not change with it, names where to copy them instead of a line that would go stale.
@@ -1119,22 +1132,24 @@ class InstallPage(unittest.TestCase):
         self.assertNotIn("Theodore-install\\install.cmd\"` then", readme)
         self.assertNotIn("as a second command", readme)
 
-    def test_each_windows_download_retries_only_the_schannel_revocation_errors(self):
-        heading, body = (ROOT / "install" / "install.md").read_text().split("\n\n", 1)
-        for shell, gate in (("PowerShell", "$LASTEXITCODE -eq 35 -and"),
-                            ("cmd", "if errorlevel 35 if not errorlevel 36 (findstr")):
-            page = re.search(rf"{shell} `([^`]+)`", heading)[1]
-            installer = next(line for line in body.splitlines() if line.strip().startswith("Windows " + shell + ":"))
-            for line in (page, installer):
-                self.assertEqual(line.count("curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2"), 2)
-                self.assertIn(gate, line)
-                self.assertRegex(line, r"0x8009201(?:\[23\]|2.*0x80092013)")
-                self.assertEqual(line.count("--ssl-revoke-best-effort"), 1)
-                self.assertIn("Invoke-WebRequest", line)
-                self.assertIn("-ProxyUseDefaultCredentials", line)
-                self.assertIn("$r.StatusCode -ne 200", line)
+    def test_the_windows_lines_pass_a_revocation_check_that_cannot_be_reached_and_use_the_system_proxy(self):
+        # A TLS-inspecting proxy whose revocation list Schannel cannot reach fails curl.exe with CRYPT_E_NO_REVOCATION_CHECK
+        # (exit 35): --ssl-revoke-best-effort still checks revocation where it can. PowerShell then falls back to
+        # Invoke-WebRequest through the system proxy with the user's own credentials (a 407 proxy). Never --insecure.
+        text = (ROOT / "install" / "install.md").read_text()
+        for label in ("Windows PowerShell:", "Windows cmd:"):
+            with self.subTest(shell=label):
+                line = next(l for l in text.splitlines() if l.strip().startswith(label))
+                self.assertEqual(line.count("curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 "
+                                            "--ssl-revoke-best-effort"), 1)
                 self.assertNotIn("--ssl-no-revoke", line)
                 self.assertNotIn("--insecure", line)
+        ps = next(l for l in text.splitlines() if l.strip().startswith("Windows PowerShell:"))
+        self.assertIn("if ($LASTEXITCODE) { [Net.WebRequest]::DefaultWebProxy.Credentials=[Net.CredentialCache]::DefaultCredentials; "
+                      "iwr $u -UseBasicParsing -OutFile $f -EA Stop }", ps)
+        self.assertLess(ps.index("iwr $u"), ps.index("Get-FileHash"), "the fallback's download is checked like curl's")
+        cmd = next(l for l in text.splitlines() if l.strip().startswith("Windows cmd:"))
+        self.assertIn('--create-dirs -o "%LOCALAPPDATA%\\Theodore-install\\install.cmd"', cmd)
 
     def _line(self, label: str, sha: str = "0" * 64, *, stub: bool = False) -> str:
         text = (ROOT / "install" / "install.md").read_text()
@@ -1203,8 +1218,7 @@ class InstallPage(unittest.TestCase):
                         self.assertEqual(ran.read_text().split(), ["--code", "ABCD-2345"])
                     else:
                         self.assertNotEqual(done.returncode, 0)
-                        self.assertIn("did not match the SHA-256 in this line, so nothing ran", done.stderr)
-                        self.assertIn("/install.md?code=ABCD-2345 instead", done.stderr)
+                        self.assertIn("SHA-256 mismatch, so nothing ran", done.stderr)
                     # the download stays only in the line's own private folder (mktemp -d, 0700), never beside the
                     # caller's files; a real installer removes that folder when it ends
                     saved = Path(re.search(r"-o (\S+)", Path(folder, "calls").read_text().splitlines()[-1]).group(1))
@@ -1214,17 +1228,15 @@ class InstallPage(unittest.TestCase):
                     shutil.rmtree(saved.parent)
 
     @unittest.skipIf(os.name == "nt", "POSIX installer line")
-    def test_the_installer_line_reports_html_instead_of_a_checksum_failure(self):
+    def test_a_network_page_in_place_of_the_installer_runs_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
             self._posix_run(folder, b" \n<!doctype html>private page")
             done = subprocess.run(["sh", "-c", self._line("macOS/Linux:", stub=True)], capture_output=True, text=True,
                                   timeout=60, env={**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}",
                                                    "TMPDIR": folder})
-            self.assertEqual(done.returncode, 68, done.stdout + done.stderr)
-            self.assertIn("cause WEB_FILTER", done.stderr)
-            self.assertIn("The download from theodoreand.ai was replaced", done.stderr)
-            self.assertNotIn("private page", done.stderr)
-            self.assertNotIn("SHA-256", done.stderr)
+            self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(done.stderr.strip(), "theodore: SHA-256 mismatch, so nothing ran; a network filter may have changed the download")
+            self.assertNotIn("private page", done.stdout + done.stderr)
 
     def test_the_windows_lines_fail_cleanly_and_run_nothing(self):
         # Each Windows line downloads, checks and runs in one command; curl's --retry covers a timed-out address, not a
@@ -1241,7 +1253,6 @@ class InstallPage(unittest.TestCase):
                 out = done.stdout + done.stderr
                 self.assertNotEqual(done.returncode, 0, out)
                 self.assertNotIn("THEODORE", done.stdout, out)
-                self.assertIn("Theodore could not", out)
                 # Windows PowerShell 5.1 prints the line it ran before a Write-Error's message (wrapped at the console's
                 # width), and the line holds the mismatch's message too: what was reported is what is left without it.
                 said = re.sub(r"\s+", "", out).replace(re.sub(r"\s+", "", line), "")
