@@ -258,35 +258,40 @@ def windows_path_output(text: str) -> str:
 #   reach), then Invoke-WebRequest through the system proxy with the user's own credentials (a 407 proxy).
 #   cmd: curl.exe with --ssl-revoke-best-effort.
 INSTALL_CURL = "curl -q --proto '=https' -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --retry-connrefused"
-WINDOWS_CURL = "curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 --ssl-revoke-best-effort"
+WINDOWS_CURL = "curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --ssl-revoke-best-effort"
 INSTALL_PAGE_START = "# Set up Theodore (instructions for an AI agent)"
 
 
 def install_lines(origin: str) -> dict[str, str]:
     """The three installer lines of install.md, by label, for the site at `origin`."""
     code = "{{ACTIVATION_CODE}}"
-    # No brackets in the message: cmd ends its block at the first ")" of an echo.
-    mismatch = "theodore: SHA-256 mismatch, so nothing ran; a network filter may have changed the download"
+    # One plain sentence for each way a line ends without running anything: no download (both fetchers failed), or a
+    # download whose SHA-256 differs. No brackets in either: cmd ends its block at the first ")" of an echo.
+    failed = "theodore: download failed, so nothing ran"
+    mismatch = "theodore: SHA-256 mismatch, so nothing ran"
     sh_sum = "{{SHA256_INSTALL_SH}}"
     cmd_sum = "{{SHA256_INSTALL_CMD}}"
+    # nscurl exits 0 when it cannot connect and leaves an empty file: only a file with something in it is a download.
     unix = (
         f'( d=$(mktemp -d) && f="$d/install.sh" && u={origin}/install.sh && '
-        f'{{ {INSTALL_CURL} -o "$f" "$u" || /usr/bin/nscurl -m 35 -o "$f" "$u" >/dev/null 2>&1; }} && '
-        f'if echo "{sh_sum}  $f" | sha256sum -c --status 2>/dev/null || echo "{sh_sum}  $f" | shasum -a 256 -c --status 2>/dev/null; '
+        f'{{ {INSTALL_CURL} -o "$f" "$u" || /usr/bin/nscurl -o "$f" "$u" >/dev/null 2>&1 && [ -s "$f" ] || {{ echo "{failed}" >&2; false; }}; }} && '
+        f'if echo "{sh_sum}  $f" | sha256sum -c --status 2>/dev/null || echo "{sh_sum}  $f" | shasum -a 256 -c --status; '
         f'then sh "$f" --code {code}; else echo "{mismatch}" >&2; false; fi )'
     )
+    # A failed Invoke-WebRequest only ends the statement it is in, so the line goes on to Get-FileHash: the catch
+    # ends the line (CI, 6 Dec 2026).
     ps = (
-        "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "
+        "try {[Console]::OutputEncoding=[Text.Encoding]::UTF8} catch {}; "
         f'$d="$env:LOCALAPPDATA\\Theodore-install"; $f="$d\\install.cmd"; $u="{origin}/install.cmd"; $null=mkdir -Force $d; '
         f"{WINDOWS_CURL} -o $f $u; "
         "if ($LASTEXITCODE) { [Net.WebRequest]::DefaultWebProxy.Credentials=[Net.CredentialCache]::DefaultCredentials; "
-        "iwr $u -UseBasicParsing -OutFile $f -EA Stop }; "
-        f"if ((Get-FileHash -Algorithm SHA256 $f).Hash -eq '{cmd_sum}') {{ & $f --code {code} }} "
+        f"try {{ iwr $u -UseBasicParsing -OutFile $f -EA Stop }} catch {{ [Console]::Error.WriteLine('{failed}'); exit 1 }} }}; "
+        f"if ((Get-FileHash $f).Hash -eq '{cmd_sum}') {{ & $f --code {code} }} "
         f"else {{ [Console]::Error.WriteLine('{mismatch}'); exit 1 }}"
     )
     target = '"%LOCALAPPDATA%\\Theodore-install\\install.cmd"'
     cmd = (
-        f"{WINDOWS_CURL} --create-dirs -o {target} {origin}/install.cmd && "
+        f"({WINDOWS_CURL} --create-dirs -o {target} {origin}/install.cmd || (echo {failed} 1>&2 & cmd /d /c exit 1)) && "
         f'(certutil -hashfile {target} SHA256 | findstr /l /x /i "{cmd_sum}" >nul || (echo {mismatch} 1>&2 & cmd /d /c exit 1)) && '
         f"{target} --code {code}"
     )

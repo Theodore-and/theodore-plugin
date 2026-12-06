@@ -428,7 +428,7 @@ class PowerShellInstallLine(unittest.TestCase):
         setting throws and is skipped."""
         page = (support.ROOT / "install" / "install.md").read_text(encoding="utf-8")
         run = next(l for l in page.splitlines() if l.strip().startswith("Windows PowerShell: ")).strip()
-        self.assertTrue(run.startswith("Windows PowerShell: try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "), run)
+        self.assertTrue(run.startswith("Windows PowerShell: try {[Console]::OutputEncoding=[Text.Encoding]::UTF8} catch {}; "), run)
         self.assertIn("{ & $f --code ", run, "the installer runs in the same line, after the UTF-8 setting")
 
 

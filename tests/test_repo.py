@@ -1059,7 +1059,7 @@ class InstallPage(unittest.TestCase):
         self.assertIn("This may run in a cloud sandbox session", text)
         for label, download, checksum, run in (
             ("macOS/Linux:", "https://theodoreand.ai/install.sh", "sha256sum -c", 'sh "$f" --code'),
-            ("Windows PowerShell:", "https://theodoreand.ai/install.cmd", "Get-FileHash -Algorithm SHA256", "& $f --code"),
+            ("Windows PowerShell:", "https://theodoreand.ai/install.cmd", "Get-FileHash $f", "& $f --code"),
             ("Windows cmd:", "https://theodoreand.ai/install.cmd", "certutil -hashfile", 'install.cmd" --code'),
         ):
             with self.subTest(shell=label):
@@ -1081,7 +1081,7 @@ class InstallPage(unittest.TestCase):
                 self.assertFalse(("$env:TEMP" in line) or ("%TEMP%" in line), line[:120])
             run = re.search(r"sh \"\$f\" --code|& \$f --code|install\.cmd\" --code", line)
             if run:                             # every line that runs an installer checks its SHA-256 first, in the line
-                check = re.search(r"sha256sum -c|Get-FileHash -Algorithm SHA256|certutil -hashfile", line)
+                check = re.search(r"sha256sum -c|Get-FileHash \$f|certutil -hashfile", line)
                 self.assertIsNotNone(check, line[:120])
                 self.assertLess(check.start(), run.start(), f"the check comes before the run: {line[:120]}")
                 # nothing is removed by the line: Codex 0.173 refused the line while it held a Remove-Item (lane onetap,
@@ -1117,7 +1117,9 @@ class InstallPage(unittest.TestCase):
                             .replace("{{ACTIVATION_CODE}}", "ABCD-2345"))
                 for label, cap in (("macOS/Linux:", 660), ("Windows PowerShell:", 760), ("Windows cmd:", 600)):
                     line = next(l for l in rendered.splitlines() if l.strip().startswith(label)).split(label, 1)[1].strip()
-                    self.assertLessEqual(len(line), cap, f"{label} {len(line)} characters as served")
+                    # the caps are production's; another environment's host name is longer by its prefix
+                    extra = len(sync_launchers.ORIGINS[env]["public"]) - len("https://theodoreand.ai") if env else 0
+                    self.assertLessEqual(len(line), cap + 2 * extra, f"{label} {len(line)} characters as served")
                     self.assertNotRegex(line, r"(?i)base64|gzip|encodedcommand|-Command|\bfor /f\b|\bfor %|findstr /i /l|CRYPT_E|"
                                               r"error: 407|WEB_FILTER|TH_URL|TH_FILE")
                 for gone in ("Read this file as downloaded", "summarises web pages", "download this page",
@@ -1140,13 +1142,12 @@ class InstallPage(unittest.TestCase):
         for label in ("Windows PowerShell:", "Windows cmd:"):
             with self.subTest(shell=label):
                 line = next(l for l in text.splitlines() if l.strip().startswith(label))
-                self.assertEqual(line.count("curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --retry-delay 2 "
-                                            "--ssl-revoke-best-effort"), 1)
+                self.assertEqual(line.count("curl.exe -q --proto =https -fsS --connect-timeout 10 --retry 2 --ssl-revoke-best-effort"), 1)
                 self.assertNotIn("--ssl-no-revoke", line)
                 self.assertNotIn("--insecure", line)
         ps = next(l for l in text.splitlines() if l.strip().startswith("Windows PowerShell:"))
         self.assertIn("if ($LASTEXITCODE) { [Net.WebRequest]::DefaultWebProxy.Credentials=[Net.CredentialCache]::DefaultCredentials; "
-                      "iwr $u -UseBasicParsing -OutFile $f -EA Stop }", ps)
+                      "try { iwr $u -UseBasicParsing -OutFile $f -EA Stop } catch {", ps)
         self.assertLess(ps.index("iwr $u"), ps.index("Get-FileHash"), "the fallback's download is checked like curl's")
         cmd = next(l for l in text.splitlines() if l.strip().startswith("Windows cmd:"))
         self.assertIn('--create-dirs -o "%LOCALAPPDATA%\\Theodore-install\\install.cmd"', cmd)
@@ -1192,6 +1193,7 @@ class InstallPage(unittest.TestCase):
             self.assertEqual(len(log.read_text().splitlines()), 1, "one curl call, which tries three times itself")
             self.assertTrue(3.5 < took < 60, took)
             self.assertNotIn("SHA-256", done.stderr, "a failed download is not reported as a mismatch")
+            self.assertEqual(done.stderr.strip().splitlines()[-1], "theodore: download failed, so nothing ran", done.stderr)
             saved = Path(re.search(r"-o (\S+)", log.read_text().splitlines()[-1]).group(1))
             self.assertFalse(saved.exists(), "no file was saved, so none can run")
             self.assertEqual(list(saved.parent.iterdir()) if saved.parent.exists() else [], [], "only the line's own empty private folder")
@@ -1235,7 +1237,7 @@ class InstallPage(unittest.TestCase):
                                   timeout=60, env={**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}",
                                                    "TMPDIR": folder})
             self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertEqual(done.stderr.strip(), "theodore: SHA-256 mismatch, so nothing ran; a network filter may have changed the download")
+            self.assertEqual(done.stderr.strip(), "theodore: SHA-256 mismatch, so nothing ran")
             self.assertNotIn("private page", done.stdout + done.stderr)
 
     def test_the_windows_lines_fail_cleanly_and_run_nothing(self):
@@ -1253,10 +1255,12 @@ class InstallPage(unittest.TestCase):
                 out = done.stdout + done.stderr
                 self.assertNotEqual(done.returncode, 0, out)
                 self.assertNotIn("THEODORE", done.stdout, out)
-                # Windows PowerShell 5.1 prints the line it ran before a Write-Error's message (wrapped at the console's
-                # width), and the line holds the mismatch's message too: what was reported is what is left without it.
-                said = re.sub(r"\s+", "", out).replace(re.sub(r"\s+", "", line), "")
-                self.assertNotIn("SHA-256", said, "a failed download is not reported as a mismatch")
+                # CI, 6 Dec 2026: a failed Invoke-WebRequest ended only its own statement, so the PowerShell line went on
+                # to Get-FileHash, printed PowerShell's error records and then the mismatch sentence.
+                self.assertNotIn("SHA-256", out, "a failed download is not reported as a mismatch")
+                self.assertEqual(done.stderr.strip().splitlines()[-1], "theodore: download failed, so nothing ran", out)
+                for noise in ("At line:", "CategoryInfo", "FullyQualifiedErrorId", "Resolve-Path", "Get-FileHash"):
+                    self.assertNotIn(noise, out)
 
 
 if __name__ == "__main__":

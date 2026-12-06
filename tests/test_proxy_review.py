@@ -122,7 +122,7 @@ exit "${NATIVE_EXIT:-0}"
                     self.assertEqual(trace, ["curl", "native"] if code else ["curl"])
                     if code:      # macOS's own client: the system proxy settings and their credentials
                         native = (self.folder / "native-args").read_text().splitlines()
-                        self.assertEqual(native, ["-m", "35", "-o", args[-2], TARGET])
+                        self.assertEqual(native, ["-o", args[-2], TARGET])
 
     def test_the_native_fallback_download_is_checked_like_curls(self):
         install = published()[0].replace("{{SHA256_INSTALL_SH}}", "0" * 64).replace("{{ACTIVATION_CODE}}", CODE)
@@ -135,6 +135,17 @@ exit "${NATIVE_EXIT:-0}"
                 self.assertNotIn("ran installer", result.stdout)
                 self.assertNotIn("fixture block page", result.stdout + result.stderr)
                 self.assertEqual("SHA-256 mismatch" in result.stderr, native_exit == "0", result.stderr)
+                self.assertEqual("download failed, so nothing ran" in result.stderr, native_exit != "0", result.stderr)
+
+    def test_an_empty_native_download_is_a_failed_download(self):
+        # macOS's nscurl exits 0 when it cannot connect and leaves an empty file (measured, 6 Dec 2026).
+        install = published()[0].replace("{{SHA256_INSTALL_SH}}", "0" * 64).replace("{{ACTIVATION_CODE}}", CODE)
+        (self.folder / "served").write_bytes(b"")
+        result = self.run_line(["/bin/sh"], install, CURL_EXIT="7")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.folder / "fetches").read_text().splitlines(), ["curl", "native"])
+        self.assertEqual(result.stderr.strip().splitlines()[-1], "theodore: download failed, so nothing ran", result.stderr)
+        self.assertNotIn("SHA-256", result.stderr)
 
     def test_review_gnome_manual_proxy_is_used_before_runtime(self):
         executable(self.folder, "gsettings", '''
@@ -203,23 +214,28 @@ class WindowsFirstHop(unittest.TestCase):
             script = b"@echo ran %*> \"%~dp0ran\"\r\n"
             fixture = Path(temp) / "curl-stand-in.py"
             fixture.write_text("import os, sys\nfrom pathlib import Path\nargs = sys.argv[1:]\n"
+                               "if os.environ.get('TH_FAIL'): print('curl: (7) Failed to connect', file=sys.stderr); sys.exit(7)\n"
                                "out = Path(args[args.index('-o') + 1]); out.parent.mkdir(parents=True, exist_ok=True)\n"
                                "out.write_bytes(Path(os.environ['TH_SERVED']).read_bytes())\n", encoding="ascii")
             served = Path(temp) / "served"
             served.write_bytes(script)
             env = {**os.environ, "LOCALAPPDATA": str(profile), "TH_SERVED": str(served),
                    "TH_TEST_PY": sys.executable, "TH_TEST_SCRIPT": str(fixture)}
-            for sha, runs in ((hashlib.sha256(script).hexdigest(), True), ("0" * 64, False)):
-                with self.subTest(runs=runs):
+            right = hashlib.sha256(script).hexdigest()
+            for sha, runs, fail in ((right, True, ""), ("0" * 64, False, ""), (right, False, "1")):
+                with self.subTest(runs=runs, download_fails=bool(fail)):
                     (target.parent / "ran").unlink(missing_ok=True)
                     line = published()[2].replace("{{SHA256_INSTALL_CMD}}", sha).replace("{{ACTIVATION_CODE}}", CODE)
                     line = line.replace("curl.exe", '"%TH_TEST_PY%" "%TH_TEST_SCRIPT%"', 1)
                     cmd = subprocess.list2cmdline([env["COMSPEC"], "/d", "/s", "/v:off", "/c"]) + f' "{line}"'
-                    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+                    result = subprocess.run(cmd, env={**env, "TH_FAIL": fail}, capture_output=True, text=True, timeout=60)
                     self.assertEqual(result.returncode == 0, runs, result.stdout + result.stderr)
                     self.assertEqual((target.parent / "ran").exists(), runs)
                     if runs:
                         self.assertIn(f"--code {CODE}", (target.parent / "ran").read_text())
+                    elif fail:
+                        self.assertIn("theodore: download failed, so nothing ran", result.stderr)
+                        self.assertNotIn("SHA-256", result.stderr)
                     else:
                         self.assertIn("SHA-256 mismatch, so nothing ran", result.stderr)
 
