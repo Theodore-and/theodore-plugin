@@ -349,11 +349,160 @@ class Workflows(unittest.TestCase):
 
     def test_no_hosted_workflow_starts_on_push_or_pull_request(self):
         for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-            on = workflow.read_text().split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+            if workflow.name in ("gate.yml", "gate-jobs.yml"):
+                continue  # the self-hosted gate: test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool
+            text = workflow.read_text()
+            on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+            self.assertTrue(all("self-hosted" not in r for r in re.findall(r"^\s+runs-on:\s*(.+)$", text, re.M)), workflow.name)
             self.assertEqual(on.split()[0], "workflow_dispatch:", workflow.name)
             self.assertNotIn("push", on, workflow.name)
             self.assertNotIn("pull_request", on, workflow.name)
             self.assertNotIn("schedule", on, workflow.name)
+
+    def test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool(self):
+        """This repository is public. The gate (gate.yml) starts on a push or by hand and only calls gate-jobs.yml at
+        main, the one workflow the runner group admits; every job there runs only for a push or by hand (a fork's pull
+        request that calls it gets none); no job that checks out the commit holds a token that can post a status."""
+        gate = (ROOT / ".github" / "workflows" / "gate.yml").read_text()
+        on = gate.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(sorted(re.findall(r"^  (\w+):", on, re.M)), ["push", "workflow_dispatch"])
+        self.assertEqual(re.findall(r"^\s+uses:\s*(\S+)", gate, re.M), ["Theodore-and/theodore-plugin/.github/workflows/gate-jobs.yml@main"])
+        self.assertNotIn("runs-on", gate)
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        self.assertEqual(jobs_text.split("\non:\n", 1)[1].split("\n\n", 1)[0].split(), ["workflow_call:"])
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", jobs_text.split("\njobs:\n", 1)[1], re.M | re.S))
+        self.assertIn("status", jobs)
+        for name, body in jobs.items():
+            cond = re.search(r"^    if: (.+)$", body, re.M)
+            self.assertTrue(cond and "github.event_name == 'push' || github.event_name == 'workflow_dispatch'" in cond.group(1), name)
+            self.assertIn("    permissions:\n", body, name)
+            checkouts = len(re.findall(r"uses: actions/checkout@", body))
+            self.assertEqual(checkouts, body.count("persist-credentials: false"), name)
+            for uses in re.findall(r"^\s+(?:- )?uses:\s*(\S+)", body, re.M):
+                self.assertRegex(uses, r"^actions/[\w-]+@[0-9a-f]{40}$", name + ": an action pinned by commit")
+            if checkouts:
+                self.assertNotIn("github.token", body, name)
+                self.assertNotIn("statuses:", body, name)
+                self.assertNotIn("theodore-controller", body, name + ": the commit's code never runs on the controller")
+            elif name != "wake":
+                self.assertEqual(name, "status", "only the status job posts")
+        # the variables ci/run.sh reads (CI_JOBS splits shim from runtime), and no PowerShell variable spelled twice
+        # in different case: PowerShell names ignore case, so a loop's $r would overwrite the results folder's $R
+        self.assertEqual(len(re.findall(r"^ +CI_JOBS: ", jobs_text, re.M)), 2)
+        for ps in re.findall(r"shell: pwsh\n.*?run: \|\n(.*?)(?=^      - |^  [\w-]+:\n|\Z)|run: \|\n(\s+\$ErrorActionPreference.*?)(?=^      - |^  [\w-]+:\n|\Z)", jobs_text, re.M | re.S):
+            names = {}
+            for v in re.findall(r"\$(\w+)", "".join(ps)):
+                names.setdefault(v.lower(), set()).add(v)
+            self.assertEqual({k: v for k, v in names.items() if len(v) > 1}, {}, "PowerShell variables that differ only in case")
+
+    @staticmethod
+    def _step_script(jobs_text: str, step_name: str) -> str:
+        lines = jobs_text.split("\n")
+        at = next(i for i, l in enumerate(lines) if l.strip().startswith("- name: " + step_name))
+        start = next(i for i in range(at, len(lines)) if lines[i].strip() == "run: |") + 1
+        body = []
+        for line in lines[start:]:
+            if line and not line.startswith(" " * 10):
+                break
+            body.append(line[10:])
+        return "\n".join(body)
+
+    def test_a_row_is_its_jobs_conclusion_never_a_file_a_part_wrote(self):
+        """Review 2: a part (its tests, a dependency) could write another row's result into the folder it hands over.
+        No part writes a result file now, the status job reads none, and its lines are gate-status.sh's own (the
+        record readers): every row from its job's conclusion through JOB_ROWS, which decides each required part once."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        self.assertNotRegex(jobs_text, r"\.result\b(?!s)[^\n]*(gate-results|resultsDir|\$R\b)")
+        self.assertNotRegex(jobs_text, r"(gate-results|resultsDir|\$R\b)[^\n]*\.result\b")
+        script = self._step_script(jobs_text, "Each row from its job's conclusion")
+        between = lambda t: t[t.index("# >>> gate rows"):t.index("# <<< gate rows")]
+        self.assertEqual(between(script), between((ROOT / ".github" / "ci" / "gate-status.sh").read_text()))
+        self.assertNotIn(".result", script)
+        self.assertIsNone(re.search(r"[\x00-\x08\x0b-\x1f\x7f]", jobs_text), "no control character (YAML refuses the whole file)")
+        block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).split()
+        rows = [l.strip().split("|") for l in re.search(r"^  JOB_ROWS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines()]
+        self.assertEqual(sorted(label for _, labels in rows for label in labels.split()), sorted(block("REQUIRED_PARTS")))
+
+    @unittest.skipIf(os.name == "nt", "jq is in the Linux image and on the Macs; Windows hosts have none")
+    def test_jq_is_here_so_the_gates_own_tests_run(self):
+        """Review 4: with no jq in the Linux image, the gate's own tests skipped on every pool row."""
+        self.assertIsNotNone(shutil.which("jq"), "jq is missing: the gate's own tests (PoolRecords, the status job) need it")
+        self.assertIn(" jq ", (ROOT / "ci" / "run.sh").read_text().split("linux_recipe() {", 1)[1].split("DOCKER\n}", 1)[0])
+
+    @unittest.skipIf(os.name == "nt", "the status job's lines run on a POSIX controller (bash, jq: a missing jq fails here)")
+    def test_a_clean_log_another_job_planted_hides_no_test_failure(self):
+        """Review 3: the mark read the first <row>.log in glob order, from any artifact; a job could plant a clean one
+        under another row's name. Every log of the row is read now: one that shows a failed test marks it."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        script = self._step_script(jobs_text, "Each row from its job's conclusion")
+        block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).strip()
+        name, labels = block("JOB_ROWS").splitlines()[0].strip().split("|")
+        label = labels.split()[0]
+        sha, slug = "a" * 40, "o/r"
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            api = t / "api"
+            def put(endpoint, body):
+                f = api / (re.sub(r"[^A-Za-z0-9._/-]", "_", endpoint) + ".json")
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(body if isinstance(body, str) else json.dumps(body))
+            (t / "bin").mkdir()
+            shutil.copy(ROOT / ".github" / "ci" / "gh-standin.sh", t / "bin" / "gh")
+            (t / "bin" / "gh").chmod(0o755)
+            put(f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100", {"workflow_runs": []})
+            put(f"repos/{slug}/actions/runs/7/jobs?filter=all&per_page=100",
+                {"jobs": [{"name": "gate / " + name, "run_attempt": 1, "conclusion": "failure"}]})
+            put(f"repos/{slug}/contents/.github/workflows/gate-jobs.yml?ref=main", jobs_text)
+            put(f"repos/{slug}/commits/{sha}/statuses?per_page=100", [])
+            res = t / "temp" / "gate-results"
+            safe = re.sub(r"[:/@]", "_", label)
+            for art, text in (("gate-result-aaa-a1", "all passed\n"), ("gate-result-zzz-a1", "      Tests  \x1b[1m\x1b[31m2 failed\x1b[39m\x1b[22m | 3 passed\n" + "\x1b[32mok\x1b[39m a passing test\n" * 20000)):
+                (res / art).mkdir(parents=True)
+                (res / art / f"{safe}.log").write_text(text)
+            env = dict(os.environ, PATH=f"{t / 'bin'}{os.pathsep}{os.environ['PATH']}", GH_STANDIN=str(api),
+                       GITHUB_REPOSITORY=slug, GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=sha,
+                       GITHUB_SERVER_URL="https://github.com", RUNNER_TEMP=str(t / "temp"), GATE_REPO="plugin",
+                       JOB_ROWS=block("JOB_ROWS"), REQUIRED_PARTS=block("REQUIRED_PARTS"))
+            done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            posted = (api / "posted").read_text()
+            self.assertIn(f"context=gate/plugin/testfail/{label}", posted)
+            # gate-status.sh testfailed, the local readers' form of the same test, on the same large log
+            big = res / "gate-result-zzz-a1" / f"{safe}.log"
+            for _ in range(5):
+                self.assertEqual(subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status.sh"), "testfailed", str(big)]).returncode, 0)
+
+    @unittest.skipIf(os.name == "nt", "the index step runs on a Linux machine (bash, python3)")
+    def test_the_index_takes_each_platforms_newest_attempt(self):
+        """Review 2: after a rerun of only the failed jobs, the other platforms' bundles are in an earlier attempt."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        script = self._step_script(jobs_text, "tools/runtime_index.py over the bundles")
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "tools").mkdir()
+            (t / "tools" / "runtime_index.py").write_text(
+                "import os, sys\nfor k in sorted(os.listdir(sys.argv[1])): print(k, os.path.realpath(os.path.join(sys.argv[1], k)))\n")
+            names = {"macos-arm64": "darwin-arm64", "macos-x64": "darwin-x64", "windows-x64": "win32-x64", "linux-x64": "linux-x64", "linux-arm64": "linux-arm64"}
+            for name, key in names.items():
+                for a in ([1, 2] if name == "linux-x64" else [1]) + ([3] if name == "linux-arm64" else []):
+                    d = t / ".bundles" / f"bundle-{name}-a{a}"
+                    d.mkdir(parents=True)
+                    (d / f"runtime-{key}.manifest.json").write_text("{}")
+            env = dict(os.environ, GITHUB_RUN_ATTEMPT="2", RUNNER_TEMP=str(t / "rt"))
+            done = subprocess.run(["bash", "-c", script], cwd=t, capture_output=True, text=True, env=env)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            got = dict(line.split(" ", 1) for line in done.stdout.splitlines() if line.split(" ")[0] in names.values())
+            self.assertTrue(got["linux-x64"].endswith("bundle-linux-x64-a2"), got)
+            self.assertTrue(got["linux-arm64"].endswith("bundle-linux-arm64-a1"), "never an attempt after this one")
+            self.assertTrue(got["darwin-arm64"].endswith("bundle-macos-arm64-a1"), got)
+
+    def test_the_windows_suites_fail_when_they_list_no_test(self):
+        """Review 2: a listing that came back empty ran the suite whole, with no count to check; now the part fails."""
+        text = (ROOT / "ci" / "windows-run.ps1").read_text()
+        self.assertNotRegex(text, r"= @\('tests\.test_(launcher|installer)'\)")
+        self.assertIn("$unlisted += 'tests.test_launcher'", text)
+        self.assertIn("$unlisted += 'tests.test_installer'", text)
+        self.assertRegex(text, r"foreach \(\$u in \$unlisted\) \{\s+\$suites = \$false")
 
     def test_the_combined_runtime_index_keeps_lock_sha256(self):
         import runtime_index
@@ -1250,6 +1399,8 @@ class StampFromParts(unittest.TestCase):
         subprocess.run([*git, "add", "-A"], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "c"], check=True)
         self.sha = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        # main is this commit (the stamp needs main's REQUIRED_PARTS too: ci/run.sh main_required)
+        subprocess.run(["git", "-C", str(self.repo), "update-ref", "refs/remotes/origin/main", self.sha], check=True)
         self.logs = self.tmp / "logs"
 
     def result(self, part: str, value: str, log: str = "ok\n", commit: str | None = None):

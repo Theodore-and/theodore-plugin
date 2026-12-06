@@ -1,6 +1,7 @@
 #!/bin/sh
-# The local runner: every check of this repository, per platform, from one Mac. It is the source of truth: nothing
-# depends on GitHub Actions (the files in .github/workflows/ are a manual-only mirror that no push or pull request starts).
+# The local runner: every check of this repository, per platform, from one Mac. The GitHub Actions gate
+# (.github/workflows/gate.yml, on a push to gate/**, release/** or main) runs the same targets on the cloud pool, off this
+# Mac, and its per-row commit statuses count as this runner's records (import_pool, require).
 #
 #   ci/run.sh macos-arm64              natively
 #   ci/run.sh macos-x64                under Rosetta (arch -x86_64), with the x64 CPython and Node
@@ -23,7 +24,9 @@
 #   ci/run.sh record                   copy the table and logs to $THEODORE_CI_LOGS/<date>/plugin-<commit>-<time>/
 #                                      (default ~/theodore-ci) and, when every row passed on a clean tree, write the
 #                                      stamp green/plugin/<commit> ("checks green at <commit>")
-#   ci/run.sh require [commit]         exit 0 only when that commit (default HEAD) has the stamp: release steps call it
+#   ci/run.sh require [commit]         exit 0 only when that commit (default HEAD) has the stamp: release steps call it.
+#                                      The GitHub Actions gate's statuses count (gate/plugin, or its per-row parts with this
+#                                      Mac's records of the macOS rows: import_pool), and the stamp is then written here
 #   ci/run.sh stamp                    record this tree's results per target and write the stamp when every target has
 #                                      a green record at this commit (a target that failed for an outside reason is
 #                                      rerun alone; a test failure needs a new commit)
@@ -86,6 +89,19 @@ SHIM_SPLIT="test_client test_launcher test_installer test_service"
 if [ "${CI_SHIM_PROCESSES:-1}" -gt 1 ] 2>/dev/null; then SHIM_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --split $SHIM_SPLIT"
   RUNTIME_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --only test_launcher test_installer --split test_launcher test_installer"
 else SHIM_SUITE="-m unittest discover -s tests -v"; RUNTIME_SUITE="-m unittest -v tests.test_launcher tests.test_installer"; fi
+# One machine of several (the GitHub Actions gate, .github/workflows/gate.yml): CI_JOBS=shim or runtime runs only that job
+# of a platform target (the other's result is not-run), and CI_SHIM_PART=k/n only part k of n of the shim suite
+# (ci/par_unittest.py --part: the n parts are every test module once). Unset, everything runs, as before.
+case "${CI_JOBS:-}" in ''|shim|runtime) ;; *) echo "CI_JOBS is shim or runtime" >&2; exit 64 ;; esac
+[ "${CI_JOBS:-}" != shim ] || CI_SHIM_ONLY=1
+if [ -n "${CI_SHIM_PART:-}" ]; then
+  case "$SHIM_SUITE" in ci/par_unittest.py*) SHIM_SUITE="$SHIM_SUITE --part $CI_SHIM_PART" ;;
+    *) echo "CI_SHIM_PART needs CI_SHIM_PROCESSES above 1 (ci/par_unittest.py)" >&2; exit 64 ;; esac
+fi
+host_key() { # this machine's platform key (darwin-arm64, darwin-x64, linux-arm64, linux-x64)
+  case "$(uname -s):$(uname -m)" in Darwin:arm64) echo darwin-arm64 ;; Darwin:*) echo darwin-x64 ;;
+    Linux:aarch64|Linux:arm64) echo linux-arm64 ;; *) echo linux-x64 ;; esac
+}
 result() { # name job pass|fail|not-run
   mkdir -p "$OUT/$1"; printf '%s\n' "$3" > "$OUT/$1/$2.result"; say "$1 $2: $3"
 }
@@ -108,9 +124,11 @@ run_mac() { # name platform-key arch-prefix
   PY=$("$(host_python)" "$ROOT/ci/bootstrap_python.py" "$key" "$OUT/python-$key" "$CACHE") ||
     { result "$name" shim fail; result "$name" runtime fail; return; }
   say "$name: $($prefix "$PY" -c 'import platform,sys; print(sys.version.split()[0], platform.machine())')"
+  if [ "${CI_JOBS:-}" = runtime ]; then result "$name" shim not-run; else
   ( cd "$ROOT" && export PYTHONDONTWRITEBYTECODE=1 TMPDIR="$dir/tmp" &&
     $prefix "$PY" tools/sync_launchers.py --check && $prefix "$PY" $SHIM_SUITE ) > "$dir/shim.log" 2>&1 \
     && result "$name" shim pass || result "$name" shim fail
+  fi
   [ -n "${CI_SHIM_ONLY:-}" ] && { result "$name" runtime not-run; rm -rf "${dir:?}/work" "${dir:?}/tmp"; return; }
   ( cd "$ROOT" && export PYTHONDONTWRITEBYTECODE=1 TMPDIR="$dir/tmp" &&
     $prefix "$PY" runtime/build/build_bundle.py --platform "$key" --out "$dir/bundle" --work "$dir/work" --cache "$CACHE/bundle-$key" &&
@@ -123,14 +141,14 @@ run_mac() { # name platform-key arch-prefix
 # --- one platform in a container -------------------------------------------------------------------------------------
 # The prepared image every Linux job runs in: the pinned ubuntu digest with what the old runners had and the jobs use (a
 # Python to bootstrap the pinned one, curl, openssl, xz, git, one font with fontconfig: skia-canvas measures text with
-# the system's fonts, a desktop Linux always has some; tinyproxy for the network job) and the user tester. It is named
+# the system's fonts, a desktop Linux always has some; tinyproxy for the network job; jq for the gate's own tests) and the user tester. It is named
 # after its recipe and platform, built once where the job runs (this Mac's Docker or the standing machine's) and reused:
 # no apt at run time, so no mirror can hold a job; a changed recipe is a new name, so a new image by itself.
 linux_recipe() {
   cat <<DOCKER
 FROM $UBUNTU
 RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80retries && export DEBIAN_FRONTEND=noninteractive && apt-get update -qq >/dev/null \\
-  && apt-get install -y -qq --no-install-recommends python3 curl ca-certificates openssl xz-utils git fontconfig fonts-dejavu-core tinyproxy >/dev/null \\
+  && apt-get install -y -qq --no-install-recommends python3 curl ca-certificates openssl xz-utils git fontconfig fonts-dejavu-core tinyproxy jq >/dev/null \\
   && rm -rf /var/lib/apt/lists/* && useradd -m tester
 DOCKER
 }
@@ -158,6 +176,11 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   tpid=$!
   wait "$dpid"; rc=$?
   kill "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null
+  # On a Linux host the container's chown to its tester user leaves the folders to that uid, which is not this user
+  # (on this Mac, Docker's file sharing maps them back): they come back to this user, so the results can be written.
+  if [ "$(uname -s)" = Linux ] && { [ ! -w "$OUT/$name" ] || [ ! -w "$CACHE" ]; }; then
+    sudo -n chown -R "$(id -u):$(id -g)" "$OUT/$name" "$CACHE" 2>/dev/null || say "$name: the container's files are not this user's (no sudo)"
+  fi
   return $rc
 }
 emulated() { # docker-platform: true when this Mac would run that platform's containers emulated
@@ -169,11 +192,14 @@ run_linux() { # name docker-platform platform-key
   name=$1 dplat=$2 key=$3
   dir="$OUT/$name"
   mkdir -p "$dir"; rm -rf "${dir:?}/bundle"; rm -f "$dir/"*.result
+  # the shim job's line in the container (CI_JOBS=runtime: not run)
+  if [ "${CI_JOBS:-}" = runtime ]; then shimline='echo not-run > $O/shim.result'
+  else shimline='( $PY tools/sync_launchers.py --check && $PY '"$SHIM_SUITE"' ) > $O/shim.log 2>&1 && echo pass > $O/shim.result || echo fail > $O/shim.result'; fi
   in_container "$dplat" "$name" "$SETUP
     chown -R tester /repo/ci/out/$name /repo/ci/out/cache
     su tester -c 'cd /repo; O=ci/out/$name; export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
       PY=\$(python3 ci/bootstrap_python.py $key /home/tester/py ci/out/cache) || exit 1
-      ( \$PY tools/sync_launchers.py --check && \$PY $SHIM_SUITE ) > \$O/shim.log 2>&1 && echo pass > \$O/shim.result || echo fail > \$O/shim.result
+      $shimline
       $( [ -n "${CI_SHIM_ONLY:-}" ] && echo 'exit 0;' )  # shim only: the runner records runtime as not-run
       ( \$PY runtime/build/build_bundle.py --platform $key --out \$O/bundle --work /tmp/work --cache ci/out/cache/bundle-$key &&
         \$PY runtime/build/smoke_test.py --bundle \$O/bundle --platform $key &&
@@ -283,7 +309,7 @@ run_network() {
 # --- secrets: gitleaks over every commit ---------------------------------------------------------------------------------
 run_secrets() {
   dir="$OUT/secrets"; mkdir -p "$dir" "$CACHE"
-  case "$(uname -m)" in arm64) asset=darwin_arm64 ;; *) asset=darwin_x64 ;; esac
+  asset=$(host_key | tr - _)
   tgz="$CACHE/gitleaks_${GITLEAKS_VERSION}_$asset.tar.gz"
   [ -f "$tgz" ] || curl -sSf --proto =https -L --retry 5 --retry-all-errors --retry-delay 2 -C - -o "$tgz" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_$asset.tar.gz"
   # The release's own checksum file names the sha256 of every archive; the archive must match it.
@@ -436,7 +462,7 @@ run_windows_azure() {
 # --- the archives ----------------------------------------------------------------------------------------------------------
 run_archives() {
   dir="$OUT/archives"; fresh "$dir"; commit > "$dir/commit"; mkdir -p "$CACHE"
-  case "$(uname -m)" in arm64) key=darwin-arm64 ;; *) key=darwin-x64 ;; esac
+  key=$(host_key)
   PY=$("$(host_python)" "$ROOT/ci/bootstrap_python.py" "$key" "$OUT/python-$key" "$CACHE") || { result archives build fail; return; }
   ( cd "$ROOT" && export PYTHONDONTWRITEBYTECODE=1 &&
     if "$PY" -c 'import sys; sys.path.insert(0, "tools"); import build_plugin_archives as b; sys.exit(1 if b.placeholder_keys(b.ROOT) else 0)'; then
@@ -463,7 +489,7 @@ run_shipped() {
   { [ "$(cat "$OUT/archives/commit" 2>/dev/null)" = "$(commit)" ] && [ "$(cat "$OUT/archives/build.result" 2>/dev/null)" = pass ]; } ||
     { say "shipped: no passing archives build at this commit (ci/run.sh archives first)"; result shipped check fail; return; }
   [ -n "$PLAN_FROM" ] || { say "shipped: no stamped ancestor"; result shipped check fail; return; }
-  case "$(uname -m)" in arm64) key=darwin-arm64 ;; *) key=darwin-x64 ;; esac
+  key=$(host_key)
   PY=$("$(host_python)" "$ROOT/ci/bootstrap_python.py" "$key" "$OUT/python-$key" "$CACHE") || { result shipped check fail; return; }
   # shellcheck disable=SC2086
   ( set -e; mkdir -p "$dir/tree" "$dir/base/install"; git -C "$ROOT" archive "$PLAN_FROM" | tar -xf - -C "$dir/tree"
@@ -522,6 +548,41 @@ record() {
 # pass at that commit counts: a test failure needs its fix and a new commit. The stamp is written when every
 # required job has a green record and none is marked.
 REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime windows-x64-shim windows-x64-runtime linux-x64-shim linux-x64-runtime linux-arm64-shim linux-arm64-runtime network-job archives-build"
+# The GitHub Actions gate (.github/workflows/gate.yml) runs the rows on the cloud pool, off this Mac, and posts a commit
+# status per part (gate/plugin/<part>, split as the workflow splits them; gate/plugin/testfail/<part> marks a test
+# failure). Those statuses are taken here as per-target records of the commit (import_pool), so a release check no
+# longer depends on this Mac's sessions for the pool's rows:
+#   pool rows   secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-*
+#   Mac rows    macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime: run here (ci/run.sh macos-arm64,
+#               ci/run.sh macos-x64 at the commit) until the release Mac is the gate's runner (GATE_MACOS=on); then
+#               they come from the gate's statuses too
+# The record names the run. CI_POOL=off ignores the gate's statuses; inside the workflow itself they are never read.
+CI_GITHUB_REPO=${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}
+pool_parts_of() { # part: the gate's statuses that make its record (a shim job, and Windows, in 2 parts)
+  case "$1" in *-shim|windows-x64-runtime) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
+}
+import_pool() { # sha: the gate's green parts at that commit become per-target records here, its test-failure marks marks
+  [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_POOL:-on}" != off ] && [ -f "$ROOT/.github/ci/gate-status.sh" ] || return 0
+  ip_sha=$1; ip_dir="$LOGS/green/plugin-parts/$ip_sha"
+  ip_st=$(bash "$ROOT/.github/ci/gate-status.sh" parts "$CI_GITHUB_REPO" plugin "$ip_sha" 2>/dev/null) || return 0
+  [ -n "$ip_st" ] || return 0
+  for ip_part in $REQUIRED_PARTS; do
+    ip_ok=1 ip_url= ip_marks=
+    for ip_p in $(pool_parts_of "$ip_part"); do
+      ip_line=$(printf '%s\n' "$ip_st" | awk -F'\t' -v c="$ip_p" '$1 == c')
+      [ "$(printf '%s' "$ip_line" | cut -f2)" = success ] || ip_ok=
+      ip_url=${ip_url:-$(printf '%s' "$ip_line" | cut -f3)}
+      printf '%s\n' "$ip_st" | awk -F'\t' -v c="testfail/$ip_p" '$1 == c { f = 1 } END { exit !f }' && ip_marks="$ip_marks $ip_p"
+    done
+    if [ -n "$ip_marks" ]; then
+      [ -f "$ip_dir/$ip_part.testfail" ] || { mkdir -p "$ip_dir"
+        printf 'test failure at %s\n%s\nthe GitHub Actions gate marked:%s (%s)\n' "$ip_sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ip_marks" "$ip_url" > "$ip_dir/$ip_part.testfail"; }
+    elif [ -n "$ip_ok" ] && [ ! -f "$ip_dir/$ip_part" ]; then
+      mkdir -p "$ip_dir"
+      printf 'green at %s\n%s\nthe GitHub Actions gate: %s (%s)\n' "$ip_sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(pool_parts_of "$ip_part")" "$ip_url" > "$ip_dir/$ip_part"
+    fi
+  done
+}
 # This Mac asleep while a job ran (a lid closed on battery: no assertion prevents that sleep) is an outside failure too:
 # tests that wait on a clock, and every connection to a build machine, fail then. True when the power log holds a
 # Sleep entry between the birth of the job's log and the time of its result.
@@ -604,14 +665,26 @@ note_parts() { # record this run's results as per-target records for the commit
     esac
   done
 }
-stamp_from_parts() {
-  sha=$(commit); parts="$LOGS/green/plugin-parts/$sha"; missing=; marked=
-  for part in $REQUIRED_PARTS; do
+main_required() { # main's REQUIRED_PARTS (origin/main after a fetch): a commit cannot drop a part from what its stamp
+  # needs by dropping it from its own list; unreadable, nothing is printed and it fails
+  git -C "$ROOT" fetch -q origin main 2>/dev/null || true
+  git -C "$ROOT" show origin/main:ci/run.sh 2>/dev/null | sed -n 's/^REQUIRED_PARTS="\(.*\)"$/\1/p' | grep .
+}
+stamp_from_parts() { # [sha] (default HEAD)
+  sha=${1:-$(commit)}; import_pool "$sha"; parts="$LOGS/green/plugin-parts/$sha"; missing=; marked=
+  # the parts: this commit's list and main's (outside the workflow; main's list unreadable: no stamp)
+  sp_required=$REQUIRED_PARTS
+  if [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_REQUIRED_FLOOR:-on}" != off ]; then
+    sp_main=$(main_required) || { say "no stamp: main's REQUIRED_PARTS is not readable (git fetch origin main): the stamp needs at least main's parts"; return 1; }
+    sp_required=$(printf '%s\n' $REQUIRED_PARTS $sp_main | awk '!seen[$0]++' | tr '\n' ' ')
+  fi
+  for part in $sp_required; do
     [ -f "$parts/$part.testfail" ] && marked="$marked $part"
     [ -f "$parts/$part" ] || missing="$missing $part"
   done
   if [ -n "$marked" ]; then say "no stamp: test failures at this commit (${marked# }): fix them in a new commit"; return 1; fi
   if [ -n "$missing" ]; then say "no stamp yet: no green record at this commit for${missing}"; return 1; fi
+  case "$(cat "$parts"/* 2>/dev/null)" in *"the GitHub Actions gate"*) parts="$parts (rows from the GitHub Actions gate among them)" ;; esac
   mkdir -p "$LOGS/green/plugin"
   printf 'checks green at %s\n%s\n%s\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$parts" > "$LOGS/green/plugin/$sha"
   say "checks green at $sha (every target has a green record: $parts)"
@@ -630,6 +703,7 @@ parts_of() { # target: its per-target records
 stamp_from_plan() { # dest: true when the commit's recorded plan is complete (then the stamp is written)
   sha=$(commit); file="$LOGS/green/plugin-plans/$sha"; parts="$LOGS/green/plugin-parts/$sha"
   [ -f "$file" ] || return 1
+  import_pool "$sha"
   class=$(sed -n 1p "$file"); from=$(sed -n 2p "$file"); decided=$(sed -n 3p "$file")
   missing=; marked=
   for t in $(targets_of "$class"); do
@@ -648,7 +722,16 @@ stamp_from_plan() { # dest: true when the commit's recorded plan is complete (th
 require() {
   sha=$(git -C "$ROOT" rev-parse "${REQUIRE:-HEAD}") || exit 2
   if [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
-  echo "no green check for $sha: run ci/run.sh all --azure at that commit (stamps in $LOGS/green/plugin/)" >&2; exit 1
+  # The GitHub Actions gate (.github/workflows/gate.yml: every REQUIRED_PARTS row and the index) stamps the commit itself
+  # with the status gate/plugin; when it is green there, the local stamp is written from it, naming the run.
+  if [ "${CI_POOL:-on}" != off ] && url=$(bash "$ROOT/.github/ci/gate-status.sh" green "$CI_GITHUB_REPO" gate/plugin "$sha" 2>/dev/null); then
+    mkdir -p "$LOGS/green/plugin"
+    printf 'checks green at %s\n%s\n%s (GitHub Actions gate)\n' "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$url" > "$LOGS/green/plugin/$sha"
+    head -n 1 "$LOGS/green/plugin/$sha"; exit 0
+  fi
+  # The gate's rows at that commit with this Mac's own records of the others (the macOS rows until the Mac is its runner)
+  if stamp_from_parts "$sha" >&2 && [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
+  echo "no green check for $sha: push it to gate/<name> (the GitHub Actions gate: every row but the macOS ones on the pool), then run ci/run.sh macos-arm64 and ci/run.sh macos-x64 at that commit here; or ci/run.sh all --azure (stamps in $LOGS/green/plugin/)" >&2; exit 1
 }
 
 # --- which checks a commit needs: one table ---------------------------------------------------------------------------
@@ -704,8 +787,10 @@ class_of() {
 }
 rank_of() { i=0; for c in $CLASS_RANK; do [ "$c" = "$1" ] && { echo $i; return; }; i=$((i + 1)); done; echo 99; }
 stamped_ancestor() {
+  # the nearest stamped ancestor, by a local stamp or by the GitHub Actions gate's status, whichever is nearer
+  gh_hit=; [ "${CI_POOL:-on}" = off ] || gh_hit=$(bash "$ROOT/.github/ci/gate-status.sh" stamped-ancestor "$CI_GITHUB_REPO" gate/plugin "$(commit)" 2>/dev/null) || gh_hit=
   for c in $(git -C "$ROOT" rev-list --max-count=300 HEAD); do
-    [ -f "$LOGS/green/plugin/$c" ] && { echo "$c"; return 0; }
+    { [ -f "$LOGS/green/plugin/$c" ] || [ "$c" = "$gh_hit" ]; } && { echo "$c"; return 0; }
   done
   return 1
 }
@@ -949,7 +1034,8 @@ esac
 # The exit status says what the results say (see `passed`).
 case "$TARGET" in
   macos-arm64|macos-x64|linux-x64|linux-arm64|windows-x64)
-    if [ -n "${CI_SHIM_ONLY:-}" ]; then passed "$TARGET/shim"; else passed "$TARGET/shim" "$TARGET/runtime"; fi ;;
+    if [ -n "${CI_SHIM_ONLY:-}" ]; then passed "$TARGET/shim"; elif [ "${CI_JOBS:-}" = runtime ]; then passed "$TARGET/runtime"
+    else passed "$TARGET/shim" "$TARGET/runtime"; fi ;;
   network) passed network/job ;;
   secrets) passed secrets/scan ;;
   archives) passed archives/build ;;

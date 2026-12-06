@@ -72,8 +72,9 @@ class Installer(unittest.TestCase):
         said = "; ".join(f"{j.name}: {j.read_text(errors='replace')[:300]}" for j in sorted(jobs.glob("*.json"))) if jobs.exists() else "no job record"
         return reached, said
 
-    def wait_gone(self, path: Path, seconds: float = 30.0, output: str = "") -> float:
-        """Wait for the folder the uninstall's cleanup removes and return the seconds it took."""
+    def wait_gone(self, path: Path, seconds: float = 150.0, output: str = "") -> float:
+        """Wait for the folder the uninstall's cleanup removes and return the seconds it took. The cleanup retries for up
+        to five minutes; 150 s leaves a loaded Windows machine room (30 s did not, review 4) and costs nothing when it is quick."""
         import time
         began = time.monotonic()
         if not wait_until(lambda: not path.exists(), seconds):
@@ -145,7 +146,7 @@ class Installer(unittest.TestCase):
         self.assertIn("nothing to check", nxt)
         self.assertNotIn("result.txt", output)
         self.assertIn("Theodore is uninstalled. Start a new Claude Code session.", tell)
-        self.wait_gone(self.box.home, seconds=60, output=output)
+        self.wait_gone(self.box.home, output=output)
         self.assertFalse(shim.exists(), shim)
         self.assertEqual(json.loads(desktop.read_text(encoding="utf-8")), {"preferences": {}})
 

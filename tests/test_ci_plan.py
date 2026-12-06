@@ -173,7 +173,9 @@ class ExitStatus(unittest.TestCase):
     def fake_gitleaks(self):
         """The archive run_secrets would download, already in its cache: a gitleaks that finds a leak when FAKE_LEAK is set."""
         version = re.search(r"^GITLEAKS_VERSION=(\S+)", (ROOT / "ci" / "run.sh").read_text(encoding="utf-8"), re.M).group(1)
-        asset = "darwin_arm64" if os.uname().machine == "arm64" else "darwin_x64"
+        # ci/run.sh's host_key: this machine's gitleaks asset (macOS or Linux, arm64 or x64)
+        system, machine = os.uname().sysname, os.uname().machine
+        asset = ("darwin" if system == "Darwin" else "linux") + ("_arm64" if machine in ("arm64", "aarch64") else "_x64")
         cache = self.repo / "ci" / "out" / "cache"
         cache.mkdir(parents=True)
         body = b'#!/bin/sh\n[ -z "${FAKE_LEAK:-}" ] || { echo "leaks found: 1"; exit 1; }\necho "no leaks found"\n'
@@ -225,6 +227,142 @@ class ExitStatus(unittest.TestCase):
         for part in ("network-job", "archives-build"):
             self.assertTrue((parts / (part + ".testfail")).is_file(), part + ": " + done.stdout + done.stderr)
 
+
+@unittest.skipIf(os.name == "nt" or not all(shutil.which(tool) for tool in ("sh", "bash", "git")),
+                 "ci/run.sh runs on a POSIX host (sh, bash, git; jq, whose absence fails these tests)")
+class PoolRecords(unittest.TestCase):
+    """`ci/run.sh require` takes the GitHub Actions gate's rows as records of the commit (the pool's rows) and writes the
+    stamp once this Mac holds its own records of the macOS rows; a test failure the gate marked keeps it off. A row is its
+    job's conclusion (the newest attempt) in a run of the gate at main, never a status: GitHub's answers come from a
+    folder (.github/ci/gh-standin.sh)."""
+
+    setUp, write, release, git, commit = Plan.setUp, Plan.write, Plan.release, Plan.git, Plan.commit
+    POOL = ["secrets-scan", "network-job", "archives-build", "index-build", "linux-arm64-runtime", "linux-x64-runtime",
+            "linux-arm64-shim:1of2", "linux-arm64-shim:2of2", "linux-x64-shim:1of2", "linux-x64-shim:2of2",
+            "windows-x64-shim:1of2", "windows-x64-shim:2of2", "windows-x64-runtime:1of2", "windows-x64-runtime:2of2"]
+    MAC = ["macos-arm64-shim", "macos-arm64-runtime", "macos-x64-shim", "macos-x64-runtime"]
+    SLUG = "Theodore-and/theodore-plugin"
+
+    def put(self, endpoint: str, body) -> None:
+        import json
+        f = self.api / (re.sub(r"[^A-Za-z0-9._/-]", "_", endpoint) + ".json")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(body if isinstance(body, str) else json.dumps(body))
+
+    def prepare(self, conclusions: dict, marks=(), statuses=(), ref="refs/heads/main", blob="b1", main_floor=True):
+        self.write(".github/ci/gate-status.sh", (ROOT / ".github" / "ci" / "gate-status.sh").read_text(encoding="utf-8"))
+        self.write("client/theodore_client/cli.py", "print('hello')\n")
+        self.commit("a commit the gate ran")
+        self.sha = self.git("rev-parse", "HEAD")
+        if main_floor:
+            self.git("update-ref", "refs/remotes/origin/main", self.sha)
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        shutil.copy(ROOT / ".github" / "ci" / "gh-standin.sh", bin_dir / "gh")
+        (bin_dir / "gh").chmod(0o755)
+        self.api = self.tmp / "api"
+        workflow = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text(encoding="utf-8")
+        rows = [l.strip().split("|") for l in re.search(r"^  JOB_ROWS: \|\n((?:    \S.*\n)+)", workflow, re.M).group(1).splitlines()]
+        job_of = {label: name for name, labels in rows for label in labels.split()}
+        s, sha = self.SLUG, self.sha
+        self.put(f"repos/{s}/actions/runs?head_sha={sha}&per_page=100", {"workflow_runs": [{"id": 7, "path": ".github/workflows/gate.yml"}]})
+        self.put(f"repos/{s}/actions/runs/7", {"path": ".github/workflows/gate.yml", "head_sha": sha, "event": "push",
+                 "referenced_workflows": [{"path": f"{s}/.github/workflows/gate-jobs.yml@main", "ref": ref, "sha": "j1"}]})
+        # main's gate.yml was b1, then b9 (edited after this commit was gated): a file main has had counts
+        self.put(f"repos/{s}/commits?sha=main&path=.github/workflows/gate.yml&per_page=100", [{"sha": "m2"}, {"sha": "m1"}])
+        self.put(f"repos/{s}/contents/.github/workflows/gate.yml?ref=m2", {"sha": "b9"})
+        self.put(f"repos/{s}/contents/.github/workflows/gate.yml?ref=m1", {"sha": "b1"})
+        self.put(f"repos/{s}/contents/.github/workflows/gate.yml?ref={sha}", {"sha": blob})
+        self.put(f"repos/{s}/contents/.github/workflows/gate-jobs.yml?ref=j1", workflow)
+        self.put(f"repos/{s}/contents/.github/workflows/gate-jobs.yml?ref=main", workflow)
+        jobs = {job_of[label]: c for label, c in conclusions.items()}
+        self.put(f"repos/{s}/actions/runs/7/jobs?filter=all&per_page=100",
+                 {"jobs": [{"name": "gate / " + n, "run_attempt": 1, "conclusion": c} for n, c in jobs.items()]})
+        bot = {"login": "github-actions[bot]"}
+        self.put(f"repos/{s}/commits/{sha}/statuses?per_page=100",
+                 [{"context": "gate/plugin/testfail/" + m, "state": "failure", "creator": bot} for m in marks]
+                 + [{"context": c, "state": st, "creator": bot, "target_url": f"https://github.com/{s}/actions/runs/7"} for c, st in statuses])
+        self.path = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+
+    def require(self, **extra: str) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX", "THEODORE_", "GITHUB_", "CI_"))}
+        env.update(THEODORE_CI_LOGS=str(self.logs), PATH=self.path, GH_STANDIN=str(self.api), **extra)
+        return subprocess.run(["sh", "ci/run.sh", "require", self.sha], cwd=self.repo, capture_output=True, text=True, env=env, timeout=60)
+
+    def mac_records(self):
+        parts = self.logs / "green" / "plugin-parts" / self.sha
+        parts.mkdir(parents=True, exist_ok=True)
+        for part in self.MAC:
+            (parts / part).write_text("green at %s\n" % self.sha)
+
+    def all(self, conclusion="success"):
+        return {p: conclusion for p in self.POOL}
+
+    def test_the_pool_rows_alone_are_not_green(self):
+        self.prepare(self.all())
+        done = self.require()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("macos-arm64-shim", done.stderr)
+        parts = self.logs / "green" / "plugin-parts" / self.sha
+        self.assertIn("the GitHub Actions gate", (parts / "linux-x64-shim").read_text())
+        self.assertFalse((parts / "macos-arm64-shim").exists())
+
+    def test_the_pool_rows_and_this_macs_macos_rows_are_green(self):
+        self.prepare(self.all())
+        self.mac_records()
+        done = self.require()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.strip(), "checks green at " + self.sha)
+        self.assertIn("GitHub Actions gate", (self.logs / "green" / "plugin-parts" / self.sha / "linux-x64-shim").read_text())
+
+    def test_one_part_of_a_split_row_missing_is_not_green(self):
+        self.prepare({p: c for p, c in self.all().items() if not p.startswith("windows-x64-") or p.endswith("1of2")})
+        self.mac_records()
+        done = self.require()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("windows-x64-shim", done.stderr)
+
+    def test_a_marked_test_failure_keeps_the_stamp_off_after_a_rerun_passed(self):
+        self.prepare(self.all(), marks=["linux-arm64-shim:2of2"])
+        self.mac_records()
+        done = self.require()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("test failures", done.stderr)
+
+    def test_statuses_are_not_records_and_only_the_gate_at_main_counts(self):
+        """A status any job or workflow could post (every row and the stamp, success) with no job behind it, a run that
+        called gate-jobs.yml at another ref, and a run whose gate.yml is not main's: none of them is a record."""
+        forged = [("gate/plugin/" + p, "success") for p in self.POOL] + [("gate/plugin", "success")]
+        for kwargs in ({"conclusions": {}, "statuses": forged},
+                       {"conclusions": self.all(), "ref": "refs/heads/feature"},
+                       {"conclusions": self.all(), "blob": "b2"}):
+            with self.subTest(kwargs=list(kwargs)):
+                self.setUp()
+                self.prepare(**kwargs)
+                self.mac_records()
+                done = self.require()
+                self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertFalse((self.logs / "green" / "plugin" / self.sha).exists())
+
+    def test_the_stamp_needs_mains_parts_too(self):
+        """A commit that drops a part from its own REQUIRED_PARTS still needs main's; main unreadable, no stamp."""
+        self.prepare(self.all(), main_floor=False)
+        self.mac_records()
+        done = self.require()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("main's REQUIRED_PARTS is not readable", done.stderr)
+        run_sh = (self.repo / "ci" / "run.sh").read_text(encoding="utf-8")
+        self.write("ci/run.sh", re.sub(r'^REQUIRED_PARTS="', 'REQUIRED_PARTS="extra-part ', run_sh, flags=re.M))
+        self.commit("main needs one more part")
+        self.git("update-ref", "refs/remotes/origin/main", self.git("rev-parse", "HEAD"))
+        done = self.require()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("extra-part", done.stderr)
+
+    def test_ci_pool_off_reads_no_status(self):
+        self.prepare(self.all())
+        self.mac_records()
+        self.assertNotEqual(self.require(CI_POOL="off").returncode, 0)
 
 if __name__ == "__main__":
     unittest.main()
