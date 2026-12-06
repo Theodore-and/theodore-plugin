@@ -22,4 +22,4 @@ concurrency:
 
 jobs:
   gate:
-    uses: Theodore-and/theodore-plugin/.github/workflows/gate-jobs.yml@main
+    uses: Theodore-and/theodore-plugin/.github/workflows/gate-jobs.yml@ci/gha-gate-20261206-fix
