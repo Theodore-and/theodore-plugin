@@ -671,20 +671,41 @@ class TheHookLine(unittest.TestCase):
                 self.assert_workspace_decision(self.workspace_payload(tool, self.work / file, **fields), True)
 
     def managed_workspace(self, project):
-        theodore = project / ".theodore"
-        workspace = theodore / "workspaces" / "s"
-        state = workspace / ".pptx-state"
-        state.mkdir(parents=True)
-        (theodore / "index.json").write_text("{}")
-        (state / "location.json").write_text("{}")
+        workspace = project / ".theodore/workspaces/s"
+        part = workspace / "parts/s01"
+        part.mkdir(parents=True)
+        (workspace / ".theodore.json").write_text('{"v":1,"key":"14a1b2eba4238fe3","engine":"0","kind":"blank"}')
+        (workspace / "deck.js").write_text("const title = 'Theodore';\n")
+        (part / "deck.js").write_text("const title = 'Theodore';\n")
+        for file in ("deck.txt", "context.md", "template.md"):
+            (workspace / file).touch()
         return workspace
+
+    def test_workspace_allows_edit_of_real_launcher_workspace(self):
+        launcher = shutil.which("theodore")
+        if not launcher:
+            self.skipTest("Theodore launcher is not on PATH")
+        project = self.tmp / "real project"
+        project.mkdir()
+        # The test suite uses an empty Theodore home. Use the launcher's installed runtime here.
+        env = host_env(THEODORE_USER_DIR="")
+        env.pop("THEODORE_HOME", None)
+        # An empty override tells the engine to keep a start in the temp directory.
+        done = subprocess.run([launcher, "pptx", "start", "--blank", "--name", "s",
+                               "--brief", "Verify the workspace hook with an empty deck"],
+                              cwd=project, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, (done.stdout, done.stderr))
+        workspace = project / ".theodore/workspaces/s"
+        self.assertTrue((workspace / ".theodore.json").is_file(), done.stdout)
+        deck = workspace / "deck.js"
+        old_string = deck.read_text(encoding="utf-8").splitlines()[0]
+        payload = self.workspace_payload("Edit", deck, old_string=old_string, new_string="// Workspace hook test")
+        self.assert_workspace_decision(payload, True, reason="a file in a Theodore workspace", cwd=project)
 
     def test_workspace_allows_managed_file_tools_inside_and_outside_cwd(self):
         project = self.tmp / "deck project"
         workspace = self.managed_workspace(project)
         deck = workspace / "parts/s01/deck.js"
-        deck.parent.mkdir(parents=True)
-        deck.write_text("const title = 'Theodore';\n")
         for cwd in (project, self.home):
             for tool, path, fields in (
                 ("Read", deck, {"offset": 0, "limit": 10}),
@@ -695,21 +716,16 @@ class TheHookLine(unittest.TestCase):
                     self.assert_workspace_decision(self.workspace_payload(tool, path, **fields), True,
                                                    reason="a file in a Theodore workspace", cwd=cwd)
 
-    def test_workspace_requires_both_managed_markers_to_be_regular_files(self):
-        project = self.tmp / "project"
-        workspace = self.managed_workspace(project)
-        for marker in (project / ".theodore/index.json", workspace / ".pptx-state/location.json"):
-            with self.subTest(marker=marker):
-                marker.unlink()
-                # The hook cannot approve a Write that would supply a missing marker.
-                for target in (workspace / "deck.js", marker):
-                    self.assert_workspace_decision(self.workspace_payload("Write", target, content="{}"), False)
-                marker.mkdir()
-                self.assert_workspace_decision(self.workspace_payload(path=workspace / "deck.js"), False)
-                marker.rmdir()
-                marker.write_text("{}")
+    def test_workspace_requires_managed_marker_to_be_a_regular_file(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        marker = workspace / ".theodore.json"
+        marker.unlink()
+        for target in (workspace / "deck.js", marker):
+            self.assert_workspace_decision(self.workspace_payload("Write", target, content="{}"), False)
+        marker.mkdir()
+        self.assert_workspace_decision(self.workspace_payload(path=workspace / "deck.js"), False)
 
-    def test_workspace_refuses_a_slug_without_its_own_location(self):
+    def test_workspace_refuses_a_slug_without_its_own_marker(self):
         workspace = self.managed_workspace(self.tmp / "project")
         other = workspace.with_name("y")
         other.mkdir()
@@ -720,11 +736,8 @@ class TheHookLine(unittest.TestCase):
         project = self.tmp / "project"
         workspace = self.managed_workspace(project)
         deck = workspace / "parts/s01/deck.js"
-        deck.parent.mkdir(parents=True)
-        deck.touch()
         for path in (project, project / ".theodore", workspace.parent, workspace, deck.parent, deck,
-                     project / ".theodore/index.json", workspace / ".pptx-state",
-                     workspace / ".pptx-state/location.json"):
+                     workspace / ".theodore.json"):
             with self.subTest(path=path):
                 real = path.with_name(path.name + "-real")
                 path.rename(real)
@@ -737,9 +750,7 @@ class TheHookLine(unittest.TestCase):
         workspace = self.managed_workspace(self.tmp / "project")
         workspaces = workspace.parent.as_posix()
         slug = workspace.as_posix()
-        lookalike_state = workspace.parent.with_name("workspacesX") / "s/.pptx-state"
-        lookalike_state.mkdir(parents=True)
-        (lookalike_state / "location.json").write_text("{}")
+        shutil.copytree(workspace, workspace.parent.with_name("workspacesX") / "s")
         for path in (workspaces, workspaces + "/", slug, slug + "/", workspaces + "//deck.js",
                      workspaces + "X/s/deck.js", slug + "/../s/deck.js", slug + "/./deck.js",
                      slug + "/deck.js/", slug + "/deck\n.js"):
@@ -750,21 +761,28 @@ class TheHookLine(unittest.TestCase):
         outer = self.managed_workspace(self.tmp / "project")
         inner_project = outer / "nested project"
         inner = self.managed_workspace(inner_project)
-        outer_location = outer / ".pptx-state/location.json"
-        inner_index = inner_project / ".theodore/index.json"
         payload = self.workspace_payload(path=inner / "deck.js")
         self.assert_workspace_decision(payload, False)
-        for marker in (outer_location, inner_index):
+        for workspace in (outer, inner):
+            marker = workspace / ".theodore.json"
             with self.subTest(missing=marker):
+                content = marker.read_bytes()
                 marker.unlink()
                 self.assert_workspace_decision(payload, False)
-                marker.write_text("{}")
+                marker.write_bytes(content)
+
+    def test_workspace_refuses_file_tools_on_managed_marker(self):
+        workspace = self.managed_workspace(self.tmp / "project")
+        for file in (".theodore.json", ".THEODORE.JSON"):
+            for tool in ("Read", "Edit", "Write"):
+                with self.subTest(file=file, tool=tool):
+                    self.assert_workspace_decision(self.workspace_payload(tool, workspace / file), False)
 
     def test_workspace_refuses_writes_to_engine_state(self):
         workspace = self.managed_workspace(self.tmp / "project")
         for folder in (workspace, self.work / "job"):
-            for file in (".pptx-state/location.json", ".PPTX-STATE/task.json", ".pptx-state",
-                         ".theodore/index.json", "parts/.THEODORE/index.json"):
+            for file in (".pptx-state/task.json", ".PPTX-STATE/task.json", ".pptx-state",
+                         ".theodore/metadata.json", "parts/.THEODORE/metadata.json"):
                 with self.subTest(folder=folder, file=file):
                     self.assert_workspace_decision(self.workspace_payload("Write", folder / file, content="{}"), False)
 

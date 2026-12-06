@@ -208,17 +208,15 @@ workspace_no_symlinks() {
 }
 
 managed_workspace_path() {
-  local marker=/.theodore/workspaces/ root= tail=$1 index state found=
+  local marker=/.theodore/workspaces/ root= tail=$1 manifest found=
   while [[ $tail == *"$marker"* ]]; do
     root=$root${tail%%"$marker"*}
     tail=${tail#*"$marker"}
     case "$tail" in
       ?*/?*)
-        index=$root/.theodore/index.json
-        state=$root$marker${tail%%/*}/.pptx-state
-        if [[ ! -L $index && -f $index && ! -L $state &&
-              ! -L $state/location.json && -f $state/location.json ]]; then
-          # More than one valid pair of markers leaves the workspace ambiguous.
+        manifest=$root$marker${tail%%/*}/.theodore.json
+        if [[ ! -L $manifest && -f $manifest ]]; then
+          # More than one workspace marker on the path leaves the workspace ambiguous.
           [ -z "$found" ] || return 1
           found=yes
         fi
@@ -250,6 +248,7 @@ workspace_path() {
   case "$path/" in
     */.theodore/workspaces/?*/.pptx-state/*|*/.theodore/workspaces/?*/.theodore/*) excluded=yes ;;
   esac
+  if [[ $path =~ /\.theodore/workspaces/[^/]+/\.theodore\.json$ ]]; then excluded=yes; fi
   shopt -u nocasematch
   [ -z "$excluded" ] || return 1
 
