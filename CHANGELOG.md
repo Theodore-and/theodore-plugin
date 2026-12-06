@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.23
+
+- In Claude Code, reading and editing a deck's own files in a project's Theodore workspace no longer asks for
+  permission, text in any script included; files anywhere else still ask.
+- The set-up page says that everything the installer downloads is checked before it runs.
+
 ## 0.5.22
 
 - Set-up registers Theodore with the assistants and gives its welcome within about six minutes on any network; the
