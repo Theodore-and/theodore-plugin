@@ -76,6 +76,18 @@ class DueByTheClockOnDisk(HomeCase):
         spawn.assert_not_called()
         fetch.assert_not_called()
 
+    def test_a_plugin_check_due_alone_starts_nothing_from_a_command(self):
+        # 0.5.26 CI: a published plugin with no attempt recorded yet (a fresh set-up) made every command start the
+        # per-assistant plugin job, one process more on the hot path. It rides on the channel check instead.
+        make_runtime(self.home)
+        self.checked(1, plugin_latest="0.5.26")
+        self.assertTrue(install.plugin_update_due(install.update_state()))
+        with mock.patch.object(core.Job, "spawn") as spawn, mock.patch.object(install, "fetch_channel_manifest") as fetch:
+            self.assertFalse(install.check_updates_when_due())
+            self.assertIsNone(install.check_updates(wait=0.0, timeout=1.0))
+        spawn.assert_not_called()
+        fetch.assert_not_called()
+
     def test_due_it_starts_one_detached_check_and_never_waits(self):
         make_runtime(self.home)
         self.checked(34)
@@ -312,6 +324,34 @@ class EveryEntryPoint(ClientCase):
         self.box.wait_jobs()
         self.assertEqual(self.manifest_calls(), before + 1)
 
+
+
+class WindowsJobRecords(HomeCase):
+    """Job.alive on Windows: the recorded identity when there is one; without one, the live PID and a fresh record."""
+
+    def test_a_record_without_identity_is_alive_while_its_process_lives_and_the_record_is_fresh(self):
+        job = core.Job("packs")
+        core.write_json(job.path, {"pid": 4242, "phase": "download", "started": int(time.time()), "updated": int(time.time())})
+        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=True), \
+                mock.patch.object(core, "_windows_process_facts", return_value=(None, None)):
+            self.assertTrue(job.alive(), "an older or identity-less record of a running job: no second job")
+        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=False):
+            self.assertFalse(job.alive(), "its process is gone")
+        stale = int(time.time()) - core.Job.STALE_AFTER_S - 5
+        core.write_json(job.path, {"pid": 4242, "phase": "download", "started": stale, "updated": stale})
+        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=True):
+            self.assertFalse(job.alive(), "no progress for 20 minutes")
+
+    def test_a_recorded_identity_must_match(self):
+        job = core.Job("packs")
+        now = int(time.time())
+        core.write_json(job.path, {"pid": 4242, "phase": "download", "started": now, "updated": now,
+                                   "image": "C:\\py\\python.exe", "created": 1000.5})
+        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "pid_alive", return_value=True):
+            with mock.patch.object(core, "_windows_process_facts", return_value=("C:\\py\\python.exe", 1000.5)):
+                self.assertTrue(job.alive())
+            with mock.patch.object(core, "_windows_process_facts", return_value=("C:\\other\\app.exe", 2000.0)):
+                self.assertFalse(job.alive(), "the PID now belongs to another process")
 
 if __name__ == "__main__":
     unittest.main()

@@ -1446,16 +1446,15 @@ def check_updates_when_due() -> bool:
     service's clock in the service, else as the detached job `update --check-job`. Never raises, never prints, never
     waits. True when a check was started."""
     try:
-        due = update_due()
-        plugin_due = plugin_update_due(update_state())
-        if not (due or plugin_due) or core.cloud_sandbox() or not core.home().launcher().exists():
+        # Only the channel check's own cadence starts anything here. The plugin's per-assistant check runs inside that
+        # check (check_updates calls start_plugin_update) and on the service's clock, never as an extra job of a
+        # command: a command that is not due starts no process (tests.test_launcher HotPath).
+        if not update_due() or core.cloud_sandbox() or not core.home().launcher().exists():
             return False
         hook = _UPDATE_HOOK
         if hook is not None:
             hook()
             return True
-        if not due:
-            return start_plugin_update()
         # Setup checks the channel itself. A detached check started by status could accept a newer manifest while
         # setup fetches the first engine, then skip that download because setup is still alive.
         if not current_engine() and (not runtime_ready() or Job("setup").alive()):
@@ -1576,7 +1575,8 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
     session = core.session_id()
     new_session = bool(session) and state.get("checked_session") != session
     if not force and not new_session and core.now() - last < UPDATE_CHECK_INTERVAL_S:
-        start_plugin_update()
+        # No channel check now, so no plugin check either: it follows each channel check (below, at a session's first
+        # command and every six hours) and the service's clock, and a retry waits for the next of those.
         enforce_restrictions(enforced_engine())
         return None
     attempt = {"last_attempt": int(core.now())}

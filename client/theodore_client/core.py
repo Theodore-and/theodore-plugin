@@ -1703,7 +1703,10 @@ class Job:
             return False
         expected_image, expected_created = state.get("image"), state.get("created")
         if not isinstance(expected_image, str) or expected_created is None:
-            return False                  # an older record cannot prove that the PID still belongs to its job
+            # No identity recorded (an older client's record, or a start whose facts could not be read): the live PID
+            # and a record written within STALE_AFTER_S (checked above) stand for the job. Refusing such a record
+            # started a second job beside a running one (tests.test_packs_side_by_side).
+            return True
         image, created = _windows_process_facts(pid)
         return bool(image) and os.path.normcase(image) == os.path.normcase(expected_image) and created == expected_created
 
