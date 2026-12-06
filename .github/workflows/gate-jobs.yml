@@ -469,6 +469,8 @@ jobs:
             [ -n "$label" ] || continue
             if [ "$state" = success ]; then post "gate/$GATE_REPO/$label" success "passed at ${GITHUB_SHA:0:12}"; continue; fi
             post "gate/$GATE_REPO/$label" failure "failed at ${GITHUB_SHA:0:12}"
+            # A row in the workflow env's UNMARKED_PARTS never gets the mark: its failure may be the machine's, not the code's.
+            case " ${UNMARKED_PARTS:-} " in *" $label "*) continue ;; esac
             safe=$(printf '%s' "$label" | tr ':/@' '___') log=
             for a in $(seq "$GITHUB_RUN_ATTEMPT" -1 1); do
               for f in "$R"/gate-result-*-a"$a"/"$safe.log"; do [ -f "$f" ] && { log=$f; break 2; }; done
