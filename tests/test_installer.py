@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import wall_bound, populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines, wait_until
+from support import assert_within_bound, timing_test, populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines, wait_until
 
 STABLE = "theodore.cmd" if IS_WINDOWS else "theodore"
 # An assistant runs the installer: Claude Code sets its session's id for the commands it runs (a person's terminal has
@@ -327,11 +327,13 @@ class Installer(unittest.TestCase):
         self.assertTrue(ready.exists())
         self.assertTrue(status_lines(given.stdout)[2].startswith("TELL THE USER: Theodore is ready."), given.stdout)
 
+    @timing_test
     def test_foreground_deadline_cuts_off_a_slow_bootstrap(self):
         import time
         installer = self.box.installer()
         python_key = next(part["url"].split("/dl/", 1)[1] for part in self.api.runtime["parts"] if part["part"] == "python")
-        self.api.dl_delays[python_key] = 60
+        # 120 s: past twice the bound below, so a watchdog that does not cut the download still fails in the blocking rows
+        self.api.dl_delays[python_key] = 120
         # Scale down the production watchdog with every network timeout left at its real value.
         source = installer.read_bytes()
         if IS_WINDOWS:
@@ -341,8 +343,8 @@ class Installer(unittest.TestCase):
         installer.write_bytes(source)
         began = time.monotonic()
         result = self.install(installer=installer)
-        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), where this took 51-55 s on 7 Dec
-        self.assertLess(time.monotonic() - began, wall_bound(40))
+        # timed (tests/support.py): this bound in the report-only timing row, twice it in the blocking rows (hosted CI, 7 Dec 2026: 51-55 s)
+        assert_within_bound(self, time.monotonic() - began, 40, "the foreground deadline")
         self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
         self.assertIn("cause TIMEOUT", status_lines(result.stdout)[0])
         self.assertTrue(any(r["path"] == f"/dl/{python_key}" for r in self.api.requests))

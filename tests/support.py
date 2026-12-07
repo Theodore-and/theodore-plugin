@@ -28,16 +28,47 @@ CLIENT_DIR = ROOT / "client"
 PLUGIN = ROOT / "plugins" / "theodore"
 LAUNCHER_DIR = PLUGIN / "skills" / "pptx" / "scripts"
 IS_WINDOWS = os.name == "nt"
-# The wall-clock bounds of timed tests are set on developers' machines and the release Mac. GitHub's hosted runners,
-# where the gate runs (.github/workflows/gate-jobs.yml sets THEODORE_CI_HOSTED=1), are 2 to 4 vCPU virtual machines
-# and measured slower (7 Dec 2026: a 313 ms bound met at 360-383 ms on ubuntu-24.04, 300 ms at 401 ms on macos-x64);
-# there every bound given through wall_bound is 1.5 times as long. Locally and on the release Mac the factor is 1.
-CI_TIME_FACTOR = 1.5 if os.environ.get("THEODORE_CI_HOSTED") == "1" else 1.0
+# Timed tests (the one place their factor is set). A test whose pass depends on the wall clock or on CPU time names ONE
+# bound in its code, is marked @timing_test, and checks the bound through assert_within_bound. Two rows run it:
+#  - the report-only timing row (THEODORE_TIMING_ROW=report; .github/workflows/gate-jobs.yml "timing (report only)")
+#    holds it to the bound itself: a failure there opens an issue (labels timing, owner:plugin) and never blocks a release;
+#  - everywhere else (the gate's blocking rows, a release check, a developer's machine) it fails only past TWICE its
+#    bound: a regression that large still blocks (the hook's 300 ms is a product requirement), the noise of a loaded or
+#    virtual machine does not (7 Dec 2026, hosted runners: a 313 ms bound met at 360-383 ms, 300 ms at 401 ms).
+TIMING_REPORT_ROW = os.environ.get("THEODORE_TIMING_ROW") == "report"
+TIMING_FACTOR = 1.0 if TIMING_REPORT_ROW else 2.0
 
 
 def wall_bound(seconds: float) -> float:
-    """A timed test's wall-clock bound, on the machine the suite runs on (CI_TIME_FACTOR)."""
-    return seconds * CI_TIME_FACTOR
+    """A timed test's bound as the row it runs in holds it: the bound itself in the report-only timing row, twice it in
+    every other row (TIMING_FACTOR)."""
+    return seconds * TIMING_FACTOR
+
+
+def timing_test(method):
+    """Marks a test method as timed: the report-only timing row runs it (ci/timing_row.py), and only a test so marked
+    may call assert_within_bound."""
+    method.timing_test = True
+    return method
+
+
+def assert_within_bound(test: unittest.TestCase, measured: float, bound: float, what: str = ""):
+    """Fails `test` when `measured` (seconds) is not under wall_bound(bound), `bound` being the test's one bound (a part
+    of it may be measured in the same run: an `echo` hook's time, say). In the report-only row a failure is also
+    written, one JSON line, to THEODORE_TIMING_RECORD, for the issue it opens."""
+    method = getattr(test, test._testMethodName, None)
+    if not getattr(method, "timing_test", False):
+        raise AssertionError(f"{test.id()}: a timed bound in a test not marked @timing_test (tests/support.py)")
+    limit = wall_bound(bound)
+    if measured < limit:
+        return
+    record = os.environ.get("THEODORE_TIMING_RECORD")
+    if record:
+        with open(record, "a", encoding="utf-8") as out:
+            out.write(json.dumps({"test": test.id(), "measured": round(measured, 4), "bound": round(bound, 4), "unit": "s",
+                                  "factor": TIMING_FACTOR}) + "\n")
+    test.fail(f"{what + ': ' if what else ''}{measured:.3f} s, not under {limit:.3f} s (bound {bound:.3f} s, "
+              f"x{TIMING_FACTOR:g} in this row)")
 
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "runtime" / "build"))

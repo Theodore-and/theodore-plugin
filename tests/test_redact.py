@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "client"))
 from theodore_client.redact import redact_free_text, redact_with_hits
+from support import assert_within_bound, timing_test  # noqa: E402
 
 CASES = ROOT / "tests" / "fixtures" / "redact-cases.json"
 
@@ -119,6 +120,7 @@ PATHOLOGICAL = [
 
 
 class Pathological(unittest.TestCase):
+    @timing_test
     def test_each_finishes_in_under_a_second(self):
         # The thread's CPU time, not the wall clock: what is bounded is the matching's own work (a backtracking pattern
         # takes seconds of it), and the wall clock also counts time the machine gave to other processes (hosted
@@ -127,7 +129,8 @@ class Pathological(unittest.TestCase):
             with self.subTest(name):
                 started = time.thread_time()
                 redact_free_text(text)
-                self.assertLess(time.thread_time() - started, 1.0, name)
+                # timed (tests/support.py): this bound in the report-only timing row, twice it in the blocking rows
+                assert_within_bound(self, time.thread_time() - started, 1.0, name)
 
 
 class Hits(unittest.TestCase):

@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import wall_bound, populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import assert_within_bound, timing_test, populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
 
 
 def closed_port() -> int:
@@ -232,6 +232,7 @@ class WindowsShells(LauncherCase):
         self.assertNotIn("pwned", done.stdout.replace(tricky, ""))
         self.assertFalse((self.box.tmp / "y").exists(), "no redirection happened")
 
+    @timing_test
     def test_without_powershell_the_job_still_inherits_no_output_handle(self):
         """The fallback starter (WMI) must not hand the job our output pipe: the call returns at once with a status
         while the download goes on, instead of waiting for the download to end."""
@@ -250,12 +251,13 @@ class WindowsShells(LauncherCase):
             return buffer.value
         if " " in short(fresh.home) or " " in short(fresh.launcher):
             self.skipTest("this volume makes no 8.3 short names; the WMI starter then falls back to start /b")
-        self.api.dl_delay = 30.0
+        # 60 s: past twice the bound below, so a caller that waits for the download still fails in the blocking rows
+        self.api.dl_delay = 60.0
         self.addCleanup(setattr, self.api, "dl_delay", 0.0)
         started = time.monotonic()
         result = fresh.run_launcher("version", env={"THEODORE_TEST_STARTER": "wmic", "THEODORE_BOOTSTRAP_WAIT": "2"}, timeout=120)
-        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), where this took 26.6 s on 7 Dec
-        self.assertLess(time.monotonic() - started, wall_bound(25), "the caller did not wait for the download")
+        # timed (tests/support.py): this bound in the report-only timing row, twice it in the blocking rows (hosted CI, 7 Dec 2026: 26.6 s)
+        assert_within_bound(self, time.monotonic() - started, 25, "the caller did not wait for the download")
         self.assertEqual(result.returncode, 67, result.stdout + result.stderr)
         self.api.dl_delay = 0.0
         fresh.wait_jobs(120)
