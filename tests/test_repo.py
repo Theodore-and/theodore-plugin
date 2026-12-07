@@ -1436,7 +1436,9 @@ class StampFromParts(unittest.TestCase):
 
     def stamp(self):
         return subprocess.run(["sh", str(self.repo / "ci" / "run.sh"), "stamp"], capture_output=True, text=True,
-                              env={**os.environ, "THEODORE_CI_LOGS": str(self.logs)}, timeout=60)
+                              # the overload line of a Mac with 8 cores (ci/run.sh: 3 x hw.ncpu), not of the machine
+                              # the suite runs on (GitHub's macos-15 has 3: 9.8 would be overloaded there)
+                              env={**os.environ, "THEODORE_CI_LOGS": str(self.logs), "CI_OVERLOAD": "24"}, timeout=60)
 
     def test_an_outside_failure_rerun_alone_completes_the_stamp_and_a_test_failure_never_does(self):
         for part in self.PARTS:

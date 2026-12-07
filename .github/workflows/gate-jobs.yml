@@ -259,6 +259,9 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+    env:
+      # macos-15 has 3 vCPUs (the release Mac 10 or more): fewer suite processes, so the timed tests are not starved
+      CI_SHIM_PROCESSES: "2"
     strategy:
       fail-fast: false
       matrix:
