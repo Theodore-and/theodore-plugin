@@ -138,6 +138,9 @@ jobs:
           # job reads it from GitHub Actions); the log goes to that job as an artifact, only for the test-failure mark.
           # This job's records stay in its own temporary folder.
           export THEODORE_CI_LOGS="$RUNNER_TEMP/ci-logs"; mkdir -p "$THEODORE_CI_LOGS"
+          # a job that starts below nice 0 (macos-15-intel, 7 Dec 2026: the engine's own +10 then ended at -10, and the
+          # low-priority test failed) runs at 0, as a user's session does
+          [ "$(ps -o nice= -p $$ | tr -d ' ')" -ge 0 ] || renice 0 -p $$ >/dev/null
           if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
           label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
           # the log each job writes (ci/run.sh job_log)
