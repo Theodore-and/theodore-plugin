@@ -22,4 +22,8 @@ concurrency:
 
 jobs:
   gate:
+    # A release commit (trailer Release-Stamp, pushed by the release pipeline) changes stamp fields only: the pipeline
+    # reuses the gate of the commit it releases by its stamp-neutral key (tools/release_stamp.py neutral-key), so the
+    # pool never runs for it (pipeline design A.1).
+    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, 'Release-Stamp:') }}
     uses: Theodore-and/theodore-plugin/.github/workflows/gate-jobs.yml@main
