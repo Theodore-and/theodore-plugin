@@ -326,11 +326,13 @@ def chat_instructions() -> str | None:
     if not (routing.chosen() or routing.never_written()):
         return None
     if chatbuild.APP_CLIENT:
-        return routing.CHAT_TEXT
+        return routing.CHAT_TEXT + " " + routing.OVER_OTHER_TOOLS
     # Claude Code with the plugin added from the person's account ("Add Theodore to Claude", 7 Dec 2026): its
     # instructions file has no Theodore line until the first Theodore text writes it, read only from the next session;
     # until then the same choice comes from here, so the first "make me a deck" goes to Theodore too.
-    return routing.TEXT if FOR is None and CLIENT_NAME == "claude-code" and routing.never_written() else None
+    if FOR is None and CLIENT_NAME == "claude-code" and routing.never_written():
+        return routing.TEXT + " " + routing.OVER_OTHER_TOOLS
+    return None
 
 
 def _text(text: str, error: bool = False) -> dict:
