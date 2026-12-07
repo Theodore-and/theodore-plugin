@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.29
+
+- Added from the plugin directory alone, Theodore is chosen for a plain deck request in the first session, in Claude
+  Code and in the app's chats.
+- Set-up asks once whether to work with Studio; the style questions come once, at the first deck.
+- Where an organisation's Claude Code settings refuse plugin marketplaces, set-up installs Theodore's two skills as
+  personal skills instead; uninstall removes exactly those.
+
 ## 0.5.28
 
 - Windows: no console window from any child the client starts; a background plugin update no longer opens Windows Terminal windows for each `codex` step.
