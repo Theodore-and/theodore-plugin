@@ -264,7 +264,7 @@ class TheChoiceInTheAppsChats(AppCase):
         claude_md = self.choose()
         for client in ("claude-ai", "local-agent-mode-plugin:theodore:theodore"):
             with self.subTest(client=client):
-                self.assertEqual(self.start(client).get("instructions"), routing.CHAT_TEXT)
+                self.assertEqual(self.start(client).get("instructions"), routing.CHAT_TEXT + " " + routing.OVER_OTHER_TOOLS)
         self.assertIn("any .pptx file", routing.CHAT_TEXT)
         self.assertIn('action "begin"', routing.CHAT_TEXT)
         claude_md.write_text("# mine\n", encoding="utf-8")                  # the person took the line out: no choice
@@ -278,7 +278,7 @@ class TheChoiceInTheAppsChats(AppCase):
         self.assertNotIn("instructions", self.start("codex-mcp-client"))
         self.assertNotIn("instructions", self.start("claude-ai", args=("--for", "claude-desktop")),
                          "the entry gives no tool while the account has the plugin: its server speaks")
-        self.assertEqual(self.start("claude-ai", args=("--for", "claude-desktop"), plugin=False).get("instructions"), routing.CHAT_TEXT,
+        self.assertEqual(self.start("claude-ai", args=("--for", "claude-desktop"), plugin=False).get("instructions"), routing.CHAT_TEXT + " " + routing.OVER_OTHER_TOOLS,
                          "no plugin on the account: the entry is the route, and it says the choice")
 
     @APP_ONLY
@@ -288,8 +288,8 @@ class TheChoiceInTheAppsChats(AppCase):
         reads its instructions file only at a session's start); Codex hears nothing here; once the line was written and
         the person took it out, nothing again."""
         self.sign_in()
-        self.assertEqual(self.start("claude-ai").get("instructions"), routing.CHAT_TEXT)
-        self.assertEqual(self.start("claude-code").get("instructions"), routing.TEXT)
+        self.assertEqual(self.start("claude-ai").get("instructions"), routing.CHAT_TEXT + " " + routing.OVER_OTHER_TOOLS)
+        self.assertEqual(self.start("claude-code").get("instructions"), routing.TEXT + " " + routing.OVER_OTHER_TOOLS)
         self.assertNotIn("instructions", self.start("codex-mcp-client"))
         claude_md = self.choose()
         claude_md.write_text("# mine\n", encoding="utf-8")
