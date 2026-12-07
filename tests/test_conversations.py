@@ -461,6 +461,10 @@ class TheHookLine(unittest.TestCase):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
         if IS_WINDOWS:
             base.update(USERPROFILE=str(self.home), SYSTEMROOT=os.environ.get("SYSTEMROOT", ""))
+            # Git Bash mounts /tmp on the user's temp folder; without TEMP and TMP (which Claude Code always passes) it
+            # falls back to one under the fake USERPROFILE, which does not exist, and warns "could not find /tmp" on
+            # standard error (0.5.30 gate, windows-x64 shim 2/3, 7 Dec 2026).
+            base.update({k: os.environ[k] for k in ("TEMP", "TMP") if os.environ.get(k)})
         base.update(env)
         if shell is None:
             shell = [self.bash()] if IS_WINDOWS else ["/bin/sh"]
