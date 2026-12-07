@@ -1431,14 +1431,30 @@ def set_update_hook(hook) -> None:
 
 def update_due() -> bool:
     """The update check is due: six hours since the last check or attempt on disk, the channel moved since (the nudge a
-    licence or guide answer leaves), or an engine update downloaded and not yet applied. No network."""
+    licence or guide answer leaves), an engine update downloaded and not yet applied, or a last check made by an
+    older client (_checked_by_another_client). No network."""
     state = update_state()
     if state.get("nudge_pending"):
         return True
     if (state.get("pending") or {}).get("version") and not Job("engine-update").alive():
         return True
+    if _checked_by_another_client(state):
+        return True
     last = max(float(state.get("last_check") or 0), float(state.get("last_attempt") or 0))
     return core.now() - last >= UPDATE_CHECK_INTERVAL_S
+
+
+def _checked_by_another_client(state: dict) -> bool:
+    """The last check was made by an older client than this one: the client it installed is running now. That check
+    may have stopped at the client's switch (RETRY: the engine needs the newer client) before it chose an engine, and
+    it counted as the session's check and the six-hour one: the new client checks at once, by any entry point, so
+    the engine follows the client (7 Dec: client 0.5.6 to 0.5.27, engine left on rc.44 through every later session).
+    Older only: an old service still draining after a hand-over never checks again because the new one did. A check
+    recorded with no client named was made by a client up to 0.5.27, which kept no such record: older too."""
+    if not (state.get("last_check") or state.get("last_attempt")):
+        return False                    # never checked: due by the clock already
+    by = str(state.get("checked_client") or "")
+    return not core._SEMVER.match(by) or core.version_key(by) < core.version_key(__version__)
 
 
 def check_updates_when_due() -> bool:
@@ -1574,12 +1590,12 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
     # next session; within a session the six-hour rule stays the floor for repeated checks.
     session = core.session_id()
     new_session = bool(session) and state.get("checked_session") != session
-    if not force and not new_session and core.now() - last < UPDATE_CHECK_INTERVAL_S:
+    if not force and not new_session and not _checked_by_another_client(state) and core.now() - last < UPDATE_CHECK_INTERVAL_S:
         # No channel check now, so no plugin check either: it follows each channel check (below, at a session's first
         # command and every six hours) and the service's clock, and a retry waits for the next of those.
         enforce_restrictions(enforced_engine())
         return None
-    attempt = {"last_attempt": int(core.now())}
+    attempt = {"last_attempt": int(core.now()), "checked_client": __version__}
     if new_session:
         attempt["checked_session"] = session
     try:

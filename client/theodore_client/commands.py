@@ -1259,7 +1259,7 @@ def setup_job() -> int:
                 version = install.stage_engine(entry, job)
                 if not install.current_engine():
                     install.activate_checked(version, install._manifest_time(manifest.get("server_time")), "setup")
-                install.save_update_state(last_check=int(core.now()), latest=version, guides=manifest.get("guides") or {},
+                install.save_update_state(last_check=int(core.now()), checked_client=__version__, latest=version, guides=manifest.get("guides") or {},
                                           tools=manifest.get("tools") or {})
                 install.start_packs_job(manifest.get("packs") or [])
             except install.EngineInterrupted:
@@ -1274,7 +1274,7 @@ def setup_job() -> int:
             # Not signed in: the channel check can only answer SIGN_IN_REQUIRED, which it records as an attempt. Record
             # it here, as the check would have: the command that started this setup skipped the check while setup ran,
             # and the next command must not start one only to be refused (tests.test_launcher HotPath on Windows).
-            install.save_update_state(last_attempt=int(core.now()))
+            install.save_update_state(last_attempt=int(core.now()), checked_client=__version__)
         job.finish()
         return 0
     except Status as status:
