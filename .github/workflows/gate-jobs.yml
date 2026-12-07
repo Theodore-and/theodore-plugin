@@ -155,6 +155,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+      # the test-failure marks of a run's commit (read only: this job posts nothing)
+      statuses: read
     outputs:
       macos: ${{ steps.plan.outputs.macos }}
       macos_n: ${{ steps.plan.outputs.macos_n }}

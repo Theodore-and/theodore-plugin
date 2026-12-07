@@ -397,7 +397,9 @@ class Workflows(unittest.TestCase):
                 self.assertIn(name, ("status", "plan"), "only the status job and the plan job run no checkout")
                 self.assertNotIn("self-hosted", body, "the status and plan jobs run on a GitHub-hosted runner of their own")
             if name != "status":
-                self.assertNotIn("statuses:", body, name + ": only the status job posts")
+                # the plan job reads the test-failure marks (statuses: read); only the status job may post
+                self.assertNotIn("statuses: write", body, name + ": only the status job posts")
+                self.assertTrue(name == "plan" or "statuses:" not in body, name)
         # the variables ci/run.sh reads (CI_JOBS splits shim from runtime), and no PowerShell variable spelled twice
         # in different case: PowerShell names ignore case, so a loop's $r would overwrite the results folder's $R
         self.assertEqual(len(re.findall(r"^ +CI_JOBS: ", jobs_text, re.M)), 2)
