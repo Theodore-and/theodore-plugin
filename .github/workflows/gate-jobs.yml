@@ -1,8 +1,8 @@
 # The plugin's gate, the jobs (called by gate.yml, at main): every target of `ci/run.sh all --azure` (REQUIRED_PARTS:
 # secrets-scan, shim and runtime on macos-arm64, macos-x64, windows-x64, linux-x64 and linux-arm64, network-job,
 # archives-build) plus the index, split so the jobs run side by side on GitHub-hosted runners (a fresh VM per job:
-# ubuntu-24.04-arm, ubuntu-24.04, windows-2022, and macos-15 for the two macOS targets: macos-x64 under Rosetta, as on
-# the release Mac). Each job runs ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART: one job or one part of
+# ubuntu-24.04-arm, ubuntu-24.04, windows-2022, and for the two macOS targets macos-15 (arm64) and macos-15-intel
+# (x64)). Each job runs ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART: one job or one part of
 # the shim suite; ci/windows-run.ps1 -PartIndex/-PartCount on Windows). The record is each job's conclusion, as GitHub
 # Actions keeps it: JOB_ROWS names the rows each job decides, and .github/ci/gate-status.sh (ci/run.sh require) reads them
 # from the jobs of a run of the gate at main only. The status job posts them as commit statuses for people to read:
@@ -26,6 +26,8 @@ on:
 env:
   GATE_REPO: plugin
   CI_SHIM_PROCESSES: "4"
+  # GitHub-hosted runners: the timed tests' wall-clock bounds are 1.5 times as long here (tests/support.py wall_bound)
+  THEODORE_CI_HOSTED: "1"
   # REQUIRED_PARTS of ci/run.sh, as these jobs split them, and the index: the stamp needs every one
   REQUIRED_PARTS: |
     secrets-scan
@@ -38,12 +40,22 @@ env:
     linux-x64-shim:1of2
     linux-x64-shim:2of2
     linux-x64-runtime
-    windows-x64-shim:1of3
-    windows-x64-shim:2of3
-    windows-x64-shim:3of3
-    windows-x64-runtime:1of3
-    windows-x64-runtime:2of3
-    windows-x64-runtime:3of3
+    windows-x64-shim:1of8
+    windows-x64-shim:2of8
+    windows-x64-shim:3of8
+    windows-x64-shim:4of8
+    windows-x64-shim:5of8
+    windows-x64-shim:6of8
+    windows-x64-shim:7of8
+    windows-x64-shim:8of8
+    windows-x64-runtime:1of8
+    windows-x64-runtime:2of8
+    windows-x64-runtime:3of8
+    windows-x64-runtime:4of8
+    windows-x64-runtime:5of8
+    windows-x64-runtime:6of8
+    windows-x64-runtime:7of8
+    windows-x64-runtime:8of8
     macos-arm64-shim:1of2
     macos-arm64-shim:2of2
     macos-arm64-runtime
@@ -62,9 +74,14 @@ env:
     linux-x64 shim 1/2|linux-x64-shim:1of2
     linux-x64 shim 2/2|linux-x64-shim:2of2
     linux-x64 runtime|linux-x64-runtime
-    windows-x64 1/3|windows-x64-shim:1of3 windows-x64-runtime:1of3
-    windows-x64 2/3|windows-x64-shim:2of3 windows-x64-runtime:2of3
-    windows-x64 3/3|windows-x64-shim:3of3 windows-x64-runtime:3of3
+    windows-x64 1/8|windows-x64-shim:1of8 windows-x64-runtime:1of8
+    windows-x64 2/8|windows-x64-shim:2of8 windows-x64-runtime:2of8
+    windows-x64 3/8|windows-x64-shim:3of8 windows-x64-runtime:3of8
+    windows-x64 4/8|windows-x64-shim:4of8 windows-x64-runtime:4of8
+    windows-x64 5/8|windows-x64-shim:5of8 windows-x64-runtime:5of8
+    windows-x64 6/8|windows-x64-shim:6of8 windows-x64-runtime:6of8
+    windows-x64 7/8|windows-x64-shim:7of8 windows-x64-runtime:7of8
+    windows-x64 8/8|windows-x64-shim:8of8 windows-x64-runtime:8of8
     macos-arm64 shim 1/2|macos-arm64-shim:1of2
     macos-arm64 shim 2/2|macos-arm64-shim:2of2
     macos-arm64 runtime|macos-arm64-runtime
@@ -74,6 +91,93 @@ env:
     index|index-build
 
 jobs:
+  macos:
+    name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # GitHub-hosted (free: this repository is public): macos-arm64 on Apple silicon (macos-15, 3 vCPU), macos-x64 on an
+    # Intel machine (macos-15-intel, 4 vCPU), natively: under Rosetta on the 3 vCPU it took twice as long
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      # suite processes: one fewer than the runner's vCPUs (the release Mac has 10 or more)
+      CI_SHIM_PROCESSES: ${{ matrix.processes }}
+      # a fresh VM per job, with nothing else of ours on it: ci/run.sh's wait for a load under 8 (made for the shared
+      # release Mac) only waited out the VM's own start (load 58 to 120 for 6 to 10 minutes, 7 Dec 2026)
+      CI_MAX_LOAD: "100000"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # the longest first: GitHub runs five macOS jobs at a time on this plan, so the sixth (the shortest) waits
+          - { target: macos-x64, job: runtime, runner: macos-15-intel, processes: 3 }
+          - { target: macos-x64, job: shim, part: "1/2", runner: macos-15-intel, processes: 3 }
+          - { target: macos-x64, job: shim, part: "2/2", runner: macos-15-intel, processes: 3 }
+          - { target: macos-arm64, job: runtime, runner: macos-15, processes: 2 }
+          - { target: macos-arm64, job: shim, part: "1/2", runner: macos-15, processes: 2 }
+          - { target: macos-arm64, job: shim, part: "2/2", runner: macos-15, processes: 2 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          clean: true
+          persist-credentials: false
+      - name: Spotlight off (it indexes the fresh VM's disks while the suites run)
+        run: sudo mdutil -a -i off >/dev/null || true
+      - name: The x86_64 machine ci/run.sh macos-x64 runs on (arch -x86_64)
+        if: matrix.target == 'macos-x64'
+        run: |
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          arch -x86_64 /usr/bin/uname -m
+      - name: ci/run.sh ${{ matrix.target }}
+        env:
+          CI_JOBS: ${{ matrix.job }}
+          CI_SHIM_PART: ${{ matrix.part }}
+        run: |
+          # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
+          # job reads it from GitHub Actions); the log goes to that job as an artifact, only for the test-failure mark.
+          # This job's records stay in its own temporary folder.
+          export THEODORE_CI_LOGS="$RUNNER_TEMP/ci-logs"; mkdir -p "$THEODORE_CI_LOGS"
+          if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
+          label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
+          # the log each job writes (ci/run.sh job_log)
+          case "${{ matrix.target }}/${{ matrix.job }}" in
+            network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
+            *) log="ci/out/${{ matrix.target }}/${{ matrix.job }}.log" ;;
+          esac
+          [ -f "$log" ] || log=/dev/null
+          tail -n 40 "$log"
+          R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"; safe=$(echo "$label" | tr ':/@' '___')
+          # A test module that could not import only because the job's runtime bundle was not built is an outside
+          # failure, not a test failure (as ci/run.sh note_parts judges it): those lines are not handed on as a mark.
+          if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest' "$log"; else cat "$log"; fi > "$R/$safe.log"
+          exit $rc
+      - name: The log, for the status job's test-failure mark
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gate-result-macos-${{ strategy.job-index }}-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-results/
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: The bundle, for the index
+        if: matrix.job == 'runtime' && success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: bundle-${{ matrix.target }}-a${{ github.run_attempt }}
+          path: ci/out/${{ matrix.target }}/bundle/
+          retention-days: 2
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: logs-${{ matrix.target }}-${{ matrix.job }}-${{ strategy.job-index }}-a${{ github.run_attempt }}
+          path: |
+            ci/out/${{ matrix.target }}/*.log
+            ci/out/${{ matrix.target }}/*.result
+          retention-days: 14
+          if-no-files-found: ignore
+
   linux:
     name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -160,9 +264,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # three runners: each runs a third of the side-by-side groups
-        # (windows-run.ps1 -PartCount 3), so every test runs once in all; each part is its own row and the stamp needs all
-        part: ["1/3", "2/3", "3/3"]
+        # eight runners: each runs an eighth of the side-by-side groups (windows-run.ps1 -PartCount 8), so every test runs
+        # once in all; each part is its own row and the stamp needs all. Eight, so a part takes about 10 minutes on
+        # GitHub's 4-vCPU Windows runners (three parts took 22 to 26; this repository is public: the minutes are free)
+        part: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
     steps:
       # what the pool's Windows machines had (ci-pool vm/windows-setup.ps1), before any of the commit's code: the CI
       # folders out of Defender's real-time scan (thousands of small files per job: the suites ran ~4x slower without it)
@@ -232,7 +337,7 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
       - name: The bundle, for the index
-        if: matrix.part == '1/3' && success()
+        if: matrix.part == '1/8' && success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bundle-windows-x64-a${{ github.run_attempt }}
@@ -248,86 +353,6 @@ jobs:
             ci/out/windows-x64/*.result
             ci/out/windows-x64/*.txt
             ci/out/windows-x64/failed/
-          retention-days: 14
-          if-no-files-found: ignore
-
-  macos:
-    name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    # GitHub-hosted, Apple silicon (free: this repository is public); macos-x64 runs under Rosetta, as on the release Mac
-    runs-on: macos-15
-    timeout-minutes: 40
-    permissions:
-      contents: read
-    env:
-      # macos-15 has 3 vCPUs (the release Mac 10 or more): fewer suite processes, so the timed tests are not starved
-      CI_SHIM_PROCESSES: "2"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: macos-arm64, job: shim, part: "1/2" }
-          - { target: macos-arm64, job: shim, part: "2/2" }
-          - { target: macos-arm64, job: runtime }
-          - { target: macos-x64, job: shim, part: "1/2" }
-          - { target: macos-x64, job: shim, part: "2/2" }
-          - { target: macos-x64, job: runtime }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          clean: true
-          persist-credentials: false
-      - name: Rosetta, for macos-x64 (arch -x86_64)
-        if: matrix.target == 'macos-x64'
-        run: |
-          arch -x86_64 /usr/bin/true 2>/dev/null || sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
-          arch -x86_64 /usr/bin/uname -m
-      - name: ci/run.sh ${{ matrix.target }}
-        env:
-          CI_JOBS: ${{ matrix.job }}
-          CI_SHIM_PART: ${{ matrix.part }}
-        run: |
-          # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
-          # job reads it from GitHub Actions); the log goes to that job as an artifact, only for the test-failure mark.
-          # This job's records stay in its own temporary folder.
-          export THEODORE_CI_LOGS="$RUNNER_TEMP/ci-logs"; mkdir -p "$THEODORE_CI_LOGS"
-          if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
-          label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
-          # the log each job writes (ci/run.sh job_log)
-          case "${{ matrix.target }}/${{ matrix.job }}" in
-            network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
-            *) log="ci/out/${{ matrix.target }}/${{ matrix.job }}.log" ;;
-          esac
-          [ -f "$log" ] || log=/dev/null
-          tail -n 40 "$log"
-          R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"; safe=$(echo "$label" | tr ':/@' '___')
-          # A test module that could not import only because the job's runtime bundle was not built is an outside
-          # failure, not a test failure (as ci/run.sh note_parts judges it): those lines are not handed on as a mark.
-          if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest' "$log"; else cat "$log"; fi > "$R/$safe.log"
-          exit $rc
-      - name: The log, for the status job's test-failure mark
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: gate-result-macos-${{ strategy.job-index }}-a${{ github.run_attempt }}
-          path: ${{ runner.temp }}/gate-results/
-          retention-days: 14
-          if-no-files-found: ignore
-      - name: The bundle, for the index
-        if: matrix.job == 'runtime' && success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: bundle-${{ matrix.target }}-a${{ github.run_attempt }}
-          path: ci/out/${{ matrix.target }}/bundle/
-          retention-days: 2
-      - name: Keep the logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: logs-${{ matrix.target }}-${{ matrix.job }}-${{ strategy.job-index }}-a${{ github.run_attempt }}
-          path: |
-            ci/out/${{ matrix.target }}/*.log
-            ci/out/${{ matrix.target }}/*.result
           retention-days: 14
           if-no-files-found: ignore
 

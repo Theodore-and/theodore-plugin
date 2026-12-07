@@ -169,7 +169,7 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   # standing machine): a container that goes past it is killed by name, never another job's (CI of 0.5.10, 3 Dec: an
   # emulated linux/amd64 container ran 88 minutes to the lane's 5400 s deadline, holding the shared lock).
   secs=${CI_CONTAINER_SECONDS:-1800}; cname="theodore-ci-$$-$name-$(date +%s)"
-  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 \
+  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 -e THEODORE_CI_HOSTED="${THEODORE_CI_HOSTED:-}" \
     -e CI_NAME="$name" -e PYTHONDONTWRITEBYTECODE=1 -w /repo "$image" sh -c "$script" &
   dpid=$!
   ( sleep "$secs"; docker kill "$cname" >/dev/null 2>&1 && say "$name: its container was killed at its deadline ($secs s)" ) &
@@ -556,8 +556,8 @@ REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim
 #               macos-x64-* (GitHub's macos-15 runners; macos-x64 under Rosetta), and the gate's index from all five
 # The record names the run. CI_POOL=off ignores the gate's statuses; inside the workflow itself they are never read.
 CI_GITHUB_REPO=${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}
-pool_parts_of() { # part: the gate's statuses that make its record (Windows in 3 parts, every other shim job in 2)
-  case "$1" in windows-x64-shim|windows-x64-runtime) echo "$1:1of3 $1:2of3 $1:3of3" ;; *-shim) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
+pool_parts_of() { # part: the gate's statuses that make its record (Windows in 8 parts, every other shim job in 2)
+  case "$1" in windows-x64-shim|windows-x64-runtime) echo "$1:1of8 $1:2of8 $1:3of8 $1:4of8 $1:5of8 $1:6of8 $1:7of8 $1:8of8" ;; *-shim) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
 }
 import_pool() { # sha: the gate's green parts at that commit become per-target records here, its test-failure marks marks
   [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_POOL:-on}" != off ] && [ -f "$ROOT/.github/ci/gate-status.sh" ] || return 0

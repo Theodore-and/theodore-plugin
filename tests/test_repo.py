@@ -376,7 +376,7 @@ class Workflows(unittest.TestCase):
         self.assertIn("status", jobs)
         self.assertNotIn("wake", jobs)
         self.assertNotRegex(jobs_text, r"theodore-(controller|linux|windows|perf)|ci-wake", "no machine of the retired pool")
-        hosted = {"ubuntu-24.04", "ubuntu-24.04-arm", "windows-2022", "macos-15"}
+        hosted = {"ubuntu-24.04", "ubuntu-24.04-arm", "windows-2022", "macos-15", "macos-15-intel"}
         self.assertEqual(set(re.findall(r", runner: ([\w.-]+)", jobs_text)) - hosted, set(), "matrix runners are GitHub-hosted")
         for name, body in jobs.items():
             runs_on = re.search(r"^    runs-on: (.+)$", body, re.M).group(1)

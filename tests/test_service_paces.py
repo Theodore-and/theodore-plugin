@@ -47,7 +47,9 @@ class TheTimers(unittest.TestCase):
             job[2] = now + 3600.0
         self.assertEqual(clock.next_wait(), timers.MOST_WAIT_S)
         clock._jobs[0][2] = now + 2.0
-        self.assertLessEqual(clock.next_wait(), 2.0)
+        # (now + 2.0) - a later now: both reads in one Windows clock tick give 2.000000000000057 (hosted windows-2022,
+        # 7 Dec 2026), as above
+        self.assertLessEqual(clock.next_wait(), 2.0 + 1e-9)
         self.assertGreater(clock.next_wait(), 1.0)
         clock._jobs[0][2] = now - 1.0
         self.assertEqual(clock.next_wait(), 0.05)

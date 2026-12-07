@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines, wait_until
+from support import wall_bound, populate_work, keep_on_failure, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, pack_zip, status_lines, wait_until
 
 STABLE = "theodore.cmd" if IS_WINDOWS else "theodore"
 # An assistant runs the installer: Claude Code sets its session's id for the commands it runs (a person's terminal has
@@ -341,7 +341,7 @@ class Installer(unittest.TestCase):
         installer.write_bytes(source)
         began = time.monotonic()
         result = self.install(installer=installer)
-        self.assertLess(time.monotonic() - began, 40)
+        self.assertLess(time.monotonic() - began, wall_bound(40))
         self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
         self.assertIn("cause TIMEOUT", status_lines(result.stdout)[0])
         self.assertTrue(any(r["path"] == f"/dl/{python_key}" for r in self.api.requests))

@@ -24,7 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import FakeApi  # noqa: E402
+from support import FakeApi, wall_bound  # noqa: E402
 from test_hardening import client_home  # noqa: E402
 
 from theodore_client import account, cli, conversations, core, credentials, install, usage  # noqa: E402
@@ -578,7 +578,7 @@ class TheHookLine(unittest.TestCase):
                     self.assert_decision(payload, allow, timeout=5)
                     times.append(time.perf_counter() - begun)
                 # Git Bash on Windows starts and parses more slowly (pool, 5 Dec: 0.45 s median for the worst shape).
-                self.assertLess(statistics.median(times), 1.0 if IS_WINDOWS else 0.3)
+                self.assertLess(statistics.median(times), wall_bound(1.0 if IS_WINDOWS else 0.3))
 
     def test_pre_tool_use_returns_without_reading_in_non_bash_shells(self):
         shells = [("dash", []), ("zsh", ["--emulate", "sh"])]
@@ -654,7 +654,7 @@ class TheHookLine(unittest.TestCase):
             self.assert_workspace_decision(payload, allow, shell=[shell])
             large_times.append(time.perf_counter() - begun)
         small, large = statistics.median(small_times), statistics.median(large_times)
-        bound = min(3.0, multiple * small + allowance)
+        bound = wall_bound(min(3.0, multiple * small + allowance))
         timings = (f"workspace {label}, {shell}: median {large * 1000:.1f} ms ({len(payload)} bytes), "
                    f"baseline {small * 1000:.1f} ms ({len(baseline)} bytes), bound {bound * 1000:.1f} ms "
                    "(11 pairs, shell start included)")
@@ -826,7 +826,7 @@ class TheHookLine(unittest.TestCase):
             ):
                 with self.subTest(label=label, root=root):
                     median = self.time_workspace_decision(label, self.workspace_payload(path=path), False)
-                    self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
+                    self.assertLess(median, wall_bound(1.0 if IS_WINDOWS else 0.3))
 
     def test_workspace_allows_raw_utf8_in_edit_content_and_paths(self):
         for name, new_string in (("project", "Title — “مرحبا” €"), ("عرض — Café", "Title")):
@@ -885,7 +885,7 @@ class TheHookLine(unittest.TestCase):
                                          old_string='const title = "Theodore";\n' * 8,
                                          new_string='const title = "Draft";\n' * 8)
         median = self.time_workspace_decision("managed Edit", payload, True, reason="a file in a Theodore workspace")
-        self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
+        self.assertLess(median, wall_bound(1.0 if IS_WINDOWS else 0.3))
 
     def test_workspace_rejects_other_roots_tools_and_unsafe_paths(self):
         work = self.work.as_posix()
@@ -936,7 +936,7 @@ class TheHookLine(unittest.TestCase):
                     self.assert_workspace_decision(payload, True, THEODORE_HOME=str(home))
                 else:
                     median = self.time_workspace_decision("symlink above home", payload, False, THEODORE_HOME=str(home))
-                    self.assertLess(median, 0.15)
+                    self.assertLess(median, wall_bound(0.15))
 
     def test_workspace_rejects_malformed_and_ambiguous_input(self):
         valid = self.workspace_payload()
@@ -1037,7 +1037,7 @@ class TheHookLine(unittest.TestCase):
             median = statistics.median(samples)
             print(f"\nworkspace Edit ({len(payload)} bytes), {shell}: median {median * 1000:.1f} ms "
                   "(25 runs, shell start included)", file=sys.stderr)
-            self.assertLess(median, 1.0 if IS_WINDOWS else 0.3)
+            self.assertLess(median, wall_bound(1.0 if IS_WINDOWS else 0.3))
 
     def test_workspace_escape_heavy_edit_and_write_timing(self):
         sizes = (65536,) if IS_WINDOWS else (2048, 16384, 65536)
@@ -1068,7 +1068,7 @@ class TheHookLine(unittest.TestCase):
             times.append(time.perf_counter() - begun)
         times.sort()
         print(f"\nprompt hook, sharing off: median {times[10] * 1000:.1f} ms (shell start included)", file=sys.stderr)
-        self.assertLess(times[10], 0.5)
+        self.assertLess(times[10], wall_bound(0.5))
         self.assertFalse(self.started.exists())
 
     def test_off_it_looks_up_no_program_on_path(self):
@@ -1149,7 +1149,7 @@ class TheHookLine(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), event)
         print(f"\nan unreachable share in PATH and HOME: echo {echo * 1000:.0f} ms, hooks {', '.join(f'{t * 1000:.0f}' for t in times)} ms",
               file=sys.stderr)
-        self.assertLess(max(times), echo + 3.0)
+        self.assertLess(max(times), echo + wall_bound(3.0))
         self.assertFalse(self.started.exists())
 
     @unittest.skipUnless(IS_WINDOWS, "Git Bash")
@@ -1164,7 +1164,7 @@ class TheHookLine(unittest.TestCase):
         took, done = self.timed(hook, **theodore, **self.dead_home_and_path())
         print(f"\nsession-start, HOME and PATH on an unreachable share: {took * 1000:.0f} ms (echo {echo * 1000:.0f} ms)", file=sys.stderr)
         self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
-        self.assertLess(took, echo + 8.0)
+        self.assertLess(took, echo + wall_bound(8.0))
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
+from support import wall_bound, populate_work, keep_on_failure, cmd_command, RUNTIME_ID, IS_WINDOWS, ROOT, FakeApi, Sandbox, engine_zip, fake_runtime_parts, pack_zip, status_lines
 
 
 def closed_port() -> int:
@@ -254,7 +254,7 @@ class WindowsShells(LauncherCase):
         self.addCleanup(setattr, self.api, "dl_delay", 0.0)
         started = time.monotonic()
         result = fresh.run_launcher("version", env={"THEODORE_TEST_STARTER": "wmic", "THEODORE_BOOTSTRAP_WAIT": "2"}, timeout=120)
-        self.assertLess(time.monotonic() - started, 25, "the caller did not wait for the download")
+        self.assertLess(time.monotonic() - started, wall_bound(25), "the caller did not wait for the download")
         self.assertEqual(result.returncode, 67, result.stdout + result.stderr)
         self.api.dl_delay = 0.0
         fresh.wait_jobs(120)
