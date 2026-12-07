@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module> (Windows' groups)
 from fake_api import b64u, iso, public_key, sign
 from service_support import install_engine, make_runtime
 from theodore_client import __version__, account, api, cli, commands, core, credentials, device, install, mcp, usage

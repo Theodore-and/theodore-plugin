@@ -239,8 +239,7 @@ class PoolRecords(unittest.TestCase):
     setUp, write, release, git, commit = Plan.setUp, Plan.write, Plan.release, Plan.git, Plan.commit
     POOL = ["secrets-scan", "network-job", "archives-build", "index-build", "linux-arm64-runtime", "linux-x64-runtime",
             "linux-arm64-shim:1of2", "linux-arm64-shim:2of2", "linux-x64-shim:1of2", "linux-x64-shim:2of2",
-            "windows-x64-shim:1of3", "windows-x64-shim:2of3", "windows-x64-shim:3of3",
-            "windows-x64-runtime:1of3", "windows-x64-runtime:2of3", "windows-x64-runtime:3of3"]
+            *(f"windows-x64-{job}:{k}of8" for job in ("shim", "runtime") for k in range(1, 9))]
     MAC = ["macos-arm64-shim", "macos-arm64-runtime", "macos-x64-shim", "macos-x64-runtime"]
     SLUG = "Theodore-and/theodore-plugin"
 
@@ -317,7 +316,7 @@ class PoolRecords(unittest.TestCase):
         self.assertIn("GitHub Actions gate", (self.logs / "green" / "plugin-parts" / self.sha / "linux-x64-shim").read_text())
 
     def test_one_part_of_a_split_row_missing_is_not_green(self):
-        self.prepare({p: c for p, c in self.all().items() if not p.startswith("windows-x64-") or p.endswith("1of3")})
+        self.prepare({p: c for p, c in self.all().items() if not p.startswith("windows-x64-") or p.endswith("1of8")})
         self.mac_records()
         done = self.require()
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)

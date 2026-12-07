@@ -350,7 +350,7 @@ class Workflows(unittest.TestCase):
     def test_no_hosted_workflow_starts_on_push_or_pull_request(self):
         for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
             if workflow.name in ("gate.yml", "gate-jobs.yml"):
-                continue  # the self-hosted gate: test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool
+                continue  # the gate: test_the_gate_keeps_fork_code_and_tokens_away_from_its_runners
             text = workflow.read_text()
             on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
             self.assertTrue(all("self-hosted" not in r for r in re.findall(r"^\s+runs-on:\s*(.+)$", text, re.M)), workflow.name)
@@ -359,10 +359,12 @@ class Workflows(unittest.TestCase):
             self.assertNotIn("pull_request", on, workflow.name)
             self.assertNotIn("schedule", on, workflow.name)
 
-    def test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool(self):
+    def test_the_gate_keeps_fork_code_and_tokens_away_from_its_runners(self):
         """This repository is public. The gate (gate.yml) starts on a push or by hand and only calls gate-jobs.yml at
-        main, the one workflow the runner group admits; every job there runs only for a push or by hand (a fork's pull
-        request that calls it gets none); no job that checks out the commit holds a token that can post a status."""
+        main; every job there runs only for a push or by hand (a fork's pull request that calls it gets none); no job
+        that checks out the commit holds a token that can post a status. Every job runs on a GitHub-hosted runner (macOS
+        included: free for a public repository), none on a self-hosted machine; no job names a machine of the retired
+        Azure pool."""
         gate = (ROOT / ".github" / "workflows" / "gate.yml").read_text()
         on = gate.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(sorted(re.findall(r"^  (\w+):", on, re.M)), ["push", "workflow_dispatch"])
@@ -372,7 +374,13 @@ class Workflows(unittest.TestCase):
         self.assertEqual(jobs_text.split("\non:\n", 1)[1].split("\n\n", 1)[0].split(), ["workflow_call:"])
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", jobs_text.split("\njobs:\n", 1)[1], re.M | re.S))
         self.assertIn("status", jobs)
+        self.assertNotIn("wake", jobs)
+        self.assertNotRegex(jobs_text, r"theodore-(controller|linux|windows|perf)|ci-wake", "no machine of the retired pool")
+        hosted = {"ubuntu-24.04", "ubuntu-24.04-arm", "windows-2022", "macos-15", "macos-15-intel"}
+        self.assertEqual(set(re.findall(r", runner: ([\w.-]+)", jobs_text)) - hosted, set(), "matrix runners are GitHub-hosted")
         for name, body in jobs.items():
+            runs_on = re.search(r"^    runs-on: (.+)$", body, re.M).group(1)
+            self.assertIn(runs_on, hosted | {"${{ matrix.runner }}"}, name)
             cond = re.search(r"^    if: (.+)$", body, re.M)
             self.assertTrue(cond and "github.event_name == 'push' || github.event_name == 'workflow_dispatch'" in cond.group(1), name)
             self.assertIn("    permissions:\n", body, name)
@@ -383,9 +391,9 @@ class Workflows(unittest.TestCase):
             if checkouts:
                 self.assertNotIn("github.token", body, name)
                 self.assertNotIn("statuses:", body, name)
-                self.assertNotIn("theodore-controller", body, name + ": the commit's code never runs on the controller")
-            elif name != "wake":
+            else:
                 self.assertEqual(name, "status", "only the status job posts")
+                self.assertNotIn("self-hosted", body, "the status job runs on a GitHub-hosted runner of its own")
         # the variables ci/run.sh reads (CI_JOBS splits shim from runtime), and no PowerShell variable spelled twice
         # in different case: PowerShell names ignore case, so a loop's $r would overwrite the results folder's $R
         self.assertEqual(len(re.findall(r"^ +CI_JOBS: ", jobs_text, re.M)), 2)
@@ -1428,7 +1436,9 @@ class StampFromParts(unittest.TestCase):
 
     def stamp(self):
         return subprocess.run(["sh", str(self.repo / "ci" / "run.sh"), "stamp"], capture_output=True, text=True,
-                              env={**os.environ, "THEODORE_CI_LOGS": str(self.logs)}, timeout=60)
+                              # the overload line of a Mac with 8 cores (ci/run.sh: 3 x hw.ncpu), not of the machine
+                              # the suite runs on (GitHub's macos-15 has 3: 9.8 would be overloaded there)
+                              env={**os.environ, "THEODORE_CI_LOGS": str(self.logs), "CI_OVERLOAD": "24"}, timeout=60)
 
     def test_an_outside_failure_rerun_alone_completes_the_stamp_and_a_test_failure_never_does(self):
         for part in self.PARTS:

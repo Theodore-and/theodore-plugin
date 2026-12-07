@@ -1,8 +1,9 @@
 # The plugin's gate, started by a push to gate/**, release/** or main (push a candidate: git push origin
 # <sha>:refs/heads/gate/<name>) or by hand (workflow_dispatch); never by a pull request. Its jobs are gate-jobs.yml as it
-# is on main (a reusable workflow at a fixed ref): the runner group theodore-ci admits only that workflow at that ref
-# (selected workflows), so no other workflow, branch or fork reaches the pool's machines. A change to gate-jobs.yml takes
-# effect once it is on main. What it runs and records: gate-jobs.yml.
+# is on main (a reusable workflow at a fixed ref), on GitHub-hosted runners (a fresh VM per job) and, for the macOS rows,
+# the release Mac, whose runner group theodore-ci admits only that workflow at that ref. A run counts for the stamp only
+# when its gate.yml is one main has had and it called gate-jobs.yml at main (.github/ci/gate-status.sh).
+# A change to gate-jobs.yml takes effect once it is on main. What it runs and records: gate-jobs.yml.
 name: gate
 
 on:

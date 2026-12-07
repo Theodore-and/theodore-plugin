@@ -1,6 +1,6 @@
 #!/bin/sh
 # The local runner: every check of this repository, per platform, from one Mac. The GitHub Actions gate
-# (.github/workflows/gate.yml, on a push to gate/**, release/** or main) runs the same targets on the cloud pool, off this
+# (.github/workflows/gate.yml, on a push to gate/**, release/** or main) runs the same targets on GitHub-hosted runners, off this
 # Mac, and its per-row commit statuses count as this runner's records (import_pool, require).
 #
 #   ci/run.sh macos-arm64              natively
@@ -169,7 +169,7 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   # standing machine): a container that goes past it is killed by name, never another job's (CI of 0.5.10, 3 Dec: an
   # emulated linux/amd64 container ran 88 minutes to the lane's 5400 s deadline, holding the shared lock).
   secs=${CI_CONTAINER_SECONDS:-1800}; cname="theodore-ci-$$-$name-$(date +%s)"
-  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 \
+  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 -e THEODORE_CI_HOSTED="${THEODORE_CI_HOSTED:-}" \
     -e CI_NAME="$name" -e PYTHONDONTWRITEBYTECODE=1 -w /repo "$image" sh -c "$script" &
   dpid=$!
   ( sleep "$secs"; docker kill "$cname" >/dev/null 2>&1 && say "$name: its container was killed at its deadline ($secs s)" ) &
@@ -548,18 +548,16 @@ record() {
 # pass at that commit counts: a test failure needs its fix and a new commit. The stamp is written when every
 # required job has a green record and none is marked.
 REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime windows-x64-shim windows-x64-runtime linux-x64-shim linux-x64-runtime linux-arm64-shim linux-arm64-runtime network-job archives-build"
-# The GitHub Actions gate (.github/workflows/gate.yml) runs the rows on the cloud pool, off this Mac, and posts a commit
+# The GitHub Actions gate (.github/workflows/gate.yml) runs the rows on GitHub-hosted runners, off this Mac, and posts a commit
 # status per part (gate/plugin/<part>, split as the workflow splits them; gate/plugin/testfail/<part> marks a test
 # failure). Those statuses are taken here as per-target records of the commit (import_pool), so a release check no
 # longer depends on this Mac's sessions for the pool's rows:
-#   pool rows   secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-*
-#   Mac rows    macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime: run here (ci/run.sh macos-arm64,
-#               ci/run.sh macos-x64 at the commit) until the release Mac is the gate's runner (GATE_MACOS=on); then
-#               they come from the gate's statuses too
+#   every row: secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-* macos-arm64-* and
+#               macos-x64-* (GitHub's macos-15 runners; macos-x64 under Rosetta), and the gate's index from all five
 # The record names the run. CI_POOL=off ignores the gate's statuses; inside the workflow itself they are never read.
 CI_GITHUB_REPO=${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}
-pool_parts_of() { # part: the gate's statuses that make its record (Windows in 3 parts, every other shim job in 2)
-  case "$1" in windows-x64-shim|windows-x64-runtime) echo "$1:1of3 $1:2of3 $1:3of3" ;; *-shim) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
+pool_parts_of() { # part: the gate's statuses that make its record (Windows in 8 parts, every other shim job in 2)
+  case "$1" in windows-x64-shim|windows-x64-runtime) echo "$1:1of8 $1:2of8 $1:3of8 $1:4of8 $1:5of8 $1:6of8 $1:7of8 $1:8of8" ;; *-shim) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
 }
 import_pool() { # sha: the gate's green parts at that commit become per-target records here, its test-failure marks marks
   [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_POOL:-on}" != off ] && [ -f "$ROOT/.github/ci/gate-status.sh" ] || return 0
@@ -731,7 +729,7 @@ require() {
   fi
   # The gate's rows at that commit with this Mac's own records of the others (the macOS rows until the Mac is its runner)
   if stamp_from_parts "$sha" >&2 && [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
-  echo "no green check for $sha: push it to gate/<name> (the GitHub Actions gate: every row but the macOS ones on the pool), then run ci/run.sh macos-arm64 and ci/run.sh macos-x64 at that commit here; or ci/run.sh all --azure (stamps in $LOGS/green/plugin/)" >&2; exit 1
+  echo "no green check for $sha: push it to gate/<name> (the GitHub Actions gate: every row but the macOS ones on GitHub-hosted runners), then run ci/run.sh macos-arm64 and ci/run.sh macos-x64 at that commit here; or ci/run.sh all --azure (stamps in $LOGS/green/plugin/)" >&2; exit 1
 }
 
 # --- which checks a commit needs: one table ---------------------------------------------------------------------------

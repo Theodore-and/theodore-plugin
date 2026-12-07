@@ -678,7 +678,6 @@ class BatchProxyPolicy(unittest.TestCase):
         # Rig proof, 5 Dec 2026: the line that starts the PowerShell resolver was outer-quoted, which left the
         # script's parentheses bare when cmd parsed the `for`: "'-NoLogo was unexpected at this time." ended
         # install.cmd (exit 255) whenever a policy was found. The review fixture had replaced this line.
-        import winreg
         for source in self.SOURCES[1:3]:
             text = source.read_text(encoding="utf-8").replace("\r\n", "\n")
             start = text.index("\n:proxy_route\n") + 1
@@ -686,36 +685,47 @@ class BatchProxyPolicy(unittest.TestCase):
             scripts = text[text.index("\nrem --- attached PowerShell:"):]
             key = rf"Software\TheodoreProxyResolverTest-{os.getpid()}"
             labels = labels.replace(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings", "HKCU\\" + key)
-            script = ('@echo off\nsetlocal DisableDelayedExpansion\nset "SYS32=%SystemRoot%\\System32"\n'
-                      'set "SELF=%~f0"\n'
-                      'call :proxy_route "https://theodore.invalid/file"\n'
-                      'echo STATUS=[%PX_STATUS%] ROUTE=[%PX_ROUTE%]\nexit /b 0\n' + labels + scripts)
-            with self.subTest(source=source.name), tempfile.TemporaryDirectory() as temp:
-                try:
-                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as root:
-                        winreg.SetValueEx(root, "ProxyEnable", 0, winreg.REG_DWORD, 1)    # a policy: the resolver runs
-                    work = Path(temp, "Theodore-install [اختبار]")
-                    work.mkdir()
-                    batch = work / "resolver.cmd"
-                    batch.write_bytes(script.replace("\n", "\r\n").encode("ascii"))
-                    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
-                    # The resolver reads this computer's own WinHTTP settings, not the scratch key, and a Windows
-                    # account detects proxies automatically by default, so every run asked the network for WPAD (DHCP
-                    # and DNS discovery): a CI machine's network decided the answer (release CI, 5 Dec 2026: FAILED
-                    # once, not seen on the Windows test machine, where WPAD answered "none" in 25-90 ms). NO_PROXY
-                    # names the address, which the resolver answers DIRECT before any discovery; the batch line,
-                    # PowerShell, the compiled helper, the watchdog and the answer's parsing all still run.
-                    env.update(NO_PROXY="theodore.invalid", WORK=str(work / "missing"),
-                               LOCALAPPDATA=str(work.parent), PSExecutionPolicyPreference="AllSigned", PX_CODE="exit 96")
-                    result = subprocess.run(support.cmd_command(str(batch)), capture_output=True,
-                                            text=True, timeout=60, env=env)
-                    said = result.stdout + result.stderr
-                    self.assertNotIn("unexpected at this time", said)
-                    self.assertEqual(result.returncode, 0, said)
-                    self.assertIn("STATUS=[DIRECT] ROUTE=[]", result.stdout, said)
-                    self.assertEqual(list(work.glob("*.ps1")), [])
-                finally:
-                    subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)
+            # The resolver's 8.5 s watchdog is for a user's computer; what this test checks is the batch line and the
+            # answer's parsing. On a loaded 4-vCPU hosted runner (7 Dec 2026) the nested PowerShell and its compiled
+            # helper went past it and the answer was FAILED; the watchdog is given 120 s here, and its own kill is
+            # checked below with 1 ms (the same FAILED, every time).
+            watchdog = "if($env:PX_HELPER -eq 'proxy-resolve'){8500}"
+            self.assertIn(watchdog, labels)
+            for limit, expected in (("120000", "STATUS=[DIRECT] ROUTE=[]"), ("1", "STATUS=[FAILED] ROUTE=[]")):
+                self.run_resolver(source, labels.replace(watchdog, watchdog.replace("8500", limit)), scripts, key, expected)
+
+    def run_resolver(self, source, labels, scripts, key, expected):
+        import winreg
+        script = ('@echo off\nsetlocal DisableDelayedExpansion\nset "SYS32=%SystemRoot%\\System32"\n'
+                  'set "SELF=%~f0"\n'
+                  'call :proxy_route "https://theodore.invalid/file"\n'
+                  'echo STATUS=[%PX_STATUS%] ROUTE=[%PX_ROUTE%]\nexit /b 0\n' + labels + scripts)
+        with self.subTest(source=source.name, expected=expected), tempfile.TemporaryDirectory() as temp:
+            try:
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as root:
+                    winreg.SetValueEx(root, "ProxyEnable", 0, winreg.REG_DWORD, 1)    # a policy: the resolver runs
+                work = Path(temp, "Theodore-install [اختبار]")
+                work.mkdir()
+                batch = work / "resolver.cmd"
+                batch.write_bytes(script.replace("\n", "\r\n").encode("ascii"))
+                env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+                # The resolver reads this computer's own WinHTTP settings, not the scratch key, and a Windows
+                # account detects proxies automatically by default, so every run asked the network for WPAD (DHCP
+                # and DNS discovery): a CI machine's network decided the answer (release CI, 5 Dec 2026: FAILED
+                # once, not seen on the Windows test machine, where WPAD answered "none" in 25-90 ms). NO_PROXY
+                # names the address, which the resolver answers DIRECT before any discovery; the batch line,
+                # PowerShell, the compiled helper, the watchdog and the answer's parsing all still run.
+                env.update(NO_PROXY="theodore.invalid", WORK=str(work / "missing"),
+                           LOCALAPPDATA=str(work.parent), PSExecutionPolicyPreference="AllSigned", PX_CODE="exit 96")
+                result = subprocess.run(support.cmd_command(str(batch)), capture_output=True,
+                                        text=True, timeout=180, env=env)
+                said = result.stdout + result.stderr
+                self.assertNotIn("unexpected at this time", said)
+                self.assertEqual(result.returncode, 0, said)
+                self.assertIn(expected, result.stdout, said)
+                self.assertEqual(list(work.glob("*.ps1")), [])
+            finally:
+                subprocess.run(["reg", "delete", "HKCU\\" + key, "/f"], capture_output=True)
 
     @unittest.skipUnless(os.name == "nt", "runs the batch transfer watchdog with Windows PowerShell")
     def test_batch_transfer_returns_child_status_or_watchdog_timeout(self):
