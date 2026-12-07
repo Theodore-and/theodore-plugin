@@ -2,13 +2,14 @@
 # every workflow linted (actionlint, shellcheck), tools/release_stamp.py's tests, plan's FIX 1 refusals and acceptance
 # on a scratch release tag, and stamp-build end to end in dry-run mode (version, stamp, both builds, stamp
 # equivalence, the roll-forward restore commit of FIX 2), each timed. Every publish step is an echo of what it would
-# upload. Started by hand or by a push to a proof/release-dryrun-* branch.
+# upload. Also gate.yml's skip condition (jobs gate-skip-*). Started by hand or by a push to a proof/release-dryrun-*
+# or feat/release-* branch (no pull_request trigger: a push gives the head commit and the pusher the gate reads).
 name: release-dryrun
 
 on:
   workflow_dispatch:
   push:
-    branches: ["proof/release-dryrun-*"]
+    branches: ["proof/release-dryrun-*", "feat/release-*"]
 
 permissions:
   contents: read
@@ -39,13 +40,49 @@ jobs:
           done
           echo "ok"
 
+  # gate.yml's skip condition, exactly (tests/test_release_gates.py holds them equal), with main read as this branch:
+  #   typed: the bot name set to the App's; a person pushing a head commit with a typed Release-Stamp trailer runs
+  #   app:   the pusher read as the bot; the same push is then skipped, as the App's own release push is on main
+  gate-skip-typed-trailer:
+    if: ${{ !(github.event_name == 'push' && github.ref == github.ref && contains(github.event.head_commit.message, 'Release-Stamp:') && 'theodore-release[bot]' != '' && github.actor == 'theodore-release[bot]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "gated (not skipped) for $GITHUB_ACTOR"
+  gate-skip-app-push:
+    if: ${{ !(github.event_name == 'push' && github.ref == github.ref && contains(github.event.head_commit.message, 'Release-Stamp:') && github.actor != '' && github.actor == github.actor) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "gated"
+  gate-skip-verdict:
+    needs: [gate-skip-typed-trailer, gate-skip-app-push]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          TYPED: ${{ needs.gate-skip-typed-trailer.result }}
+          APP: ${{ needs.gate-skip-app-push.result }}
+          TRAILER: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, 'Release-Stamp:') }}
+        run: |
+          echo "head commit carries a Release-Stamp trailer: $TRAILER; pusher $GITHUB_ACTOR; typed: $TYPED; as the App: $APP"
+          if [ "$TRAILER" = true ]; then
+            [ "$TYPED" = success ] || { echo "::error::a trailer typed by $GITHUB_ACTOR (not the App) skipped the gate"; exit 1; }
+            [ "$APP" = skipped ] || { echo "::error::the App's own release push was not skipped"; exit 1; }
+            echo "proved: a typed trailer from a person is gated; the App's push is skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            [ "$TYPED" = success ] && [ "$APP" = success ] || { echo "::error::a push without the trailer skipped the gate"; exit 1; }
+            echo "no trailer on this push: both gated (the trailer case needs a head commit carrying one)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
-      - run: python3 -m unittest -v tests.test_release_stamp 2>&1 | tail -n 25
+      - run: python3 -m unittest -v tests.test_release_stamp tests.test_release_gates 2>&1 | tail -n 40
 
   plan-and-stamp:
     runs-on: ubuntu-24.04
