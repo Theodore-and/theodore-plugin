@@ -1,12 +1,14 @@
 """The shim job's test suite in several processes: what `python -m unittest discover -s tests -v` runs, each test once.
 
-    python ci/par_unittest.py <processes> [--only module ...] [--split module ...] [--part k/n]
+    python ci/par_unittest.py <processes> [--only module ...] [--split module ...] [--part k/n | --part a-b/n]
 
 Every test module under tests/ (test_*.py) is one unit of work (with --only, only the modules named there: the runtime
 job's launcher and installer suites, what `python -m unittest -v tests.<module> ...` runs); a module named with --split
 is listed test by test and
 dealt round-robin into <processes> units of its own (a long module would otherwise be the tail). Units run in a pool of
-<processes> processes, longest first by their module's size, each process with its own TMPDIR, TEMP and TMP (the suites
+<processes> processes, longest first by their module's measured time (ci/test-durations.txt: seconds per module, from
+the gate's logs; a module not in it by its size, at the table's seconds per byte), each process with its own TMPDIR,
+TEMP and TMP (the suites
 already point HOME and the Theodore folders into temporary folders: tests/support.py). The output of every unit is
 printed whole, in a fixed order (by name), after the pool ends, then one line that sums them:
 
@@ -14,11 +16,13 @@ printed whole, in a fixed order (by name), after the pool ends, then one line th
 
 Exit 0 only when every unit exited 0 and the units together ran as many tests as discovery lists (none lost, none twice).
 
---part k/n (1 <= k <= n): the units are dealt into n parts, longest first into the lightest part (by the same sizes), and
-only part k runs: one machine of n. Every machine computes the same deal from the same discovery, so the n parts are
-every unit once. The count check is then the part's own: its units ran as many tests as those units hold. The last line
-names the part and the totals of the whole discovery ("part k/n: ran <t> of the <d> tests discovered"), so the parts'
-counts can be summed against it.
+--part k/n (1 <= k <= n): the units are dealt into n parts, longest first into the lightest part (by the same times), and
+only part k runs: one machine of n (a-b/n: parts a to b, on one machine). Every machine computes the same deal from the
+same discovery, so the n parts are every unit once. With --part, a module named with --split is dealt into <processes>
+units per part (n times as many), so a part holds a share of it the size of its other units. The count check is then the
+part's own: its units ran as many tests as those units hold. The last line names the part and the totals of the whole
+discovery ("part k/n: ran <t> of the <d> tests discovered"), so the parts' counts can be summed against it.
+With Python 3.12 or later each unit prints its tests' durations (unittest --durations 0), for the table.
 """
 from __future__ import annotations
 
@@ -38,8 +42,24 @@ RUNNER = """import os, sys, unittest
 mode, names = sys.argv[1], sys.argv[2:]
 if mode == "discover":
     sys.path.insert(0, os.path.abspath("tests"))
-unittest.main(module=None, argv=["python -m unittest", "-v", *names])
+timed = ["--durations", "0"] if sys.version_info >= (3, 12) else []
+unittest.main(module=None, argv=["python -m unittest", "-v", *timed, *names])
 """
+DURATIONS = ROOT / "ci" / "test-durations.txt"
+
+
+def measured() -> dict[str, float]:
+    """ci/test-durations.txt: <module> <seconds> a line (the gate's measured time of each whole module)."""
+    try:
+        lines = DURATIONS.read_text().splitlines()
+    except OSError:
+        return {}
+    out = {}
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 2 and not line.startswith("#"):
+            out[parts[0]] = float(parts[1])
+    return out
 
 
 def ids(suite):
@@ -59,10 +79,13 @@ def main() -> int:
     rest = iter(args[1:])
     for a in rest:
         if a == "--part":
-            k, n = (int(x) for x in next(rest).split("/"))
-            if not 1 <= k <= n:
-                raise SystemExit(f"par_unittest: --part {k}/{n}: k must be 1 to n")
-            share = (k, n)
+            ks, n = next(rest).split("/")
+            n = int(n)
+            lo, _, hi = ks.partition("-")
+            lo, hi = int(lo), int(hi or lo)
+            if not 1 <= lo <= hi <= n:
+                raise SystemExit(f"par_unittest: --part {ks}/{n}: parts must be 1 to n")
+            share = (set(range(lo, hi + 1)), n, ks)
             cur = None
         elif a in lists:
             cur = a
@@ -88,25 +111,31 @@ def main() -> int:
     def module_of(test_id: str) -> str:
         return test_id[len(prefix):].split(".")[0]
     modules = sorted({module_of(i) for i in discovered})
-    units: list[tuple[str, int, list[str]]] = []
+    sizes = {m: (ROOT / "tests" / f"{m}.py").stat().st_size for m in modules}
+    times = measured()
+    known = [m for m in modules if m in times]
+    per_byte = sum(times[m] for m in known) / max(1, sum(sizes[m] for m in known)) if known else 0.0
+    # a module's weight: its measured seconds, else its size at the table's seconds per byte (no table: its size)
+    weight = {m: times[m] if m in times else (sizes[m] * per_byte if per_byte else float(sizes[m])) for m in modules}
+    pieces = procs * (share[1] if share else 1)
+    units: list[tuple[str, float, list[str]]] = []
     for m in modules:
-        size = (ROOT / "tests" / f"{m}.py").stat().st_size
         names = [i for i in discovered if module_of(i) == m]
         if m in split and len(names) > 1:
-            for k in range(procs):
-                part = names[k::procs]
+            for k in range(pieces):
+                part = names[k::pieces]
                 if part:
-                    units.append((f"{m}#{k}", size // procs, part))
+                    units.append((f"{m}#{k}", weight[m] * len(part) / len(names), part))
         else:
-            units.append((m, size, [f"{prefix}{m}"]))
+            units.append((m, weight[m], [f"{prefix}{m}"]))
     order = sorted(units, key=lambda u: (-u[1], u[0]))
     if share:
-        k, n = share
-        load, mine = [0] * n, []
+        ks, n, _ = share
+        load, mine = [0.0] * n, []
         for u in order:                      # longest first, each into the lightest part (ties: the lower part)
             best = min(range(n), key=lambda i: (load[i], i))
             load[best] += u[1]
-            if best == k - 1:
+            if best + 1 in ks:
                 mine.append(u)
         order = mine
         # what each unit runs: its names, or every test its module's suite holds (a test class a module imports from
@@ -160,7 +189,7 @@ def main() -> int:
     ok = not bad and ran == expected
     if ran != expected:
         print(f"par_unittest: the units ran {ran} tests, {'this part holds' if share else 'discovery lists'} {expected}", flush=True)
-    where = f"part {share[0]}/{share[1]}: ran {ran} of the {len(discovered)} tests discovered; " if share else ""
+    where = f"part {share[2]}/{share[1]}: ran {ran} of the {len(discovered)} tests discovered; " if share else ""
     print(f"par_unittest: {where}{len(out)} units, ran {ran} tests in {wall:.0f} s (wall), failures {fails}, errors {errors}, "
           f"skipped {skipped}: {'OK' if ok else 'FAILED ' + ' '.join(bad)}", flush=True)
     return 0 if ok else 1

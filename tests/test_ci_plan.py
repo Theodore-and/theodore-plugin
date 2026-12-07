@@ -237,9 +237,9 @@ class PoolRecords(unittest.TestCase):
     folder (.github/ci/gh-standin.sh)."""
 
     setUp, write, release, git, commit = Plan.setUp, Plan.write, Plan.release, Plan.git, Plan.commit
-    POOL = ["secrets-scan", "network-job", "archives-build", "index-build", "linux-arm64-runtime", "linux-x64-runtime",
-            "linux-arm64-shim:1of2", "linux-arm64-shim:2of2", "linux-x64-shim:1of2", "linux-x64-shim:2of2",
-            *(f"windows-x64-{job}:{k}of8" for job in ("shim", "runtime") for k in range(1, 9))]
+    # the gate's rows but the macOS ones (this Mac's own records here), as gate-jobs.yml splits them
+    POOL = [p for p in re.search(r"^  REQUIRED_PARTS: \|\n((?:    \S.*\n)+)", (ROOT / ".github" / "workflows" / "gate-jobs.yml")
+            .read_text(encoding="utf-8"), re.M).group(1).split() if not p.startswith("macos-")]
     MAC = ["macos-arm64-shim", "macos-arm64-runtime", "macos-x64-shim", "macos-x64-runtime"]
     SLUG = "Theodore-and/theodore-plugin"
 

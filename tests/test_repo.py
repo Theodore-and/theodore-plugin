@@ -377,7 +377,9 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("wake", jobs)
         self.assertNotRegex(jobs_text, r"theodore-(controller|linux|windows|perf)|ci-wake", "no machine of the retired pool")
         hosted = {"ubuntu-24.04", "ubuntu-24.04-arm", "windows-2022", "macos-15", "macos-15-intel"}
-        self.assertEqual(set(re.findall(r", runner: ([\w.-]+)", jobs_text)) - hosted, set(), "matrix runners are GitHub-hosted")
+        runners = set(re.findall(r'"runner": "([\w.-]+)"', jobs_text))
+        self.assertTrue(runners)
+        self.assertEqual(runners - hosted, set(), "matrix runners are GitHub-hosted")
         for name, body in jobs.items():
             runs_on = re.search(r"^    runs-on: (.+)$", body, re.M).group(1)
             self.assertIn(runs_on, hosted | {"${{ matrix.runner }}"}, name)
@@ -392,8 +394,10 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("github.token", body, name)
                 self.assertNotIn("statuses:", body, name)
             else:
-                self.assertEqual(name, "status", "only the status job posts")
-                self.assertNotIn("self-hosted", body, "the status job runs on a GitHub-hosted runner of its own")
+                self.assertIn(name, ("status", "plan"), "only the status job and the plan job run no checkout")
+                self.assertNotIn("self-hosted", body, "the status and plan jobs run on a GitHub-hosted runner of their own")
+            if name != "status":
+                self.assertNotIn("statuses:", body, name + ": only the status job posts")
         # the variables ci/run.sh reads (CI_JOBS splits shim from runtime), and no PowerShell variable spelled twice
         # in different case: PowerShell names ignore case, so a loop's $r would overwrite the results folder's $R
         self.assertEqual(len(re.findall(r"^ +CI_JOBS: ", jobs_text, re.M)), 2)
@@ -425,6 +429,8 @@ class Workflows(unittest.TestCase):
         script = self._step_script(jobs_text, "Each row from its job's conclusion")
         between = lambda t: t[t.index("# >>> gate rows"):t.index("# <<< gate rows")]
         self.assertEqual(between(script), between((ROOT / ".github" / "ci" / "gate-status.sh").read_text()))
+        # the plan job's copy too (it leaves out the jobs whose rows are reused: gate_reused)
+        self.assertEqual(between(self._step_script(jobs_text, "The jobs to run")), between(script))
         self.assertNotIn(".result", script)
         self.assertIsNone(re.search(r"[\x00-\x08\x0b-\x1f\x7f]", jobs_text), "no control character (YAML refuses the whole file)")
         block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).split()
@@ -489,6 +495,39 @@ class Workflows(unittest.TestCase):
         done = subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status-retry.test.sh"), str(ROOT), "plugin"],
                               capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the status job's lines run on a POSIX controller (bash, jq)")
+    def test_the_gate_reuses_a_row_only_when_its_inputs_are_the_same(self):
+        """A later head reuses a row an earlier run of the gate passed when every input of the row (ROW_INPUTS of main's
+        gate-jobs.yml, and the gate's workflows and .github/ci always) is the same git object at both commits. The shared
+        case list (.github/ci/gate-status-reuse.test.sh, the same in the three repositories) runs the status job: reused
+        when the inputs are the same; refused when one changed, when .github/ci or gate-jobs.yml changed, when the earlier
+        run is not the gate at main or ran another gate-jobs.yml, when that commit marked the row, and when reuse is off."""
+        done = subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status-reuse.test.sh"), str(ROOT), "plugin"],
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_every_row_has_its_job_and_its_inputs_exist(self):
+        """The matrices the plan job hands out name every job of JOB_ROWS (the index aside), each once; every path of
+        ROW_INPUTS is in this repository (a path that is not would compare as absent at both commits: never changed);
+        every row but the secret scan has inputs."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).splitlines()
+        names = [json.loads(l)["name"] for m in ("MATRIX_MACOS", "MATRIX_LINUX", "MATRIX_WINDOWS") for l in block(m)]
+        self.assertEqual(len(names), len(set(names)))
+        rows = dict(l.strip().split("|") for l in block("JOB_ROWS"))
+        self.assertEqual(set(names) | {"index"}, set(rows))
+        inputs = [l.strip().split("|") for l in block("ROW_INPUTS")]
+        tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
+        for pattern, paths in inputs:
+            for p in paths.split():
+                p = p.lstrip("!")
+                self.assertTrue(p == "." or any(f == p or f.startswith(p + "/") for f in tracked), p)
+        import fnmatch
+        for label in (l for labels in rows.values() for l in labels.split()):
+            first = next((paths for pattern, paths in inputs if fnmatch.fnmatchcase(label, pattern)), None)
+            self.assertIsNotNone(first, label)
+            self.assertEqual(first == "", label == "secrets-scan", label)
 
     @unittest.skipIf(os.name == "nt", "the index step runs on a Linux machine (bash, python3)")
     def test_the_index_takes_each_platforms_newest_attempt(self):

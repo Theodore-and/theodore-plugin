@@ -2,8 +2,11 @@
 # secrets-scan, shim and runtime on macos-arm64, macos-x64, windows-x64, linux-x64 and linux-arm64, network-job,
 # archives-build) plus the index, split so the jobs run side by side on GitHub-hosted runners (a fresh VM per job:
 # ubuntu-24.04-arm, ubuntu-24.04, windows-2022, and for the two macOS targets macos-15 (arm64) and macos-15-intel
-# (x64)). Each job runs ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART: one job or one part of
-# the shim suite; ci/windows-run.ps1 -PartIndex/-PartCount on Windows). The record is each job's conclusion, as GitHub
+# (x64)). Each job runs ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART, CI_RUNTIME_PART: one job, or
+# parts of the shim and runtime suites; ci/windows-run.ps1 -PartIndex/-PartCount on Windows). The plan job runs first:
+# it leaves out every job whose rows an earlier run of the gate passed at a commit where the rows' inputs (ROW_INPUTS)
+# are the same git objects, and the status job posts those rows as reused once it has checked that again itself
+# (gate_reused in .github/ci/gate-status.sh). The record is each job's conclusion, as GitHub
 # Actions keeps it: JOB_ROWS names the rows each job decides, and .github/ci/gate-status.sh (ci/run.sh require) reads them
 # from the jobs of a run of the gate at main only. The status job posts them as commit statuses for people to read:
 # gate/plugin/<target>-<job>[:<k>of<n>] per row, gate/plugin/testfail/<...> when its log holds a FAIL or ERROR of a test
@@ -40,28 +43,38 @@ env:
     linux-x64-shim:1of2
     linux-x64-shim:2of2
     linux-x64-runtime
-    windows-x64-shim:1of8
-    windows-x64-shim:2of8
-    windows-x64-shim:3of8
-    windows-x64-shim:4of8
-    windows-x64-shim:5of8
-    windows-x64-shim:6of8
-    windows-x64-shim:7of8
-    windows-x64-shim:8of8
-    windows-x64-runtime:1of8
-    windows-x64-runtime:2of8
-    windows-x64-runtime:3of8
-    windows-x64-runtime:4of8
-    windows-x64-runtime:5of8
-    windows-x64-runtime:6of8
-    windows-x64-runtime:7of8
-    windows-x64-runtime:8of8
-    macos-arm64-shim:1of2
-    macos-arm64-shim:2of2
+    windows-x64-shim:1of12
+    windows-x64-shim:2of12
+    windows-x64-shim:3of12
+    windows-x64-shim:4of12
+    windows-x64-shim:5of12
+    windows-x64-shim:6of12
+    windows-x64-shim:7of12
+    windows-x64-shim:8of12
+    windows-x64-shim:9of12
+    windows-x64-shim:10of12
+    windows-x64-shim:11of12
+    windows-x64-shim:12of12
+    windows-x64-runtime:1of12
+    windows-x64-runtime:2of12
+    windows-x64-runtime:3of12
+    windows-x64-runtime:4of12
+    windows-x64-runtime:5of12
+    windows-x64-runtime:6of12
+    windows-x64-runtime:7of12
+    windows-x64-runtime:8of12
+    windows-x64-runtime:9of12
+    windows-x64-runtime:10of12
+    windows-x64-runtime:11of12
+    windows-x64-runtime:12of12
+    macos-x64-runtime:1of2
+    macos-x64-runtime:2of2
+    macos-x64-shim:1of9
+    macos-x64-shim:2of9
+    macos-x64-shim:3-9of9
     macos-arm64-runtime
-    macos-x64-shim:1of2
-    macos-x64-shim:2of2
-    macos-x64-runtime
+    macos-arm64-shim:1of4
+    macos-arm64-shim:2-4of4
   # Each row's job, by the name GitHub Actions gives it (the caller's job name and " / " left out), and the rows it
   # decides: the status job and .github/ci/gate-status.sh take a row's result from that job's conclusion only.
   JOB_ROWS: |
@@ -74,49 +87,398 @@ env:
     linux-x64 shim 1/2|linux-x64-shim:1of2
     linux-x64 shim 2/2|linux-x64-shim:2of2
     linux-x64 runtime|linux-x64-runtime
-    windows-x64 1/8|windows-x64-shim:1of8 windows-x64-runtime:1of8
-    windows-x64 2/8|windows-x64-shim:2of8 windows-x64-runtime:2of8
-    windows-x64 3/8|windows-x64-shim:3of8 windows-x64-runtime:3of8
-    windows-x64 4/8|windows-x64-shim:4of8 windows-x64-runtime:4of8
-    windows-x64 5/8|windows-x64-shim:5of8 windows-x64-runtime:5of8
-    windows-x64 6/8|windows-x64-shim:6of8 windows-x64-runtime:6of8
-    windows-x64 7/8|windows-x64-shim:7of8 windows-x64-runtime:7of8
-    windows-x64 8/8|windows-x64-shim:8of8 windows-x64-runtime:8of8
-    macos-arm64 shim 1/2|macos-arm64-shim:1of2
-    macos-arm64 shim 2/2|macos-arm64-shim:2of2
-    macos-arm64 runtime|macos-arm64-runtime
-    macos-x64 shim 1/2|macos-x64-shim:1of2
-    macos-x64 shim 2/2|macos-x64-shim:2of2
-    macos-x64 runtime|macos-x64-runtime
+    windows-x64 1/12|windows-x64-shim:1of12 windows-x64-runtime:1of12
+    windows-x64 2/12|windows-x64-shim:2of12 windows-x64-runtime:2of12
+    windows-x64 3/12|windows-x64-shim:3of12 windows-x64-runtime:3of12
+    windows-x64 4/12|windows-x64-shim:4of12 windows-x64-runtime:4of12
+    windows-x64 5/12|windows-x64-shim:5of12 windows-x64-runtime:5of12
+    windows-x64 6/12|windows-x64-shim:6of12 windows-x64-runtime:6of12
+    windows-x64 7/12|windows-x64-shim:7of12 windows-x64-runtime:7of12
+    windows-x64 8/12|windows-x64-shim:8of12 windows-x64-runtime:8of12
+    windows-x64 9/12|windows-x64-shim:9of12 windows-x64-runtime:9of12
+    windows-x64 10/12|windows-x64-shim:10of12 windows-x64-runtime:10of12
+    windows-x64 11/12|windows-x64-shim:11of12 windows-x64-runtime:11of12
+    windows-x64 12/12|windows-x64-shim:12of12 windows-x64-runtime:12of12
+    macos-x64 1/3|macos-x64-runtime:1of2 macos-x64-shim:1of9
+    macos-x64 2/3|macos-x64-runtime:2of2 macos-x64-shim:2of9
+    macos-x64 3/3|macos-x64-shim:3-9of9
+    macos-arm64 1/2|macos-arm64-runtime macos-arm64-shim:1of4
+    macos-arm64 2/2|macos-arm64-shim:2-4of4
     index|index-build
+  # What each row reads, for reuse (gate_reused in .github/ci/gate-status.sh): <label pattern>|<path> ... ("." the whole
+  # tree, "!<path>" an entry left out of it), the first line that matches; the gate's workflows and .github/ci are inputs
+  # of every row besides. A row with no path is never reused: the secret scan reads the whole history, not a tree. The
+  # shim suites read the whole tree (tests/test_repo.py reads the workflows, the README, front, docs ...). The runtime
+  # jobs (the bundle, its smoke test, the launcher and installer suites) and the index read all of it but front, the
+  # other test modules and the files no build or test reads.
+  ROW_INPUTS: |
+    secrets-scan|
+    *-runtime|. !front !tests !CHANGELOG.md !SECURITY.md !THIRD-PARTY-NOTICES.md !.gitleaks.toml !.gitleaksignore tests/support.py tests/fake_api.py tests/front_fake.py tests/service_support.py tests/fixtures tests/test_launcher.py tests/test_installer.py
+    *-runtime:*|. !front !tests !CHANGELOG.md !SECURITY.md !THIRD-PARTY-NOTICES.md !.gitleaks.toml !.gitleaksignore tests/support.py tests/fake_api.py tests/front_fake.py tests/service_support.py tests/fixtures tests/test_launcher.py tests/test_installer.py
+    index-build|. !front !tests !CHANGELOG.md !SECURITY.md !THIRD-PARTY-NOTICES.md !.gitleaks.toml !.gitleaksignore tests/support.py tests/fake_api.py tests/front_fake.py tests/service_support.py tests/fixtures tests/test_launcher.py tests/test_installer.py
+    *|. !.gitleaks.toml !.gitleaksignore
+  # Rows that run together (the plan job: when one of them is not reused, none is): the index reads the bundle every
+  # runtime job of this run built.
+  REUSE_TOGETHER: |
+    index-build *-runtime *-runtime:*
+  # The jobs' matrices, an entry a line (the plan job hands each job its entries but those whose rows are all reused).
+  # name: the job's name in JOB_ROWS; jobs: shim, runtime, or both when not given (ci/run.sh CI_JOBS); shim_part and
+  # runtime_part: CI_SHIM_PART and CI_RUNTIME_PART (k/n, or a-b/n: parts a to b on this machine); bundle: the job that
+  # hands its platform's bundle to the index. macOS: five jobs at a time on this plan, so five, each about the same
+  # length (the parts balanced by ci/test-durations.txt): on each platform one or two build the bundle and run a share
+  # of the runtime suites and of the shim suite, the other runs the rest of the shim suite. GitHub-hosted (free: this
+  # repository is public): macos-arm64 on Apple silicon (macos-15, 3 vCPU), macos-x64 on an Intel machine
+  # (macos-15-intel, 4 vCPU), natively: under Rosetta on the 3 vCPU it took twice as long; processes: one per vCPU.
+  MATRIX_MACOS: |
+    {"name": "macos-x64 1/3", "target": "macos-x64", "runner": "macos-15-intel", "processes": 4, "runtime_part": "1/2", "shim_part": "1/9", "bundle": true}
+    {"name": "macos-x64 2/3", "target": "macos-x64", "runner": "macos-15-intel", "processes": 4, "runtime_part": "2/2", "shim_part": "2/9"}
+    {"name": "macos-x64 3/3", "target": "macos-x64", "runner": "macos-15-intel", "processes": 4, "jobs": "shim", "shim_part": "3-9/9"}
+    {"name": "macos-arm64 1/2", "target": "macos-arm64", "runner": "macos-15", "processes": 3, "shim_part": "1/4", "bundle": true}
+    {"name": "macos-arm64 2/2", "target": "macos-arm64", "runner": "macos-15", "processes": 3, "jobs": "shim", "shim_part": "2-4/4"}
+  MATRIX_LINUX: |
+    {"name": "secrets scan", "target": "secrets", "jobs": "scan", "runner": "ubuntu-24.04-arm", "history": true}
+    {"name": "network job", "target": "network", "jobs": "job", "runner": "ubuntu-24.04-arm"}
+    {"name": "archives build", "target": "archives", "jobs": "build", "runner": "ubuntu-24.04-arm"}
+    {"name": "linux-arm64 shim 1/2", "target": "linux-arm64", "jobs": "shim", "shim_part": "1/2", "runner": "ubuntu-24.04-arm"}
+    {"name": "linux-arm64 shim 2/2", "target": "linux-arm64", "jobs": "shim", "shim_part": "2/2", "runner": "ubuntu-24.04-arm"}
+    {"name": "linux-arm64 runtime", "target": "linux-arm64", "jobs": "runtime", "runner": "ubuntu-24.04-arm", "bundle": true}
+    {"name": "linux-x64 shim 1/2", "target": "linux-x64", "jobs": "shim", "shim_part": "1/2", "runner": "ubuntu-24.04"}
+    {"name": "linux-x64 shim 2/2", "target": "linux-x64", "jobs": "shim", "shim_part": "2/2", "runner": "ubuntu-24.04"}
+    {"name": "linux-x64 runtime", "target": "linux-x64", "jobs": "runtime", "runner": "ubuntu-24.04", "bundle": true}
+  # twelve runners: each runs a twelfth of the side-by-side groups (windows-run.ps1 -PartCount 12), so every test runs
+  # once in all; each part is its own row and the stamp needs all (eight parts took 6 to 13 minutes on GitHub's 4-vCPU
+  # Windows runners, each with about 3 minutes of its own to build the bundle; this repository is public: free minutes)
+  MATRIX_WINDOWS: |
+    {"name": "windows-x64 1/12", "part": "1/12", "bundle": true}
+    {"name": "windows-x64 2/12", "part": "2/12"}
+    {"name": "windows-x64 3/12", "part": "3/12"}
+    {"name": "windows-x64 4/12", "part": "4/12"}
+    {"name": "windows-x64 5/12", "part": "5/12"}
+    {"name": "windows-x64 6/12", "part": "6/12"}
+    {"name": "windows-x64 7/12", "part": "7/12"}
+    {"name": "windows-x64 8/12", "part": "8/12"}
+    {"name": "windows-x64 9/12", "part": "9/12"}
+    {"name": "windows-x64 10/12", "part": "10/12"}
+    {"name": "windows-x64 11/12", "part": "11/12"}
+    {"name": "windows-x64 12/12", "part": "12/12"}
 
 jobs:
-  macos:
-    name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
+  plan:
+    name: plan
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    # GitHub-hosted (free: this repository is public): macos-arm64 on Apple silicon (macos-15, 3 vCPU), macos-x64 on an
-    # Intel machine (macos-15-intel, 4 vCPU), natively: under Rosetta on the 3 vCPU it took twice as long
+    # Which jobs run: every job, but those whose rows an earlier run of the gate passed at a commit where every input of
+    # the rows is the same (ROW_INPUTS; gate_reused). It only leaves jobs out: a row's result is still its own job's
+    # conclusion, or a reuse that the status job checks again by itself before it posts it. A GitHub-hosted runner of
+    # its own, no checkout (none of the commit's code runs here), a token that can read and post nothing else.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      macos: ${{ steps.plan.outputs.macos }}
+      macos_n: ${{ steps.plan.outputs.macos_n }}
+      linux: ${{ steps.plan.outputs.linux }}
+      linux_n: ${{ steps.plan.outputs.linux_n }}
+      windows: ${{ steps.plan.outputs.windows }}
+      windows_n: ${{ steps.plan.outputs.windows_n }}
+      index: ${{ steps.plan.outputs.index }}
+    steps:
+      - name: The jobs to run (the rows reused from an earlier run left out)
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # "off": no row is reused, every job runs
+          GATE_REUSE: ${{ vars.GATE_REUSE }}
+          PLAN_MATRICES: macos linux windows
+        run: |
+          set -uo pipefail
+          # >>> gate rows: the same lines in gate-jobs.yml (its status job; the engine's native base fetches too), compared by a test
+          GATE_WORKFLOW=.github/workflows/gate.yml
+          JOBS_FILE=.github/workflows/gate-jobs.yml
+          TESTFAILED='^[[:space:]]+[0-9]+ failed( |$)|Tests? +[0-9]+ failed|Test Files +[0-9]+ failed|^# fail [1-9]|^(FAIL|ERROR): test|^FAILED tests/|[0-9]+ failed[,;]? .*passed|=+ .*[0-9]+ failed'
+          GR_MAIN_BLOBS= GR_BAD=
+          # Every read of GitHub's API goes through gr_api, a bounded retry: a 5xx answer or a network error is tried again, at
+          # most 5 tries in all, after GR_API_WAITS seconds (3 6 12 24: 45 s of waiting, about 2 minutes at most with the reads);
+          # a 4xx answer, or any other error, fails at once. Each try reads the whole answer (every page) afresh and stands alone:
+          # a try that fails is thrown away whole, never merged with another. After the last try the read fails, so whatever
+          # needed it is not green (it fails closed). Seen 7 Dec 2026: a run's job list answered HTTP 502 in 4 reads of 5.
+          GR_NETWORK='error connecting to|dial tcp|i/o timeout|connection reset|connection refused|TLS handshake|unexpected EOF|no such host|timeout awaiting'
+          gr_api() { # <gh api arguments>: gh api's answer, read in full, with the retry above
+            local out err wait a ep=
+            for a in "$@"; do case "$a" in repos/*) ep=$a ;; esac; done
+            err=$(mktemp) || return 1
+            for wait in ${GR_API_WAITS:-3 6 12 24} last; do
+              if out=$(gh api "$@" 2>"$err"); then rm -f "$err"; [ -z "$out" ] || printf '%s\n' "$out"; return 0; fi
+              cat "$err" >&2
+              if [ "$wait" != last ] && { grep -Eq 'HTTP 5[0-9][0-9]' "$err" \
+                  || { ! grep -Eq 'HTTP [0-9][0-9][0-9]' "$err" && grep -Eiq "$GR_NETWORK" "$err"; }; }; then
+                echo "gate-status: gh api $ep: tried again in $wait s" >&2; sleep "$wait"; continue
+              fi
+              break
+            done
+            rm -f "$err"; return 1
+          }
+          gr_block() { # <name>: the lines of the env block `<name>: |` of the gate-jobs.yml on stdin
+            awk -v k="  $1: |" '$0 == k { on = 1; next } on && !/^    [^ ]/ { on = 0 } on { sub(/^ +/, ""); print }'
+          }
+          gr_jobs_file() { # <owner/repo> <ref>: gate-jobs.yml at <ref>
+            gr_api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/$JOBS_FILE?ref=$2"
+          }
+          gr_main_blobs() { # <owner/repo>: every blob gate.yml has had on main, a line each (exit 1 when none is readable)
+            local c b out=
+            for c in $(gr_api --paginate "repos/$1/commits?sha=main&path=$GATE_WORKFLOW&per_page=100" --jq '.[].sha'); do
+              b=$(gr_api "repos/$1/contents/$GATE_WORKFLOW?ref=$c" --jq .sha 2>/dev/null) && [ -n "$b" ] && out="$out$b"$'\n'
+            done
+            [ -n "$out" ] && printf '%s' "$out"
+          }
+          gr_run() { # <owner/repo> <run id> <sha>: when the run is the gate's, print the commit of the gate-jobs.yml it ran
+            local slug=$1 id=$2 sha=$3 got path head event jobs_sha blob
+            case " $GR_BAD " in *" $id "*) return 1 ;; esac
+            got=$(gr_api "repos/$slug/actions/runs/$id" --jq '[.path, .head_sha, .event, ([.referenced_workflows[]?
+              | select((.path | startswith("'"$slug/$JOBS_FILE"'@")) and .ref == "refs/heads/main") | .sha][0] // "")] | @tsv') || return 1
+            IFS=$'\t' read -r path head event jobs_sha <<< "$got"
+            if [ "$path" = "$GATE_WORKFLOW" ] && [ "$head" = "$sha" ] && { [ "$event" = push ] || [ "$event" = workflow_dispatch ]; } \
+                && [ -n "$jobs_sha" ]; then
+              # gate.yml at <sha> is a file main has had (main is the trust root): a commit cannot add a job of its own (on a
+              # hosted runner, say) to the run, and a later edit of gate.yml on main leaves the commits gated before it gated
+              [ -n "$GR_MAIN_BLOBS" ] || GR_MAIN_BLOBS=$(gr_main_blobs "$slug") || return 1
+              blob=$(gr_api "repos/$slug/contents/$GATE_WORKFLOW?ref=$sha" --jq .sha) || return 1
+              if [ -n "$blob" ] && printf '%s\n' "$GR_MAIN_BLOBS" | grep -xF -- "$blob" >/dev/null; then echo "$jobs_sha"; return 0; fi
+            fi
+            GR_BAD="$GR_BAD $id"; return 1
+          }
+          gr_run_rows() { # <owner/repo> <run id> <JOB_ROWS>: each row's result in that run, from its job's newest attempt: a line
+            # each, <label> TAB success|failure TAB <run URL>; a job skipped, still running or not in the run gives no line. A row
+            # named by two jobs (a platform's own job, else the job that completes them all) takes the first that finished.
+            local slug=$1 id=$2 rows=$3 concl name labels c state label
+            concl=$(gr_api --paginate "repos/$slug/actions/runs/$id/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | [(.name | sub("^[^/]* / "; "")), .run_attempt, (.conclusion // "")] | @tsv' \
+              | sort -t "$(printf '\t')" -k1,1 -k2,2nr | awk -F'\t' '!seen[$1]++') || return 1
+            while IFS='|' read -r name labels; do
+              [ -n "$name" ] || continue
+              c=$(printf '%s\n' "$concl" | awk -F'\t' -v n="$name" '$1 == n { print $3 }')
+              case "$c" in success) state=success ;; failure|cancelled|timed_out|startup_failure) state=failure ;; *) continue ;; esac
+              for label in $labels; do printf '%s\t%s\t%s\n' "$label" "$state" "https://github.com/$slug/actions/runs/$id"; done
+            done <<< "$rows" | awk -F'\t' '!seen[$1]++'
+          }
+          gate_rows() { # <owner/repo> <sha>: every row's result at <sha>, from the newest run of the gate (gr_run) in which its job
+            # finished; a line each, as gr_run_rows
+            # (exit 1 when the list of runs, or the job list of a run of the gate, cannot be read: GitHub's jobs API unreadable)
+            local slug=$1 sha=$2 ids id jobs_sha rows
+            ids=$(gr_api "repos/$slug/actions/runs?head_sha=$sha&per_page=100" \
+              --jq '.workflow_runs[] | select(.path == "'"$GATE_WORKFLOW"'") | .id') || return 1
+            for id in $(printf '%s\n' "$ids" | sort -rn); do
+              jobs_sha=$(gr_run "$slug" "$id" "$sha") || continue
+              rows=$(gr_jobs_file "$slug" "$jobs_sha" | gr_block JOB_ROWS)
+              [ -n "$rows" ] || continue
+              gr_run_rows "$slug" "$id" "$rows" || exit 1
+            done | awk -F'\t' '!seen[$1]++'
+          }
+          gate_marks() { # <owner/repo> <repo> <sha>: the parts marked with a test failure at <sha> (gate/<repo>/testfail/<part>), a
+            # line each; posted by GitHub Actions, from any run (a mark can only keep a stamp off)
+            gr_api --paginate "repos/$1/commits/$3/statuses?per_page=100" \
+              --jq '.[] | select(.creator.login == "github-actions[bot]") | .context | select(startswith("gate/'"$2"'/testfail/")) | ltrimstr("gate/'"$2"'/testfail/")' \
+              | sort -u
+          }
+          # Reuse (off when GATE_REUSE is "off"): a row with no result at a commit takes the success of the same row in an earlier
+          # run of the gate at another commit when nothing the row reads differs between the two commits. A row's inputs are the
+          # paths of the first line of ROW_INPUTS in main's gate-jobs.yml whose pattern (a shell glob) matches its label,
+          # `<pattern>|<path> ...` ("." is the whole tree; "!<path>" leaves that entry out of its folder, which is then compared
+          # entry by entry), and always GR_ALWAYS_INPUTS (the gate's workflows and .github/ci). A row that no line matches is never
+          # reused. Every input is read from git objects at both commits (the commit's tree, then tree by tree: the mode, type and
+          # sha of each entry on the way), never from anything a job wrote. The earlier run counts only when gr_run accepts it (the
+          # gate at main), its gate-jobs.yml is the very blob main has now, the row's own job finished there as a success
+          # (gr_run_rows: a row that run itself reused is not in it), and its commit has no test-failure mark for the row. The
+          # GR_REUSE_RUNS newest runs of the gate (10) are read, no more.
+          GR_ALWAYS_INPUTS=".github/workflows/gate.yml .github/workflows/gate-jobs.yml .github/ci"
+          gr_ls() { # <owner/repo> <tree sha>: sets _gr_out to the tree's entries, a line each: <name> TAB <mode> <type> <sha>. Each
+            # tree is read once per caller of gr_row_keys (the caller's locals _gr_ls and _gr_read hold what was read)
+            case "$_gr_read" in *" $2 "*)
+              _gr_out=$(printf '%s' "$_gr_ls" | awk -F'\t' -v t="$2" '$1 == t { print $2 "\t" $3 }'); return 0 ;; esac
+            _gr_out=$(gr_api "repos/$1/git/trees/$2" \
+              --jq 'if .truncated then error("truncated tree") else .tree[] | [.path, "\(.mode) \(.type) \(.sha)"] | @tsv end') || return 1
+            _gr_read="$_gr_read $2 "
+            [ -z "$_gr_out" ] || _gr_ls="$_gr_ls$(printf '%s\n' "$_gr_out" | awk -v t="$2" '{ print t "\t" $0 }')"$'\n'
+          }
+          gr_at() { # <owner/repo> <root tree sha> <path> [<name> ...]: sets _gr_out to <path>'s entry in that tree ("<mode> <type>
+            # <sha>", or "-" when it is not there); with names, to its entries but those, <name>=<entry>; ... ("-": not a folder)
+            local slug=$1 at="040000 tree $2" rest=$3 comp
+            shift 3
+            [ "$rest" != . ] || rest=
+            while [ -n "$rest" ]; do
+              comp=${rest%%/*}
+              if [ "$comp" = "$rest" ]; then rest=; else rest=${rest#*/}; fi
+              case "$at" in *" tree "*) ;; *) _gr_out=-; return 0 ;; esac
+              gr_ls "$slug" "${at##* }" || return 1
+              at=$(printf '%s\n' "$_gr_out" | awk -F'\t' -v n="$comp" '$1 == n { print $2; exit }')
+              [ -n "$at" ] || { _gr_out=-; return 0; }
+            done
+            if [ $# -eq 0 ]; then _gr_out=$at; return 0; fi
+            case "$at" in *" tree "*) ;; *) _gr_out=-; return 0 ;; esac
+            gr_ls "$slug" "${at##* }" || return 1
+            _gr_out=$(printf '%s\n' "$_gr_out" | awk -F'\t' -v skip=" $* " 'NF && index(skip, " " $1 " ") == 0 { printf "%s=%s;", $1, $2 }')
+          }
+          gr_row_keys() { # <owner/repo> <commit> <ROW_INPUTS> <label> ...: sets _gr_keys, a line for each label a line of ROW_INPUTS
+            # matches: <label> TAB its inputs at <commit>, as one string (each input's path and gr_at)
+            local slug=$1 commit=$2 table=$3 root label glob paths line p e n pre ex key
+            shift 3
+            _gr_keys=
+            root=$(gr_api "repos/$slug/git/commits/$commit" --jq .tree.sha) && [ -n "$root" ] || return 1
+            for label in "$@"; do
+              line=
+              while IFS='|' read -r glob paths; do
+                [ -n "$glob" ] || continue
+                # shellcheck disable=SC2254
+                case "$label" in $glob) line=$paths; break ;; esac
+              done <<< "$table"
+              [ -n "$line" ] || continue
+              key=
+              for p in $GR_ALWAYS_INPUTS $line; do
+                case "$p" in '!'*) continue ;; esac
+                if [ "$p" = . ]; then pre=; else pre="$p/"; fi
+                ex=
+                for e in $line; do
+                  case "$e" in "!$pre"*) n=${e#"!$pre"}; case "$n" in ''|*/*) ;; *) ex="$ex $n" ;; esac ;; esac
+                done
+                # shellcheck disable=SC2086
+                gr_at "$slug" "$root" "$p" $ex || return 1
+                key="$key$p${ex:+ but$ex}:$_gr_out|"
+              done
+              _gr_keys="$_gr_keys$label"$'\t'"$key"$'\n'
+            done
+          }
+          gate_reused() { # <owner/repo> <repo> <sha> <label> ...: each of the labels (rows with no result at <sha>) that an earlier
+            # run of the gate passed at a commit where the row's inputs are the same objects: a line each, <label> TAB success TAB
+            # <that run's URL> TAB <its commit>. Exit 1 when main's gate-jobs.yml, the runs, or <sha>'s inputs are not readable; an
+            # earlier run that is not readable is passed over
+            local slug=$1 repo=$2 sha=$3 _gr_ls= _gr_read= _gr_out= _gr_keys= mref jobs table rows mine left runs pair id head
+            local label a b match jobs_sha got marks keep
+            shift 3
+            [ "${GATE_REUSE:-on}" != off ] && [ $# -gt 0 ] || return 0
+            mref=$(gr_api "repos/$slug/commits/main" --jq .sha) && [ -n "$mref" ] || return 1
+            jobs=$(gr_jobs_file "$slug" "$mref") || return 1
+            table=$(printf '%s\n' "$jobs" | gr_block ROW_INPUTS); rows=$(printf '%s\n' "$jobs" | gr_block JOB_ROWS)
+            [ -n "$table" ] && [ -n "$rows" ] || return 0
+            gr_row_keys "$slug" "$sha" "$table" "$@" || return 1
+            mine=$_gr_keys
+            left=$(printf '%s' "$mine" | cut -f1 | tr '\n' ' ')
+            [ -n "${left// /}" ] || return 0
+            [ -n "$GR_MAIN_BLOBS" ] || GR_MAIN_BLOBS=$(gr_main_blobs "$slug") || return 1
+            runs=$(gr_api "repos/$slug/actions/workflows/${GATE_WORKFLOW##*/}/runs?per_page=${GR_REUSE_RUNS:-10}" \
+              --jq '.workflow_runs[] | select(.path == "'"$GATE_WORKFLOW"'" and .head_sha != "'"$sha"'") | "\(.id):\(.head_sha)"') || return 1
+            for pair in $runs; do
+              [ -n "${left// /}" ] || break
+              id=${pair%%:*} head=${pair#*:}
+              # shellcheck disable=SC2086
+              gr_row_keys "$slug" "$head" "$table" $left || continue
+              match=
+              for label in $left; do
+                a=$(printf '%s' "$mine" | awk -F'\t' -v l="$label" '$1 == l { print $2 }')
+                b=$(printf '%s' "$_gr_keys" | awk -F'\t' -v l="$label" '$1 == l { print $2 }')
+                [ -n "$a" ] && [ "$a" = "$b" ] && match="$match $label"
+              done
+              [ -n "$match" ] || continue
+              jobs_sha=$(gr_run "$slug" "$id" "$head") || continue
+              # the gate-jobs.yml that run ran is main's now, byte for byte (the same blob)
+              [ "$(gr_jobs_file "$slug" "$jobs_sha")" = "$jobs" ] || continue
+              got=$(gr_run_rows "$slug" "$id" "$rows") || continue
+              marks=$(gate_marks "$slug" "$repo" "$head") || continue
+              keep=
+              for label in $left; do
+                case " $match " in *" $label "*)
+                  if [ "$(printf '%s\n' "$got" | awk -F'\t' -v p="$label" '$1 == p { print $2 }')" = success ] \
+                      && ! printf '%s\n' "$marks" | awk -v p="$label" '$0 == p { f = 1 } END { exit !f }'; then
+                    printf '%s\tsuccess\thttps://github.com/%s/actions/runs/%s\t%s\n' "$label" "$slug" "$id" "$head"; continue
+                  fi ;;
+                esac
+                keep="$keep $label"
+              done
+              left=$keep
+            done
+          }
+          gate_all_rows() { # <owner/repo> <repo> <sha> <parts>: gate_rows, then each of <parts> with no result at <sha> that an
+            # earlier run passed with the same inputs (gate_reused); a line each, as gr_run_rows (a reused row: its commit after)
+            local rows missing part
+            rows=$(gate_rows "$1" "$3") || return 1
+            missing=
+            for part in $4; do
+              printf '%s\n' "$rows" | awk -F'\t' -v p="$part" '$1 == p { f = 1 } END { exit !f }' || missing="$missing $part"
+            done
+            [ -z "$rows" ] || printf '%s\n' "$rows"
+            # shellcheck disable=SC2086
+            [ -z "$missing" ] || gate_reused "$1" "$2" "$3" $missing
+          }
+          gate_green() { # <owner/repo> <repo> <sha>: exit 0, printing a run's URL, when every part of main's REQUIRED_PARTS is a
+            # success at <sha> (gate_all_rows: its own job's, or reused) and none is marked; anything unreadable is not green
+            local slug=$1 repo=$2 sha=$3 required rows marks part url=
+            required=$(gr_jobs_file "$slug" main | gr_block REQUIRED_PARTS) && [ -n "$required" ] || return 1
+            rows=$(gate_all_rows "$slug" "$repo" "$sha" "$required") || return 1
+            marks=$(gate_marks "$slug" "$repo" "$sha") || return 1
+            [ -z "$marks" ] || return 1
+            for part in $required; do
+              [ "$(printf '%s\n' "$rows" | awk -F'\t' -v p="$part" '$1 == p { print $2 }')" = success ] || return 1
+              [ -n "$url" ] || url=$(printf '%s\n' "$rows" | awk -F'\t' -v p="$part" '$1 == p { print $3 }')
+            done
+            printf '%s\n' "$url"
+          }
+          # <<< gate rows
+          # The rows an earlier run of the gate passed with the same inputs (gate_reused: main's ROW_INPUTS; the status job
+          # checks each again before it posts it). Anything unreadable: none, and every job runs.
+          reused=
+          if [ "${GATE_REUSE:-on}" != off ]; then
+            # shellcheck disable=SC2086
+            reused=$(gate_reused "$GITHUB_REPOSITORY" "$GATE_REPO" "$GITHUB_SHA" $REQUIRED_PARTS | cut -f1 | tr '\n' ' ') || reused=
+          fi
+          # Rows that run together (REUSE_TOGETHER, a line of label patterns each): when one of them is not reused, none is.
+          while read -r together; do
+            [ -n "$together" ] || continue
+            members= runs=
+            for part in $REQUIRED_PARTS; do
+              for g in $together; do
+                # shellcheck disable=SC2254
+                case "$part" in $g) members="$members $part"; case " $reused " in *" $part "*) ;; *) runs=1 ;; esac; break ;; esac
+              done
+            done
+            [ -n "$runs" ] || continue
+            keep=; for part in $reused; do case " $members " in *" $part "*) ;; *) keep="$keep $part" ;; esac; done
+            reused=$keep
+          done <<< "${REUSE_TOGETHER:-}"
+          echo "rows reused: ${reused:- none}" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Each matrix (MATRIX_<JOB>, an entry a line) without the entries whose every row is reused; an entry whose name
+          # JOB_ROWS does not hold always runs.
+          for m in $PLAN_MATRICES; do
+            var=MATRIX_$(printf '%s' "$m" | tr '[:lower:]' '[:upper:]')
+            json=$(printf '%s\n' "${!var}" | jq -c -s --arg reused "$reused" --arg rows "$JOB_ROWS" '
+              ($rows | split("\n") | map(select(length > 0) | split("|") | {key: .[0], value: (.[1] | split(" ") | map(select(length > 0)))})
+                | from_entries) as $jr
+              | ($reused | split(" ") | map(select(length > 0))) as $r
+              | map(select(($jr[.name] // []) as $l | ($l | length) == 0 or (all($l[]; . as $x | $r | any(. == $x)) | not)))
+              | {include: .}') || exit 1
+            echo "$m=$json" >> "$GITHUB_OUTPUT"
+            echo "${m}_n=$(printf '%s' "$json" | jq '.include | length')" >> "$GITHUB_OUTPUT"
+            printf '%s: %s\n' "$m" "$(printf '%s' "$json" | jq -r '[.include[].name] | join(", ")')"
+          done
+          # the index runs unless its row is reused (with every runtime row: REUSE_TOGETHER)
+          case " $reused " in *" index-build "*) echo index=reused ;; *) echo index=run ;; esac >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.macos_n != '0'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     permissions:
       contents: read
     env:
-      # suite processes: one fewer than the runner's vCPUs (the release Mac has 10 or more)
+      # suite processes (MATRIX_MACOS)
       CI_SHIM_PROCESSES: ${{ matrix.processes }}
       # a fresh VM per job, with nothing else of ours on it: ci/run.sh's wait for a load under 8 (made for the shared
       # release Mac) only waited out the VM's own start (load 58 to 120 for 6 to 10 minutes, 7 Dec 2026)
       CI_MAX_LOAD: "100000"
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # the longest first: GitHub runs five macOS jobs at a time on this plan, so the sixth (the shortest) waits
-          - { target: macos-x64, job: runtime, runner: macos-15-intel, processes: 3 }
-          - { target: macos-x64, job: shim, part: "1/2", runner: macos-15-intel, processes: 3 }
-          - { target: macos-x64, job: shim, part: "2/2", runner: macos-15-intel, processes: 3 }
-          - { target: macos-arm64, job: runtime, runner: macos-15, processes: 2 }
-          - { target: macos-arm64, job: shim, part: "1/2", runner: macos-15, processes: 2 }
-          - { target: macos-arm64, job: shim, part: "2/2", runner: macos-15, processes: 2 }
+      matrix: ${{ fromJSON(needs.plan.outputs.macos) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -131,29 +493,36 @@ jobs:
           arch -x86_64 /usr/bin/uname -m
       - name: ci/run.sh ${{ matrix.target }}
         env:
-          CI_JOBS: ${{ matrix.job }}
-          CI_SHIM_PART: ${{ matrix.part }}
+          TARGET: ${{ matrix.target }}
+          JOBS: ${{ matrix.jobs }}
+          CI_JOBS: ${{ (matrix.jobs == 'shim' || matrix.jobs == 'runtime') && matrix.jobs || '' }}
+          CI_SHIM_PART: ${{ matrix.shim_part }}
+          CI_RUNTIME_PART: ${{ matrix.runtime_part }}
         run: |
           # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
-          # job reads it from GitHub Actions); the log goes to that job as an artifact, only for the test-failure mark.
+          # job reads it from GitHub Actions); the logs go to that job as an artifact, only for the test-failure mark.
           # This job's records stay in its own temporary folder.
           export THEODORE_CI_LOGS="$RUNNER_TEMP/ci-logs"; mkdir -p "$THEODORE_CI_LOGS"
           # a job that starts below nice 0 (macos-15-intel, 7 Dec 2026: the engine's own +10 then ended at -10, and the
           # low-priority test failed) runs at 0, as a user's session does
           [ "$(ps -o nice= -p $$ | tr -d ' ')" -ge 0 ] || renice 0 -p $$ >/dev/null
-          if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
-          label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
-          # the log each job writes (ci/run.sh job_log)
-          case "${{ matrix.target }}/${{ matrix.job }}" in
-            network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
-            *) log="ci/out/${{ matrix.target }}/${{ matrix.job }}.log" ;;
-          esac
-          [ -f "$log" ] || log=/dev/null
-          tail -n 40 "$log"
-          R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"; safe=$(echo "$label" | tr ':/@' '___')
-          # A test module that could not import only because the job's runtime bundle was not built is an outside
-          # failure, not a test failure (as ci/run.sh note_parts judges it): those lines are not handed on as a mark.
-          if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest' "$log"; else cat "$log"; fi > "$R/$safe.log"
+          if sh ci/run.sh "$TARGET"; then rc=0; else rc=$?; fi
+          R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"
+          # each row of this job: its log (ci/run.sh job_log), its label (<target>-<job>[:<parts>of<n>])
+          for job in ${JOBS:-shim runtime}; do
+            case "$TARGET/$job" in
+              network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
+              *) log="ci/out/$TARGET/$job.log" ;;
+            esac
+            part=; case "$job" in shim) part=$CI_SHIM_PART ;; runtime) part=$CI_RUNTIME_PART ;; esac
+            label="$TARGET-$job"; [ -z "$part" ] || label="$label:$(printf '%s' "$part" | sed 's|/|of|')"
+            [ -f "$log" ] || log=/dev/null
+            echo "===== $label"; tail -n 40 "$log"
+            safe=$(printf '%s' "$label" | tr ':/@' '___')
+            # A test module that could not import only because the job's runtime bundle was not built is an outside
+            # failure, not a test failure (as ci/run.sh note_parts judges it): those lines are not handed on as a mark.
+            if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest' "$log"; else cat "$log"; fi > "$R/$safe.log"
+          done
           exit $rc
       - name: The log, for the status job's test-failure mark
         if: always()
@@ -164,7 +533,7 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
       - name: The bundle, for the index
-        if: matrix.job == 'runtime' && success()
+        if: matrix.bundle && success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bundle-${{ matrix.target }}-a${{ github.run_attempt }}
@@ -174,7 +543,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: logs-${{ matrix.target }}-${{ matrix.job }}-${{ strategy.job-index }}-a${{ github.run_attempt }}
+          name: logs-${{ matrix.target }}-${{ strategy.job-index }}-a${{ github.run_attempt }}
           path: |
             ci/out/${{ matrix.target }}/*.log
             ci/out/${{ matrix.target }}/*.result
@@ -182,25 +551,16 @@ jobs:
           if-no-files-found: ignore
 
   linux:
-    name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    name: ${{ matrix.name }}
+    needs: plan
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.linux_n != '0'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: secrets, job: scan, runner: ubuntu-24.04-arm, history: true }
-          - { target: network, job: job, runner: ubuntu-24.04-arm }
-          - { target: archives, job: build, runner: ubuntu-24.04-arm }
-          - { target: linux-arm64, job: shim, part: "1/2", runner: ubuntu-24.04-arm }
-          - { target: linux-arm64, job: shim, part: "2/2", runner: ubuntu-24.04-arm }
-          - { target: linux-arm64, job: runtime, runner: ubuntu-24.04-arm }
-          - { target: linux-x64, job: shim, part: "1/2", runner: ubuntu-24.04 }
-          - { target: linux-x64, job: shim, part: "2/2", runner: ubuntu-24.04 }
-          - { target: linux-x64, job: runtime, runner: ubuntu-24.04 }
+      matrix: ${{ fromJSON(needs.plan.outputs.linux) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -209,26 +569,33 @@ jobs:
           persist-credentials: false
       - name: ci/run.sh ${{ matrix.target }}
         env:
-          CI_JOBS: ${{ (matrix.job == 'shim' || matrix.job == 'runtime') && matrix.job || '' }}
-          CI_SHIM_PART: ${{ matrix.part }}
+          TARGET: ${{ matrix.target }}
+          JOBS: ${{ matrix.jobs }}
+          CI_JOBS: ${{ (matrix.jobs == 'shim' || matrix.jobs == 'runtime') && matrix.jobs || '' }}
+          CI_SHIM_PART: ${{ matrix.shim_part }}
+          CI_RUNTIME_PART: ${{ matrix.runtime_part }}
         run: |
           # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
-          # job reads it from GitHub Actions); the log goes to that job as an artifact, only for the test-failure mark.
+          # job reads it from GitHub Actions); the logs go to that job as an artifact, only for the test-failure mark.
           # This job's records stay in its own temporary folder.
           export THEODORE_CI_LOGS="$RUNNER_TEMP/ci-logs"; mkdir -p "$THEODORE_CI_LOGS"
-          if sh ci/run.sh "${{ matrix.target }}"; then rc=0; else rc=$?; fi
-          label="${{ matrix.target }}-${{ matrix.job }}"; [ -z "${{ matrix.part }}" ] || label="$label:$(echo '${{ matrix.part }}' | sed 's|/|of|')"
-          # the log each job writes (ci/run.sh job_log)
-          case "${{ matrix.target }}/${{ matrix.job }}" in
-            network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
-            *) log="ci/out/${{ matrix.target }}/${{ matrix.job }}.log" ;;
-          esac
-          [ -f "$log" ] || log=/dev/null
-          tail -n 40 "$log"
-          R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"; safe=$(echo "$label" | tr ':/@' '___')
-          # A test module that could not import only because the job's runtime bundle was not built is an outside
-          # failure, not a test failure (as ci/run.sh note_parts judges it): those lines are not handed on as a mark.
-          if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest' "$log"; else cat "$log"; fi > "$R/$safe.log"
+          if sh ci/run.sh "$TARGET"; then rc=0; else rc=$?; fi
+          R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"
+          # each row of this job: its log (ci/run.sh job_log), its label (<target>-<job>[:<parts>of<n>])
+          for job in ${JOBS:-shim runtime}; do
+            case "$TARGET/$job" in
+              network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
+              *) log="ci/out/$TARGET/$job.log" ;;
+            esac
+            part=; case "$job" in shim) part=$CI_SHIM_PART ;; runtime) part=$CI_RUNTIME_PART ;; esac
+            label="$TARGET-$job"; [ -z "$part" ] || label="$label:$(printf '%s' "$part" | sed 's|/|of|')"
+            [ -f "$log" ] || log=/dev/null
+            echo "===== $label"; tail -n 40 "$log"
+            safe=$(printf '%s' "$label" | tr ':/@' '___')
+            # A test module that could not import only because the job's runtime bundle was not built is an outside
+            # failure, not a test failure (as ci/run.sh note_parts judges it): those lines are not handed on as a mark.
+            if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest' "$log"; else cat "$log"; fi > "$R/$safe.log"
+          done
           exit $rc
       - name: The log, for the status job's test-failure mark
         if: always()
@@ -239,7 +606,7 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
       - name: The bundle, for the index
-        if: matrix.job == 'runtime' && success()
+        if: matrix.bundle && success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bundle-${{ matrix.target }}-a${{ github.run_attempt }}
@@ -249,7 +616,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: logs-${{ matrix.target }}-${{ matrix.job }}-${{ strategy.job-index }}-a${{ github.run_attempt }}
+          name: logs-${{ matrix.target }}-${{ strategy.job-index }}-a${{ github.run_attempt }}
           path: |
             ci/out/${{ matrix.target }}/*.log
             ci/out/${{ matrix.target }}/*.result
@@ -258,19 +625,16 @@ jobs:
           if-no-files-found: ignore
 
   windows:
-    name: windows-x64 ${{ matrix.part }}
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    name: ${{ matrix.name }}
+    needs: plan
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.windows_n != '0'
     runs-on: windows-2022
     timeout-minutes: 45
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        # eight runners: each runs an eighth of the side-by-side groups (windows-run.ps1 -PartCount 8), so every test runs
-        # once in all; each part is its own row and the stamp needs all. Eight, so a part takes about 10 minutes on
-        # GitHub's 4-vCPU Windows runners (three parts took 22 to 26; this repository is public: the minutes are free)
-        part: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
+      matrix: ${{ fromJSON(needs.plan.outputs.windows) }}
     steps:
       # what the pool's Windows machines had (ci-pool vm/windows-setup.ps1), before any of the commit's code: the CI
       # folders out of Defender's real-time scan (thousands of small files per job: the suites ran ~4x slower without it)
@@ -340,7 +704,7 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
       - name: The bundle, for the index
-        if: matrix.part == '1/8' && success()
+        if: matrix.bundle && success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: bundle-windows-x64-a${{ github.run_attempt }}
@@ -361,8 +725,8 @@ jobs:
 
   index:
     name: index
-    needs: [linux, windows, macos]
-    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [plan, linux, windows, macos]
+    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.index == 'run'
     # tools/runtime_index.py is the commit's code: a runner of its own, with no token beyond contents: read
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -410,7 +774,7 @@ jobs:
 
   status:
     name: statuses and stamp
-    needs: [linux, windows, macos, index]
+    needs: [plan, linux, windows, macos, index]
     if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     # a GitHub-hosted runner of its own (gh and jq are in the image); no checkout, so none of the commit's code runs here
     runs-on: ubuntu-24.04
@@ -428,6 +792,8 @@ jobs:
       - name: Each row from its job's conclusion, as commit statuses, then the stamp
         env:
           GH_TOKEN: ${{ github.token }}
+          # "off": no row is reused (gate_reused)
+          GATE_REUSE: ${{ vars.GATE_REUSE }}
         run: |
           # Only this job posts statuses, and it runs no code of the commit (no checkout). A row's
           # result is its job's conclusion in this run (the job's newest attempt), as GitHub Actions records it, through
@@ -523,11 +889,139 @@ jobs:
               --jq '.[] | select(.creator.login == "github-actions[bot]") | .context | select(startswith("gate/'"$2"'/testfail/")) | ltrimstr("gate/'"$2"'/testfail/")' \
               | sort -u
           }
+          # Reuse (off when GATE_REUSE is "off"): a row with no result at a commit takes the success of the same row in an earlier
+          # run of the gate at another commit when nothing the row reads differs between the two commits. A row's inputs are the
+          # paths of the first line of ROW_INPUTS in main's gate-jobs.yml whose pattern (a shell glob) matches its label,
+          # `<pattern>|<path> ...` ("." is the whole tree; "!<path>" leaves that entry out of its folder, which is then compared
+          # entry by entry), and always GR_ALWAYS_INPUTS (the gate's workflows and .github/ci). A row that no line matches is never
+          # reused. Every input is read from git objects at both commits (the commit's tree, then tree by tree: the mode, type and
+          # sha of each entry on the way), never from anything a job wrote. The earlier run counts only when gr_run accepts it (the
+          # gate at main), its gate-jobs.yml is the very blob main has now, the row's own job finished there as a success
+          # (gr_run_rows: a row that run itself reused is not in it), and its commit has no test-failure mark for the row. The
+          # GR_REUSE_RUNS newest runs of the gate (10) are read, no more.
+          GR_ALWAYS_INPUTS=".github/workflows/gate.yml .github/workflows/gate-jobs.yml .github/ci"
+          gr_ls() { # <owner/repo> <tree sha>: sets _gr_out to the tree's entries, a line each: <name> TAB <mode> <type> <sha>. Each
+            # tree is read once per caller of gr_row_keys (the caller's locals _gr_ls and _gr_read hold what was read)
+            case "$_gr_read" in *" $2 "*)
+              _gr_out=$(printf '%s' "$_gr_ls" | awk -F'\t' -v t="$2" '$1 == t { print $2 "\t" $3 }'); return 0 ;; esac
+            _gr_out=$(gr_api "repos/$1/git/trees/$2" \
+              --jq 'if .truncated then error("truncated tree") else .tree[] | [.path, "\(.mode) \(.type) \(.sha)"] | @tsv end') || return 1
+            _gr_read="$_gr_read $2 "
+            [ -z "$_gr_out" ] || _gr_ls="$_gr_ls$(printf '%s\n' "$_gr_out" | awk -v t="$2" '{ print t "\t" $0 }')"$'\n'
+          }
+          gr_at() { # <owner/repo> <root tree sha> <path> [<name> ...]: sets _gr_out to <path>'s entry in that tree ("<mode> <type>
+            # <sha>", or "-" when it is not there); with names, to its entries but those, <name>=<entry>; ... ("-": not a folder)
+            local slug=$1 at="040000 tree $2" rest=$3 comp
+            shift 3
+            [ "$rest" != . ] || rest=
+            while [ -n "$rest" ]; do
+              comp=${rest%%/*}
+              if [ "$comp" = "$rest" ]; then rest=; else rest=${rest#*/}; fi
+              case "$at" in *" tree "*) ;; *) _gr_out=-; return 0 ;; esac
+              gr_ls "$slug" "${at##* }" || return 1
+              at=$(printf '%s\n' "$_gr_out" | awk -F'\t' -v n="$comp" '$1 == n { print $2; exit }')
+              [ -n "$at" ] || { _gr_out=-; return 0; }
+            done
+            if [ $# -eq 0 ]; then _gr_out=$at; return 0; fi
+            case "$at" in *" tree "*) ;; *) _gr_out=-; return 0 ;; esac
+            gr_ls "$slug" "${at##* }" || return 1
+            _gr_out=$(printf '%s\n' "$_gr_out" | awk -F'\t' -v skip=" $* " 'NF && index(skip, " " $1 " ") == 0 { printf "%s=%s;", $1, $2 }')
+          }
+          gr_row_keys() { # <owner/repo> <commit> <ROW_INPUTS> <label> ...: sets _gr_keys, a line for each label a line of ROW_INPUTS
+            # matches: <label> TAB its inputs at <commit>, as one string (each input's path and gr_at)
+            local slug=$1 commit=$2 table=$3 root label glob paths line p e n pre ex key
+            shift 3
+            _gr_keys=
+            root=$(gr_api "repos/$slug/git/commits/$commit" --jq .tree.sha) && [ -n "$root" ] || return 1
+            for label in "$@"; do
+              line=
+              while IFS='|' read -r glob paths; do
+                [ -n "$glob" ] || continue
+                # shellcheck disable=SC2254
+                case "$label" in $glob) line=$paths; break ;; esac
+              done <<< "$table"
+              [ -n "$line" ] || continue
+              key=
+              for p in $GR_ALWAYS_INPUTS $line; do
+                case "$p" in '!'*) continue ;; esac
+                if [ "$p" = . ]; then pre=; else pre="$p/"; fi
+                ex=
+                for e in $line; do
+                  case "$e" in "!$pre"*) n=${e#"!$pre"}; case "$n" in ''|*/*) ;; *) ex="$ex $n" ;; esac ;; esac
+                done
+                # shellcheck disable=SC2086
+                gr_at "$slug" "$root" "$p" $ex || return 1
+                key="$key$p${ex:+ but$ex}:$_gr_out|"
+              done
+              _gr_keys="$_gr_keys$label"$'\t'"$key"$'\n'
+            done
+          }
+          gate_reused() { # <owner/repo> <repo> <sha> <label> ...: each of the labels (rows with no result at <sha>) that an earlier
+            # run of the gate passed at a commit where the row's inputs are the same objects: a line each, <label> TAB success TAB
+            # <that run's URL> TAB <its commit>. Exit 1 when main's gate-jobs.yml, the runs, or <sha>'s inputs are not readable; an
+            # earlier run that is not readable is passed over
+            local slug=$1 repo=$2 sha=$3 _gr_ls= _gr_read= _gr_out= _gr_keys= mref jobs table rows mine left runs pair id head
+            local label a b match jobs_sha got marks keep
+            shift 3
+            [ "${GATE_REUSE:-on}" != off ] && [ $# -gt 0 ] || return 0
+            mref=$(gr_api "repos/$slug/commits/main" --jq .sha) && [ -n "$mref" ] || return 1
+            jobs=$(gr_jobs_file "$slug" "$mref") || return 1
+            table=$(printf '%s\n' "$jobs" | gr_block ROW_INPUTS); rows=$(printf '%s\n' "$jobs" | gr_block JOB_ROWS)
+            [ -n "$table" ] && [ -n "$rows" ] || return 0
+            gr_row_keys "$slug" "$sha" "$table" "$@" || return 1
+            mine=$_gr_keys
+            left=$(printf '%s' "$mine" | cut -f1 | tr '\n' ' ')
+            [ -n "${left// /}" ] || return 0
+            [ -n "$GR_MAIN_BLOBS" ] || GR_MAIN_BLOBS=$(gr_main_blobs "$slug") || return 1
+            runs=$(gr_api "repos/$slug/actions/workflows/${GATE_WORKFLOW##*/}/runs?per_page=${GR_REUSE_RUNS:-10}" \
+              --jq '.workflow_runs[] | select(.path == "'"$GATE_WORKFLOW"'" and .head_sha != "'"$sha"'") | "\(.id):\(.head_sha)"') || return 1
+            for pair in $runs; do
+              [ -n "${left// /}" ] || break
+              id=${pair%%:*} head=${pair#*:}
+              # shellcheck disable=SC2086
+              gr_row_keys "$slug" "$head" "$table" $left || continue
+              match=
+              for label in $left; do
+                a=$(printf '%s' "$mine" | awk -F'\t' -v l="$label" '$1 == l { print $2 }')
+                b=$(printf '%s' "$_gr_keys" | awk -F'\t' -v l="$label" '$1 == l { print $2 }')
+                [ -n "$a" ] && [ "$a" = "$b" ] && match="$match $label"
+              done
+              [ -n "$match" ] || continue
+              jobs_sha=$(gr_run "$slug" "$id" "$head") || continue
+              # the gate-jobs.yml that run ran is main's now, byte for byte (the same blob)
+              [ "$(gr_jobs_file "$slug" "$jobs_sha")" = "$jobs" ] || continue
+              got=$(gr_run_rows "$slug" "$id" "$rows") || continue
+              marks=$(gate_marks "$slug" "$repo" "$head") || continue
+              keep=
+              for label in $left; do
+                case " $match " in *" $label "*)
+                  if [ "$(printf '%s\n' "$got" | awk -F'\t' -v p="$label" '$1 == p { print $2 }')" = success ] \
+                      && ! printf '%s\n' "$marks" | awk -v p="$label" '$0 == p { f = 1 } END { exit !f }'; then
+                    printf '%s\tsuccess\thttps://github.com/%s/actions/runs/%s\t%s\n' "$label" "$slug" "$id" "$head"; continue
+                  fi ;;
+                esac
+                keep="$keep $label"
+              done
+              left=$keep
+            done
+          }
+          gate_all_rows() { # <owner/repo> <repo> <sha> <parts>: gate_rows, then each of <parts> with no result at <sha> that an
+            # earlier run passed with the same inputs (gate_reused); a line each, as gr_run_rows (a reused row: its commit after)
+            local rows missing part
+            rows=$(gate_rows "$1" "$3") || return 1
+            missing=
+            for part in $4; do
+              printf '%s\n' "$rows" | awk -F'\t' -v p="$part" '$1 == p { f = 1 } END { exit !f }' || missing="$missing $part"
+            done
+            [ -z "$rows" ] || printf '%s\n' "$rows"
+            # shellcheck disable=SC2086
+            [ -z "$missing" ] || gate_reused "$1" "$2" "$3" $missing
+          }
           gate_green() { # <owner/repo> <repo> <sha>: exit 0, printing a run's URL, when every part of main's REQUIRED_PARTS is a
-            # success at <sha> (gate_rows) and none is marked; anything unreadable is not green
+            # success at <sha> (gate_all_rows: its own job's, or reused) and none is marked; anything unreadable is not green
             local slug=$1 repo=$2 sha=$3 required rows marks part url=
             required=$(gr_jobs_file "$slug" main | gr_block REQUIRED_PARTS) && [ -n "$required" ] || return 1
-            rows=$(gate_rows "$slug" "$sha") || return 1
+            rows=$(gate_all_rows "$slug" "$repo" "$sha" "$required") || return 1
             marks=$(gate_marks "$slug" "$repo" "$sha") || return 1
             [ -z "$marks" ] || return 1
             for part in $required; do
@@ -540,10 +1034,10 @@ jobs:
           slug=$GITHUB_REPOSITORY R="$RUNNER_TEMP/gate-results"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           unposted=0
-          post() { # context state description
+          post() { # context state description [target URL: this run's when not given]
             local d=$3; [ "${#d}" -le 140 ] || d="${d:0:137}..."
             if gh api -X POST "repos/$slug/statuses/$GITHUB_SHA" -f state="$2" -f context="$1" -f description="$d" \
-                -f target_url="$run_url" >/dev/null; then echo "status $1: $2 ($d)"; else echo "status $1: NOT POSTED" >&2; unposted=1; fi
+                -f target_url="${4:-$run_url}" >/dev/null; then echo "status $1: $2 ($d)"; else echo "status $1: NOT POSTED" >&2; unposted=1; fi
           }
           # GitHub's jobs API unreadable (after gr_api's tries): no stamp, a red status that says so
           unreadable() { post "gate/$GATE_REPO" failure "NOT green at ${GITHUB_SHA:0:12}: jobs API unreadable"; exit 1; }
@@ -566,11 +1060,23 @@ jobs:
               post "gate/$GATE_REPO/testfail/$label" failure "a test failed at ${GITHUB_SHA:0:12}: fix it in a new commit"
             fi
           done <<< "$rows"
+          # The parts this run did not run (the plan job left their jobs out): each one an earlier run of the gate passed at
+          # a commit where its inputs are the same objects (gate_reused, from main's ROW_INPUTS), posted as reused.
+          notrun=; for part in $REQUIRED_PARTS; do
+            printf '%s\n' "$rows" | awk -F'\t' -v p="$part" '$1 == p { f = 1 } END { exit !f }' || notrun="$notrun $part"
+          done
+          if [ -n "$notrun" ]; then
+            reused=$(gate_reused "$slug" "$GATE_REPO" "$GITHUB_SHA" $notrun) || unreadable
+            while IFS=$'\t' read -r label state url from; do
+              [ -n "$label" ] && [ "$state" = success ] || continue
+              post "gate/$GATE_REPO/$label" success "reused: passed at ${from:0:12}, its inputs unchanged" "$url"
+            done <<< "$reused"
+          fi
           # The stamp: every part of main's REQUIRED_PARTS a successful job at this commit (this run or an earlier run of
-          # the gate), none marked.
+          # the gate) or reused, none marked.
           if gate_green "$slug" "$GATE_REPO" "$GITHUB_SHA" >/dev/null; then post "gate/$GATE_REPO" success "checks green at $GITHUB_SHA"
           else
-            all=$(gate_rows "$slug" "$GITHUB_SHA") || unreadable
+            all=$(gate_all_rows "$slug" "$GATE_REPO" "$GITHUB_SHA" "$REQUIRED_PARTS") || unreadable
             marks=$(gate_marks "$slug" "$GATE_REPO" "$GITHUB_SHA" | tr '\n' ' ')
             missing=; for part in $REQUIRED_PARTS; do
               [ "$(printf '%s\n' "$all" | awk -F'\t' -v p="$part" '$1 == p { print $2 }')" = success ] || missing="$missing $part"

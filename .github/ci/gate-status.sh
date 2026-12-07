@@ -15,8 +15,11 @@
 #                                                          included) that is green in that sense
 #   gate-status.sh parts <owner/repo> <repo> <sha>        every row's result at <sha>, a line each: <part> TAB
 #                                                          success|failure TAB <run URL> (a test failure's mark as
-#                                                          testfail/<part>): the local release scripts' records of the
-#                                                          pool's rows, the Mac's rows being run here
+#                                                          testfail/<part>; a reused row: TAB the commit it passed at):
+#                                                          the local release scripts' records of the pool's rows
+#   gate-status.sh reused <owner/repo> <repo> <sha> <part>...   each part an earlier run of the gate passed at a commit
+#                                                          where the part's inputs are the same (gate_reused: ROW_INPUTS),
+#                                                          a line each: <part> TAB success TAB <run URL> TAB <commit>
 #   gate-status.sh required <owner/repo>                  main's REQUIRED_PARTS, a part a line (exit 1 when unreadable)
 #   gate-status.sh testfailed <log>                       exit 0 when the log shows a failed test (the status job's
 #                                                          test, the same expression)
@@ -110,11 +113,139 @@ gate_marks() { # <owner/repo> <repo> <sha>: the parts marked with a test failure
     --jq '.[] | select(.creator.login == "github-actions[bot]") | .context | select(startswith("gate/'"$2"'/testfail/")) | ltrimstr("gate/'"$2"'/testfail/")' \
     | sort -u
 }
+# Reuse (off when GATE_REUSE is "off"): a row with no result at a commit takes the success of the same row in an earlier
+# run of the gate at another commit when nothing the row reads differs between the two commits. A row's inputs are the
+# paths of the first line of ROW_INPUTS in main's gate-jobs.yml whose pattern (a shell glob) matches its label,
+# `<pattern>|<path> ...` ("." is the whole tree; "!<path>" leaves that entry out of its folder, which is then compared
+# entry by entry), and always GR_ALWAYS_INPUTS (the gate's workflows and .github/ci). A row that no line matches is never
+# reused. Every input is read from git objects at both commits (the commit's tree, then tree by tree: the mode, type and
+# sha of each entry on the way), never from anything a job wrote. The earlier run counts only when gr_run accepts it (the
+# gate at main), its gate-jobs.yml is the very blob main has now, the row's own job finished there as a success
+# (gr_run_rows: a row that run itself reused is not in it), and its commit has no test-failure mark for the row. The
+# GR_REUSE_RUNS newest runs of the gate (10) are read, no more.
+GR_ALWAYS_INPUTS=".github/workflows/gate.yml .github/workflows/gate-jobs.yml .github/ci"
+gr_ls() { # <owner/repo> <tree sha>: sets _gr_out to the tree's entries, a line each: <name> TAB <mode> <type> <sha>. Each
+  # tree is read once per caller of gr_row_keys (the caller's locals _gr_ls and _gr_read hold what was read)
+  case "$_gr_read" in *" $2 "*)
+    _gr_out=$(printf '%s' "$_gr_ls" | awk -F'\t' -v t="$2" '$1 == t { print $2 "\t" $3 }'); return 0 ;; esac
+  _gr_out=$(gr_api "repos/$1/git/trees/$2" \
+    --jq 'if .truncated then error("truncated tree") else .tree[] | [.path, "\(.mode) \(.type) \(.sha)"] | @tsv end') || return 1
+  _gr_read="$_gr_read $2 "
+  [ -z "$_gr_out" ] || _gr_ls="$_gr_ls$(printf '%s\n' "$_gr_out" | awk -v t="$2" '{ print t "\t" $0 }')"$'\n'
+}
+gr_at() { # <owner/repo> <root tree sha> <path> [<name> ...]: sets _gr_out to <path>'s entry in that tree ("<mode> <type>
+  # <sha>", or "-" when it is not there); with names, to its entries but those, <name>=<entry>; ... ("-": not a folder)
+  local slug=$1 at="040000 tree $2" rest=$3 comp
+  shift 3
+  [ "$rest" != . ] || rest=
+  while [ -n "$rest" ]; do
+    comp=${rest%%/*}
+    if [ "$comp" = "$rest" ]; then rest=; else rest=${rest#*/}; fi
+    case "$at" in *" tree "*) ;; *) _gr_out=-; return 0 ;; esac
+    gr_ls "$slug" "${at##* }" || return 1
+    at=$(printf '%s\n' "$_gr_out" | awk -F'\t' -v n="$comp" '$1 == n { print $2; exit }')
+    [ -n "$at" ] || { _gr_out=-; return 0; }
+  done
+  if [ $# -eq 0 ]; then _gr_out=$at; return 0; fi
+  case "$at" in *" tree "*) ;; *) _gr_out=-; return 0 ;; esac
+  gr_ls "$slug" "${at##* }" || return 1
+  _gr_out=$(printf '%s\n' "$_gr_out" | awk -F'\t' -v skip=" $* " 'NF && index(skip, " " $1 " ") == 0 { printf "%s=%s;", $1, $2 }')
+}
+gr_row_keys() { # <owner/repo> <commit> <ROW_INPUTS> <label> ...: sets _gr_keys, a line for each label a line of ROW_INPUTS
+  # matches: <label> TAB its inputs at <commit>, as one string (each input's path and gr_at)
+  local slug=$1 commit=$2 table=$3 root label glob paths line p e n pre ex key
+  shift 3
+  _gr_keys=
+  root=$(gr_api "repos/$slug/git/commits/$commit" --jq .tree.sha) && [ -n "$root" ] || return 1
+  for label in "$@"; do
+    line=
+    while IFS='|' read -r glob paths; do
+      [ -n "$glob" ] || continue
+      # shellcheck disable=SC2254
+      case "$label" in $glob) line=$paths; break ;; esac
+    done <<< "$table"
+    [ -n "$line" ] || continue
+    key=
+    for p in $GR_ALWAYS_INPUTS $line; do
+      case "$p" in '!'*) continue ;; esac
+      if [ "$p" = . ]; then pre=; else pre="$p/"; fi
+      ex=
+      for e in $line; do
+        case "$e" in "!$pre"*) n=${e#"!$pre"}; case "$n" in ''|*/*) ;; *) ex="$ex $n" ;; esac ;; esac
+      done
+      # shellcheck disable=SC2086
+      gr_at "$slug" "$root" "$p" $ex || return 1
+      key="$key$p${ex:+ but$ex}:$_gr_out|"
+    done
+    _gr_keys="$_gr_keys$label"$'\t'"$key"$'\n'
+  done
+}
+gate_reused() { # <owner/repo> <repo> <sha> <label> ...: each of the labels (rows with no result at <sha>) that an earlier
+  # run of the gate passed at a commit where the row's inputs are the same objects: a line each, <label> TAB success TAB
+  # <that run's URL> TAB <its commit>. Exit 1 when main's gate-jobs.yml, the runs, or <sha>'s inputs are not readable; an
+  # earlier run that is not readable is passed over
+  local slug=$1 repo=$2 sha=$3 _gr_ls= _gr_read= _gr_out= _gr_keys= mref jobs table rows mine left runs pair id head
+  local label a b match jobs_sha got marks keep
+  shift 3
+  [ "${GATE_REUSE:-on}" != off ] && [ $# -gt 0 ] || return 0
+  mref=$(gr_api "repos/$slug/commits/main" --jq .sha) && [ -n "$mref" ] || return 1
+  jobs=$(gr_jobs_file "$slug" "$mref") || return 1
+  table=$(printf '%s\n' "$jobs" | gr_block ROW_INPUTS); rows=$(printf '%s\n' "$jobs" | gr_block JOB_ROWS)
+  [ -n "$table" ] && [ -n "$rows" ] || return 0
+  gr_row_keys "$slug" "$sha" "$table" "$@" || return 1
+  mine=$_gr_keys
+  left=$(printf '%s' "$mine" | cut -f1 | tr '\n' ' ')
+  [ -n "${left// /}" ] || return 0
+  [ -n "$GR_MAIN_BLOBS" ] || GR_MAIN_BLOBS=$(gr_main_blobs "$slug") || return 1
+  runs=$(gr_api "repos/$slug/actions/workflows/${GATE_WORKFLOW##*/}/runs?per_page=${GR_REUSE_RUNS:-10}" \
+    --jq '.workflow_runs[] | select(.path == "'"$GATE_WORKFLOW"'" and .head_sha != "'"$sha"'") | "\(.id):\(.head_sha)"') || return 1
+  for pair in $runs; do
+    [ -n "${left// /}" ] || break
+    id=${pair%%:*} head=${pair#*:}
+    # shellcheck disable=SC2086
+    gr_row_keys "$slug" "$head" "$table" $left || continue
+    match=
+    for label in $left; do
+      a=$(printf '%s' "$mine" | awk -F'\t' -v l="$label" '$1 == l { print $2 }')
+      b=$(printf '%s' "$_gr_keys" | awk -F'\t' -v l="$label" '$1 == l { print $2 }')
+      [ -n "$a" ] && [ "$a" = "$b" ] && match="$match $label"
+    done
+    [ -n "$match" ] || continue
+    jobs_sha=$(gr_run "$slug" "$id" "$head") || continue
+    # the gate-jobs.yml that run ran is main's now, byte for byte (the same blob)
+    [ "$(gr_jobs_file "$slug" "$jobs_sha")" = "$jobs" ] || continue
+    got=$(gr_run_rows "$slug" "$id" "$rows") || continue
+    marks=$(gate_marks "$slug" "$repo" "$head") || continue
+    keep=
+    for label in $left; do
+      case " $match " in *" $label "*)
+        if [ "$(printf '%s\n' "$got" | awk -F'\t' -v p="$label" '$1 == p { print $2 }')" = success ] \
+            && ! printf '%s\n' "$marks" | awk -v p="$label" '$0 == p { f = 1 } END { exit !f }'; then
+          printf '%s\tsuccess\thttps://github.com/%s/actions/runs/%s\t%s\n' "$label" "$slug" "$id" "$head"; continue
+        fi ;;
+      esac
+      keep="$keep $label"
+    done
+    left=$keep
+  done
+}
+gate_all_rows() { # <owner/repo> <repo> <sha> <parts>: gate_rows, then each of <parts> with no result at <sha> that an
+  # earlier run passed with the same inputs (gate_reused); a line each, as gr_run_rows (a reused row: its commit after)
+  local rows missing part
+  rows=$(gate_rows "$1" "$3") || return 1
+  missing=
+  for part in $4; do
+    printf '%s\n' "$rows" | awk -F'\t' -v p="$part" '$1 == p { f = 1 } END { exit !f }' || missing="$missing $part"
+  done
+  [ -z "$rows" ] || printf '%s\n' "$rows"
+  # shellcheck disable=SC2086
+  [ -z "$missing" ] || gate_reused "$1" "$2" "$3" $missing
+}
 gate_green() { # <owner/repo> <repo> <sha>: exit 0, printing a run's URL, when every part of main's REQUIRED_PARTS is a
-  # success at <sha> (gate_rows) and none is marked; anything unreadable is not green
+  # success at <sha> (gate_all_rows: its own job's, or reused) and none is marked; anything unreadable is not green
   local slug=$1 repo=$2 sha=$3 required rows marks part url=
   required=$(gr_jobs_file "$slug" main | gr_block REQUIRED_PARTS) && [ -n "$required" ] || return 1
-  rows=$(gate_rows "$slug" "$sha") || return 1
+  rows=$(gate_all_rows "$slug" "$repo" "$sha" "$required") || return 1
   marks=$(gate_marks "$slug" "$repo" "$sha") || return 1
   [ -z "$marks" ] || return 1
   for part in $required; do
@@ -144,10 +275,13 @@ case "${1:-}" in
     done; exit 1 ;;
   parts)
     slug=$2 repo=$3 sha=$4
-    rows=$(gate_rows "$slug" "$sha") || exit 1
+    required=$(gr_jobs_file "$slug" main | gr_block REQUIRED_PARTS) || exit 1
+    # the rows with the reused ones; reuse unreadable, the rows that ran at <sha> alone
+    rows=$(gate_all_rows "$slug" "$repo" "$sha" "$required") || rows=$(gate_rows "$slug" "$sha") || exit 1
     marks=$(gate_marks "$slug" "$repo" "$sha") || exit 1
     url=$(printf '%s\n' "$rows" | head -n 1 | cut -f3)
     [ -z "$rows" ] || printf '%s\n' "$rows"
     for m in $marks; do printf 'testfail/%s\tfailure\t%s\n' "$m" "$url"; done ;;
-  *) sed -n '2,24p' "$0"; exit 64 ;;
+  reused) slug=$2 repo=$3 sha=$4; shift 4; gate_reused "$slug" "$repo" "$sha" "$@" ;;
+  *) sed -n '2,26p' "$0"; exit 64 ;;
 esac

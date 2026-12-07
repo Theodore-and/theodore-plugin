@@ -118,7 +118,7 @@ print("\n".join(ids(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))))
         $own = "$base\p\$g"
         foreach ($d in 't', 'lad', 'ad') { $null = New-Item -ItemType Directory -Force -Path "$own\$d" }
         $env:TEMP = "$own\t"; $env:TMP = "$own\t"; $env:TMPDIR = "$own\t"; $env:LOCALAPPDATA = "$own\lad"; $env:APPDATA = "$own\ad"
-        $procs[$g] = Start-Process -FilePath $py -ArgumentList (@('-m', 'unittest', '-v') + $groups[$g]) -WorkingDirectory $repo -NoNewWindow -PassThru `
+        $procs[$g] = Start-Process -FilePath $py -ArgumentList (@('-m', 'unittest', '-v', '--durations', '0') + $groups[$g]) -WorkingDirectory $repo -NoNewWindow -PassThru `
             -RedirectStandardOutput "$out\$g.out" -RedirectStandardError "$out\$g.part"
         $null = $procs[$g].Handle  # kept, or Windows PowerShell 5.1 loses the exit code
     }

@@ -90,13 +90,18 @@ if [ "${CI_SHIM_PROCESSES:-1}" -gt 1 ] 2>/dev/null; then SHIM_SUITE="ci/par_unit
   RUNTIME_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --only test_launcher test_installer --split test_launcher test_installer"
 else SHIM_SUITE="-m unittest discover -s tests -v"; RUNTIME_SUITE="-m unittest -v tests.test_launcher tests.test_installer"; fi
 # One machine of several (the GitHub Actions gate, .github/workflows/gate.yml): CI_JOBS=shim or runtime runs only that job
-# of a platform target (the other's result is not-run), and CI_SHIM_PART=k/n only part k of n of the shim suite
-# (ci/par_unittest.py --part: the n parts are every test module once). Unset, everything runs, as before.
+# of a platform target (the other's result is not-run), CI_SHIM_PART=k/n only part k of n of the shim suite and
+# CI_RUNTIME_PART=k/n only part k of n of the runtime job's suites (ci/par_unittest.py --part: the n parts are every test
+# once; a-b/n: parts a to b). Unset, everything runs, as before.
 case "${CI_JOBS:-}" in ''|shim|runtime) ;; *) echo "CI_JOBS is shim or runtime" >&2; exit 64 ;; esac
 [ "${CI_JOBS:-}" != shim ] || CI_SHIM_ONLY=1
 if [ -n "${CI_SHIM_PART:-}" ]; then
   case "$SHIM_SUITE" in ci/par_unittest.py*) SHIM_SUITE="$SHIM_SUITE --part $CI_SHIM_PART" ;;
     *) echo "CI_SHIM_PART needs CI_SHIM_PROCESSES above 1 (ci/par_unittest.py)" >&2; exit 64 ;; esac
+fi
+if [ -n "${CI_RUNTIME_PART:-}" ]; then
+  case "$RUNTIME_SUITE" in ci/par_unittest.py*) RUNTIME_SUITE="$RUNTIME_SUITE --part $CI_RUNTIME_PART" ;;
+    *) echo "CI_RUNTIME_PART needs CI_SHIM_PROCESSES above 1 (ci/par_unittest.py)" >&2; exit 64 ;; esac
 fi
 host_key() { # this machine's platform key (darwin-arm64, darwin-x64, linux-arm64, linux-x64)
   case "$(uname -s):$(uname -m)" in Darwin:arm64) echo darwin-arm64 ;; Darwin:*) echo darwin-x64 ;;
@@ -556,14 +561,18 @@ REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim
 #               macos-x64-* (GitHub's macos-15 runners; macos-x64 under Rosetta), and the gate's index from all five
 # The record names the run. CI_POOL=off ignores the gate's statuses; inside the workflow itself they are never read.
 CI_GITHUB_REPO=${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}
-pool_parts_of() { # part: the gate's statuses that make its record (Windows in 8 parts, every other shim job in 2)
-  case "$1" in windows-x64-shim|windows-x64-runtime) echo "$1:1of8 $1:2of8 $1:3of8 $1:4of8 $1:5of8 $1:6of8 $1:7of8 $1:8of8" ;; *-shim) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
+pool_parts_of() { # part: the gate's rows that make its record: those of main's REQUIRED_PARTS named <part> or <part>:<k>of<n>
+  # (the gate splits a part into rows: gate-jobs.yml); main's list unreadable, the part itself
+  [ -n "${POOL_REQUIRED:-}" ] || POOL_REQUIRED=$(bash "$ROOT/.github/ci/gate-status.sh" required "$CI_GITHUB_REPO" 2>/dev/null | tr '\n' ' ')
+  pp_out=; for pp in $POOL_REQUIRED; do case "$pp" in "$1"|"$1":*) pp_out="$pp_out $pp" ;; esac; done
+  echo "${pp_out:-$1}"
 }
 import_pool() { # sha: the gate's green parts at that commit become per-target records here, its test-failure marks marks
   [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_POOL:-on}" != off ] && [ -f "$ROOT/.github/ci/gate-status.sh" ] || return 0
   ip_sha=$1; ip_dir="$LOGS/green/plugin-parts/$ip_sha"
   ip_st=$(bash "$ROOT/.github/ci/gate-status.sh" parts "$CI_GITHUB_REPO" plugin "$ip_sha" 2>/dev/null) || return 0
   [ -n "$ip_st" ] || return 0
+  POOL_REQUIRED=$(bash "$ROOT/.github/ci/gate-status.sh" required "$CI_GITHUB_REPO" 2>/dev/null | tr '\n' ' ')
   for ip_part in $REQUIRED_PARTS; do
     ip_ok=1 ip_url= ip_marks=
     for ip_p in $(pool_parts_of "$ip_part"); do
