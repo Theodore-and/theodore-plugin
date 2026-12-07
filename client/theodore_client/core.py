@@ -22,6 +22,23 @@ IS_WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 HIDDEN_PROCESS_GROUP = CREATE_NO_WINDOW | 0x00000200  # CREATE_NEW_PROCESS_GROUP
+# For every child whose output is captured or discarded: on Windows a console program started by a process with no console
+# of its own (a background job, a detached update) opens a console window unless this is set (0.5.27: four to eight
+# Windows Terminal windows from `codex` children of a background plugin update). 0 elsewhere, where Popen refuses any other.
+NO_WINDOW = CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def passthrough_flags() -> int:
+    """For a child that writes straight to our own console (a person's terminal): it shares that console when we have
+    one, and is kept windowless when we have none (a background job), where it would otherwise open a console window."""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        attached = bool(ctypes.windll.kernel32.GetConsoleCP())   # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        attached = True
+    return 0 if attached else CREATE_NO_WINDOW
 
 
 def write_denied(error: OSError) -> bool:
@@ -1402,7 +1419,8 @@ def link_dir(link: Path, target: Path, relative: str | None = None) -> None:
         try:
             subprocess.run(f'"{cmd}" /d /v:off /c "mklink /J "%THEODORE_LINK%" "%THEODORE_LINK_TARGET%""', check=True,
                            env={**os.environ, "THEODORE_LINK": str(link), "THEODORE_LINK_TARGET": real},
-                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+                           creationflags=NO_WINDOW)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
             code = getattr(exc, "returncode", None)
             raise LinkError(f"the link {link} to {real} could not be made (mklink {'exit ' + str(code) if code is not None else exc.__class__.__name__})") from None
@@ -1544,7 +1562,8 @@ def _windows_process_facts(pid: int) -> tuple[str | None, float | None]:
 
 def _ps(pid: int, field: str) -> str | None:
     try:
-        out = subprocess.run(["ps", "-ww", "-o", f"{field}=", "-p", str(int(pid))], capture_output=True, timeout=10)
+        out = subprocess.run(["ps", "-ww", "-o", f"{field}=", "-p", str(int(pid))], capture_output=True, timeout=10,
+                             creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None
     text = out.stdout.decode("utf-8", "replace").strip()
@@ -1622,7 +1641,7 @@ def _parents() -> dict[int, int]:
             kernel32.CloseHandle(snapshot)
         return parents
     try:
-        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, timeout=10).stdout.decode("ascii", "replace")
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, timeout=10, creationflags=NO_WINDOW).stdout.decode("ascii", "replace")
     except (OSError, subprocess.SubprocessError):
         return parents
     for line in out.splitlines():

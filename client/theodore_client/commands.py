@@ -1455,7 +1455,8 @@ def doctor(as_json: bool) -> int:
     if snap["runtime_ready"]:
         node = home.runtime / snap["runtime_id"] / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
         try:
-            node_version = subprocess.run([str(node), "--version"], capture_output=True, text=True, timeout=30).stdout.strip() or "did not answer"
+            node_version = subprocess.run([str(node), "--version"], capture_output=True, text=True, timeout=30,
+                                          creationflags=core.NO_WINDOW).stdout.strip() or "did not answer"
         except (OSError, subprocess.TimeoutExpired):
             node_version = "did not start"
         add("ok" if node_version.startswith("v") else "fail", "runtime", f"{snap['runtime_id']} (Node {node_version})")

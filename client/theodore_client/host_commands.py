@@ -400,7 +400,8 @@ def _codex_app_server_install(codex: str, marketplace: Path, timeout: float = 12
     lines: queue.Queue = queue.Queue()
     with tempfile.TemporaryFile() as errors:
         try:
-            server = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+            server = subprocess.Popen([codex, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                                      creationflags=core.NO_WINDOW)
         except OSError as exc:
             return 127, f"{exc.__class__.__name__}: {exc} [codex app-server]", False
 

@@ -2010,7 +2010,7 @@ def _run_engine(args: list[str], *, python_passthrough: bool = False) -> int:
     output = None
     try:
         if python_passthrough or _stdout_is_terminal():
-            code = subprocess.call(command, env=engine_env(directory))
+            code = subprocess.call(command, env=engine_env(directory), creationflags=core.passthrough_flags())
         else:
             code, output, whole = _call_passing_output(command, engine_env(directory))
             if help_file is not None and code == 0 and whole and output:
@@ -2109,7 +2109,7 @@ def _call_passing_output(command: list[str], env: dict) -> tuple[int, bytes, boo
     with contextlib.suppress(Exception):
         sys.stdout.flush()
     sink = getattr(sys.stdout, "buffer", None)
-    proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE)
+    proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, creationflags=core.passthrough_flags())
     tail, total = b"", 0
     try:
         while True:
@@ -2169,7 +2169,7 @@ def _engine_refusal(directory: Path) -> Status | None:
     script = directory / "skills" / "pptx" / "scripts" / "pptx.py"
     try:
         probe = subprocess.run([str(engine_python(directory)), str(script), "--help"], env=engine_env(directory),
-                               capture_output=True, timeout=60)
+                               capture_output=True, timeout=60, creationflags=core.NO_WINDOW)
         out = core.child_text(probe.stdout).strip()
         answer = json.loads(out.splitlines()[-1]) if probe.returncode == 1 and out else {}
     except (OSError, ValueError, subprocess.TimeoutExpired, IndexError):

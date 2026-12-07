@@ -143,7 +143,8 @@ class _WSLResolver:
                 encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
                 self.child = subprocess.Popen(windows_command(interop) + ["-EncodedCommand", encoded],
                                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                              stderr=subprocess.DEVNULL, env=dict(env))
+                                              stderr=subprocess.DEVNULL, env=dict(env),
+                                              creationflags=0x08000000 if os.name == "nt" else 0)
             if self._stopping:   # shutdown may have started during Popen; resolve's error path stops the child too
                 raise TimeoutError("Windows proxy resolver is shutting down")
             return self.child

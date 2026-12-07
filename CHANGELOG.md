@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.28
+
+- Windows: no console window from any child the client starts; a background plugin update no longer opens Windows Terminal windows for each `codex` step.
+- Studio's build-ahead runs no longer count as the user's own applies in usage.
+
 ## 0.5.27
 
 - install page: short, readable install commands; the page-download heading and the held-command passage removed.

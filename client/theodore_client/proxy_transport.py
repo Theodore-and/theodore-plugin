@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 
 from . import network_diagnosis, proxy
 
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0    # CREATE_NO_WINDOW: no console window from a background job
+
 
 class ProxyFailure(OSError):
     def __init__(self, cause="NETWORK", server="", *, status=0, preconnect=False, config="", resolution=False,
@@ -76,7 +78,7 @@ def _native_arch():
     ran to its deadline (5 Dec 2026). The helper then starts as arm64; on an Intel Mac the name is unknown."""
     try:
         out = subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"], stdin=subprocess.DEVNULL,
-                             capture_output=True, timeout=5).stdout
+                             capture_output=True, timeout=5, creationflags=_NO_WINDOW).stdout
     except (OSError, subprocess.SubprocessError):
         return ()
     return ("/usr/bin/arch", "-arm64") if out.strip() == b"1" else ()
@@ -101,7 +103,7 @@ def mac_exchange(req, selected, deadline, limit, error_limit, env, *, dictionary
         child = None
         try:
             child = subprocess.Popen(cmd, env=dict(env), stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
             _wait(deadline)
             headers = snapshot = None
             seen = -1
@@ -207,7 +209,7 @@ def require_auth(selected, scheme):
 def _supports_auth(method, deadline, env):
     try:
         info = subprocess.run([_curl_command(), "-q", "-V"], timeout=_wait(deadline), env=dict(env),
-                              check=True, stdin=subprocess.DEVNULL, capture_output=True).stdout
+                              check=True, stdin=subprocess.DEVNULL, capture_output=True, creationflags=_NO_WINDOW).stdout
     except (OSError, subprocess.SubprocessError):
         return False
     return b"SSPI" in info and (b"SPNEGO" in info if method == "negotiate" else b"NTLM" in info)
@@ -249,7 +251,7 @@ def curl_exchange(req, selected, deadline, env, *, windows=False, auth=False):
                 spec = ("\n".join(config) + "\n").encode("utf-8")
                 try:
                     child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                             stderr=errors, env=dict(env))
+                                             stderr=errors, env=dict(env), creationflags=_NO_WINDOW)
                 except OSError:
                     raise ProxyFailure(server=server) from None
                 def kill():
@@ -337,7 +339,7 @@ def powershell_exchange(req, selected, deadline, limit, error_limit, env, *, int
     command = proxy.windows_command(interop) + ["-EncodedCommand", base64.b64encode(script.encode("utf-16-le")).decode("ascii")]
     with tempfile.TemporaryFile() as errors:
         try:
-            child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, env=dict(env))
+            child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, env=dict(env), creationflags=_NO_WINDOW)
         except OSError:
             raise ProxyFailure(server=server) from None
         timer = threading.Timer(max(0, deadline - time.monotonic()), child.kill)
