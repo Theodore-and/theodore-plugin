@@ -845,13 +845,15 @@ def _claude_skills_copy(record: dict, plugin_dir: Path) -> str | None:
     an update reaches them; taken back at uninstall and once the plugin is registered. The line to report, or None."""
     target = _claude_skills_dir()
     made: list[str] = list(record.get(CLAUDE_SKILLS_KEY) or [])
-    for skill, name in AGENTS_SKILL_LINKS.items():
-        source = plugin_dir / "plugins" / "theodore" / "skills" / skill
+    for skill, name in AGENTS_SKILL_LINKS.items():      # every check first: nothing is copied unless both can be
         dest = target / name
-        if not (source / "SKILL.md").is_file():
+        if not (plugin_dir / "plugins" / "theodore" / "skills" / skill / "SKILL.md").is_file():
             return None
         if (dest.exists() or dest.is_symlink()) and str(dest) not in made:
             return None
+    for skill, name in AGENTS_SKILL_LINKS.items():
+        source = plugin_dir / "plugins" / "theodore" / "skills" / skill
+        dest = target / name
         tmp = target / f".{name}.theodore-new"
         try:
             target.mkdir(parents=True, exist_ok=True)
@@ -864,6 +866,8 @@ def _claude_skills_copy(record: dict, plugin_dir: Path) -> str | None:
             os.replace(tmp, dest)
         except OSError:
             core.remove_tree(tmp)
+            if made:
+                record[CLAUDE_SKILLS_KEY] = made         # what is there is recorded: uninstall still takes it back
             return None
         if str(dest) not in made:
             made.append(str(dest))
