@@ -1,6 +1,6 @@
 #!/bin/sh
 # The local runner: every check of this repository, per platform, from one Mac. The GitHub Actions gate
-# (.github/workflows/gate.yml, on a push to gate/**, release/** or main) runs the same targets on the cloud pool, off this
+# (.github/workflows/gate.yml, on a push to gate/**, release/** or main) runs the same targets on GitHub-hosted runners, off this
 # Mac, and its per-row commit statuses count as this runner's records (import_pool, require).
 #
 #   ci/run.sh macos-arm64              natively
@@ -548,11 +548,11 @@ record() {
 # pass at that commit counts: a test failure needs its fix and a new commit. The stamp is written when every
 # required job has a green record and none is marked.
 REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime windows-x64-shim windows-x64-runtime linux-x64-shim linux-x64-runtime linux-arm64-shim linux-arm64-runtime network-job archives-build"
-# The GitHub Actions gate (.github/workflows/gate.yml) runs the rows on the cloud pool, off this Mac, and posts a commit
+# The GitHub Actions gate (.github/workflows/gate.yml) runs the rows on GitHub-hosted runners, off this Mac, and posts a commit
 # status per part (gate/plugin/<part>, split as the workflow splits them; gate/plugin/testfail/<part> marks a test
 # failure). Those statuses are taken here as per-target records of the commit (import_pool), so a release check no
 # longer depends on this Mac's sessions for the pool's rows:
-#   pool rows   secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-*
+#   hosted rows secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-*
 #   Mac rows    macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime: run here (ci/run.sh macos-arm64,
 #               ci/run.sh macos-x64 at the commit) until the release Mac is the gate's runner (GATE_MACOS=on); then
 #               they come from the gate's statuses too
@@ -731,7 +731,7 @@ require() {
   fi
   # The gate's rows at that commit with this Mac's own records of the others (the macOS rows until the Mac is its runner)
   if stamp_from_parts "$sha" >&2 && [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
-  echo "no green check for $sha: push it to gate/<name> (the GitHub Actions gate: every row but the macOS ones on the pool), then run ci/run.sh macos-arm64 and ci/run.sh macos-x64 at that commit here; or ci/run.sh all --azure (stamps in $LOGS/green/plugin/)" >&2; exit 1
+  echo "no green check for $sha: push it to gate/<name> (the GitHub Actions gate: every row but the macOS ones on GitHub-hosted runners), then run ci/run.sh macos-arm64 and ci/run.sh macos-x64 at that commit here; or ci/run.sh all --azure (stamps in $LOGS/green/plugin/)" >&2; exit 1
 }
 
 # --- which checks a commit needs: one table ---------------------------------------------------------------------------

@@ -1,22 +1,25 @@
-# The plugin's gate, the jobs (called by gate.yml, at main: the only workflow the runner group theodore-ci admits): every
-# target of `ci/run.sh all --azure` (REQUIRED_PARTS: secrets-scan, shim and runtime on macos-arm64, macos-x64,
-# windows-x64, linux-x64 and linux-arm64, network-job, archives-build) plus the index, split so the jobs run side by side
-# on the self-hosted pool (Azure VMs, one job per machine) and on the release Mac for the two macOS targets. Each job runs
-# ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART: one job or one part of the shim suite;
-# ci/windows-run.ps1 -PartIndex/-PartCount on Windows). The record is each job's conclusion, as GitHub Actions keeps it:
-# JOB_ROWS names the rows each job decides, and .github/ci/gate-status.sh (ci/run.sh require) reads them from the jobs of a
-# run of the gate at main only. The status job posts them as commit statuses for people to read:
+# The plugin's gate, the jobs (called by gate.yml, at main): every target of `ci/run.sh all --azure` (REQUIRED_PARTS:
+# secrets-scan, shim and runtime on macos-arm64, macos-x64, windows-x64, linux-x64 and linux-arm64, network-job,
+# archives-build) plus the index, split so the jobs run side by side on GitHub-hosted runners (a fresh VM per job:
+# ubuntu-24.04-arm, ubuntu-24.04, windows-2022) and, for the two macOS targets, on the release Mac (self-hosted, label
+# theodore-macos). Each job runs ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART: one job or one part of
+# the shim suite; ci/windows-run.ps1 -PartIndex/-PartCount on Windows). The record is each job's conclusion, as GitHub
+# Actions keeps it: JOB_ROWS names the rows each job decides, and .github/ci/gate-status.sh (ci/run.sh require) reads them
+# from the jobs of a run of the gate at main only. The status job posts them as commit statuses for people to read:
 # gate/plugin/<target>-<job>[:<k>of<n>] per row, gate/plugin/testfail/<...> when its log holds a FAIL or ERROR of a test
 # (only a new commit clears it: a test failure needs its fix), and gate/plugin = "checks green at <sha>" once every part
-# has passed at this commit. A job lost to something outside the code (a machine, a download) is rerun alone (ci-pool
-# rerun.sh, "Re-run failed jobs"); its newest attempt is then its result.
+# has passed at this commit. A job lost to something outside the code (a runner, a download) is rerun alone ("Re-run
+# failed jobs"); its newest attempt is then its result.
 #
 # Tokens: the jobs that run the commit's code and its dependencies have a token that can only read this repository's
 # contents (permissions: contents: read; persist-credentials: false, so not even that one stays in .git/config). They
 # hand only their logs to the `status` job (artifacts, read for the test-failure mark alone); that job alone can post a
-# status, and it runs no code of the commit (no checkout) on the controller. This repository is public: every job runs only for a push or by hand, so a
-# pull request (a fork's included) that calls this workflow gets no job, and the runner group admits no other workflow.
-# The macOS jobs run only when the repository variable GATE_MACOS is "on" (the release Mac as a runner).
+# status, and it runs no code of the commit (no checkout), on a GitHub-hosted runner of its own. This repository is
+# public: every job runs only for a push or by hand, so a pull request (a fork's included) that calls this workflow gets
+# no job, and gate.yml starts on no pull request. The only self-hosted machine is the release Mac (runner group
+# theodore-ci, which admits only this workflow at main): the macOS jobs run only when the repository variable
+# GATE_MACOS is "on"; otherwise they are skipped, their rows get no status and no stamp (the Mac's own ci/run.sh
+# records them, as before).
 name: gate-jobs
 
 on:
@@ -73,23 +76,10 @@ env:
     index|index-build
 
 jobs:
-  wake:
-    name: start the pool
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, theodore-controller]
-    timeout-minutes: 95
-    permissions:
-      actions: read
-    steps:
-      - name: Start the machines this run waits for
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: ci-wake
-
   linux:
     name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     permissions:
       contents: read
@@ -97,15 +87,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: secrets, job: scan, runner: theodore-linux-arm64, history: true }
-          - { target: network, job: job, runner: theodore-linux-arm64 }
-          - { target: archives, job: build, runner: theodore-linux-arm64 }
-          - { target: linux-arm64, job: shim, part: "1/2", runner: theodore-linux-arm64 }
-          - { target: linux-arm64, job: shim, part: "2/2", runner: theodore-linux-arm64 }
-          - { target: linux-arm64, job: runtime, runner: theodore-linux-arm64 }
-          - { target: linux-x64, job: shim, part: "1/2", runner: theodore-linux-x64 }
-          - { target: linux-x64, job: shim, part: "2/2", runner: theodore-linux-x64 }
-          - { target: linux-x64, job: runtime, runner: theodore-linux-x64 }
+          - { target: secrets, job: scan, runner: ubuntu-24.04-arm, history: true }
+          - { target: network, job: job, runner: ubuntu-24.04-arm }
+          - { target: archives, job: build, runner: ubuntu-24.04-arm }
+          - { target: linux-arm64, job: shim, part: "1/2", runner: ubuntu-24.04-arm }
+          - { target: linux-arm64, job: shim, part: "2/2", runner: ubuntu-24.04-arm }
+          - { target: linux-arm64, job: runtime, runner: ubuntu-24.04-arm }
+          - { target: linux-x64, job: shim, part: "1/2", runner: ubuntu-24.04 }
+          - { target: linux-x64, job: shim, part: "2/2", runner: ubuntu-24.04 }
+          - { target: linux-x64, job: runtime, runner: ubuntu-24.04 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -165,14 +155,14 @@ jobs:
   windows:
     name: windows-x64 ${{ matrix.part }}
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, theodore-windows-x64]
+    runs-on: windows-2022
     timeout-minutes: 45
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        # three machines (theodore-windows-x64 has ci-win-01..03): each runs a third of the side-by-side groups
+        # three runners: each runs a third of the side-by-side groups
         # (windows-run.ps1 -PartCount 3), so every test runs once in all; each part is its own row and the stamp needs all
         part: ["1/3", "2/3", "3/3"]
     steps:
@@ -186,7 +176,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
           # job reads it from GitHub Actions); the logs go to that job as an artifact, only for the test-failure mark.
-          # what ci/run.sh's run_windows does over SSH: the tracked files in C:\theodore-ci\repo, the warm cache kept
+          # what ci/run.sh's run_windows does over SSH: the tracked files in C:\theodore-ci\repo (a fresh runner: a cold cache)
           Remove-Item -Recurse -Force C:\theodore-ci -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force C:\theodore-ci\repo, C:\theodore-ci-cache | Out-Null
           & git archive --format=tar -o C:\theodore-ci\repo.tar HEAD
@@ -319,8 +309,8 @@ jobs:
     name: index
     needs: [linux, windows, macos]
     if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    # a pool machine, not the controller: tools/runtime_index.py is the commit's code
-    runs-on: [self-hosted, theodore-linux-arm64]
+    # tools/runtime_index.py is the commit's code: a runner of its own, with no token beyond contents: read
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     permissions:
       contents: read
@@ -368,7 +358,8 @@ jobs:
     name: statuses and stamp
     needs: [linux, windows, macos, index]
     if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: [self-hosted, theodore-controller]
+    # a GitHub-hosted runner of its own (gh and jq are in the image); no checkout, so none of the commit's code runs here
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -384,7 +375,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Only this job posts statuses, on the controller, and it runs no code of the commit (no checkout). A row's
+          # Only this job posts statuses, and it runs no code of the commit (no checkout). A row's
           # result is its job's conclusion in this run (the job's newest attempt), as GitHub Actions records it, through
           # JOB_ROWS above (job name | its rows): nothing a job writes decides a pass. A log a part handed over only decides
           # whether a failed row also gets the test-failure mark. The stamp is .github/ci/gate-status.sh green, from the
