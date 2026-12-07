@@ -2933,6 +2933,17 @@ class Relay(ServiceCase):
         send(2, "tools/list")
         names = sorted(t["name"] for t in wait(2)["result"]["tools"])
         self.assertEqual(names, ["guide", "list", "pptx", "search", "specimen", "theodore"])
+        # Both workers ready before the out-of-order pair. The service starts its second worker only once a call has
+        # waited COLD_START_S (1 s), so in the pair below it had 0.5 s to be ready: on a loaded machine its start took
+        # longer and the quick call waited for the first worker (the 0.5.30 gate on both Macs, 7 Dec 2026: 1522 and
+        # 1540 ms; 0.5.29 failed the same with a slow start). A 6 s call held while a quick one waits starts it here,
+        # with 5 s for its start.
+        send(30, "tools/call", {"name": "pptx", "arguments": {"args": ["sleep", "6"]}})
+        send(31, "tools/call", {"name": "pptx", "arguments": {"args": ["echo", "warm"]}})
+        wait(31)
+        with lock:
+            self.assertNotIn(30, answers, "the second worker did not start for a quick call held behind a long one")
+        wait(30)
         send(3, "tools/call", {"name": "pptx", "arguments": {"args": ["sleep", "1.5"]}, "_meta": {"progressToken": "tok"}})
         send(4, "tools/call", {"name": "pptx", "arguments": {"args": ["echo", "relay"]}})
         quick = wait(4)

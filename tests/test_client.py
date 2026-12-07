@@ -2986,8 +2986,10 @@ class HostTest(ClientCase):
         time.sleep(0.5)
         self.assertFalse(log.exists(), "only login --open opens the browser")
         _first, _nxt, tell = self.assertStatus(self.client("login", "--open", env=env), "SIGN_IN_REQUIRED", 65)
-        deadline = time.time() + 10
-        while not log.exists() and time.time() < deadline:
+        # The opener runs detached after the client exits; on a loaded Mac (the 0.5.30 gate under rc.55's native builds,
+        # macos-x64 under Rosetta) starting it took over 10 s. A pass returns as soon as it has written; only a fault waits.
+        deadline = time.monotonic() + 60
+        while not (log.exists() and log.read_text().strip()) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertTrue(log.exists(), "login --open opens the page")
         self.assertIn("/device?code=", log.read_text())
