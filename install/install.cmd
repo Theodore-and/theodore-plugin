@@ -50,6 +50,8 @@ set "THEODORE_INSTALL_INNER="
 rem The inbox tools by full path: a Git or MSYS tar.exe or curl.exe earlier on PATH behaves differently (GNU tar
 rem reads C:\... as a remote host name).
 set "IT_URL=https://theodoreand.ai/install/network"
+set "FILTER_FALLBACK=You can still use it in Claude: 1. On your phone, open theodoreand.ai/connect and tap Connect Theodore to Claude. 2. Then, on this computer, open claude.ai and ask for your deck."
+set "FILTER_NEXT=tell the user the message below, word for word, as two numbered steps; do not send them to an install page or ask them to contact IT. Only if they ask how their IT could allow Theodore on this computer, the steps are at %IT_URL%."
 set "REVOKE_SUPPORTED="
 set "SYS32=%SystemRoot%\System32"
 set "CURL=%SYS32%\curl.exe"
@@ -61,7 +63,7 @@ set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
 set "PIN_CLIENT_VERSION=0.5.29"
-set "PIN_CLIENT=client/client-0.5.29.tar 48f894ab598d89604b7e176c40244ea1d35e35d80ead76d8ee3ed70aa5d3dd30"
+set "PIN_CLIENT=client/client-0.5.29.tar d5dcd10ec4d3bde02227a42777368bb72d27bc707c7f99141c0e3468d635e98c"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 
@@ -1188,7 +1190,7 @@ goto :finish
 :network_failed
 set "MESSAGE=Theodore could not reach %FETCH_HOST%. Please check the internet connection."
 set "NEXT=tell the user the message below."
-if "%CAUSE%"=="WEB_FILTER" set "MESSAGE=Your company's network is blocking Theodore's service: %FETCH_HOST% answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at %IT_URL%."
+if "%CAUSE%"=="WEB_FILTER" set "MESSAGE=Your company's network blocks Theodore on this computer."
 if "%CAUSE%"=="TLS_INTERCEPT" set "MESSAGE=Your company's network inspects secure connections to %FETCH_HOST% with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at %IT_URL%."
 if "%CAUSE%"=="TLS_INTERCEPT" if defined REVOCATION_UNAVAILABLE set "MESSAGE=This computer cannot check the revocation of the certificate your company's network uses for %FETCH_HOST%, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at %IT_URL%."
 if "%CAUSE%"=="WEB_FILTER" set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
@@ -1196,6 +1198,8 @@ if "%CAUSE%"=="TLS_INTERCEPT" set "NEXT=tell the user the message below, word fo
 if "%CAUSE%"=="PROXY_AUTH" set "NEXT=tell the user the message below, word for word; nothing else is needed from them now."
 if "%CAUSE%"=="PROXY_AUTH" set "MESSAGE=The network proxy did not accept this account for %FETCH_HOST% (HTTP 407)."
 call :proxy_message
+if "%CAUSE%"=="WEB_FILTER" set "MESSAGE=%MESSAGE% %FILTER_FALLBACK%"
+if "%CAUSE%"=="WEB_FILTER" set "NEXT=%FILTER_NEXT%"
 echo THEODORE SETUP_FAILED: cause %CAUSE%: %FETCH_HOST% [%DETAIL%].
 setlocal EnableDelayedExpansion
 echo NEXT: !NEXT!

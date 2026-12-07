@@ -75,13 +75,16 @@ class NetworkDiagnosisTests(unittest.TestCase):
                 self.assertEqual(caught.exception.cause, "WEB_FILTER")
                 answer = api.offline(caught.exception, "fetch Theodore's keys")
                 self.assertEqual(answer.name, "OFFLINE")
-                self.assertEqual(answer.next_step, NEXT)
+                # The person is not sent to IT: Claude's connector runs from Claude's servers, added once from the phone.
+                self.assertTrue(answer.next_step.startswith("tell the user the message below, word for word, as two numbered steps; do not send them"))
+                self.assertIn(IT_URL, answer.next_step)
                 self.assertEqual(
                     answer.tell_user,
-                    "Your company's network is blocking Theodore's service: api.theodoreand.ai answered with the network's own page "
-                    "instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at "
-                    f"{IT_URL}.",
+                    "Your company's network blocks Theodore on this computer. You can still use it in "
+                    "Claude: 1. On your phone, open theodoreand.ai/connect and tap Connect Theodore to Claude. 2. Then, on this "
+                    "computer, open claude.ai and ask for your deck.",
                 )
+                self.assertNotIn(IT_URL, answer.tell_user)
                 self.assertNotIn("private response", str(caught.exception))
 
     def test_api_refusal_or_outage_keeps_its_code(self):

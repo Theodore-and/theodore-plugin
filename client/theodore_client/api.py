@@ -1429,8 +1429,11 @@ def _diagnosis_status(name: str, cause: str, detail: str) -> Status:
     host, _, evidence = detail.partition(" ")
     issued = re.match(r"certificate verification failed, issued by '([^']+)'", evidence)
     site = core.site_base()
-    message = network_diagnosis.user_message(cause, host, issued[1] if issued else "", f"{site}/install/network" if site else "", evidence=evidence)
+    page = f"{site}/install/network" if site else ""
+    message = network_diagnosis.user_message(cause, host, issued[1] if issued else "", page, evidence=evidence)
     next_step = "tell the user the message below, word for word; nothing else is needed from them now."
+    if cause == "WEB_FILTER":
+        message, next_step = f"{message} {network_diagnosis.filter_fallback(site)}", network_diagnosis.filter_next(page)
     status = Status(name, f"cause {cause}: {detail}", next_step, message)
     status.cause = cause
     return status

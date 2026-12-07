@@ -29,7 +29,7 @@ PIN_DL_BASE="https://dl.theodoreand.ai"
 PIN_MANIFEST_KEYS="man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 PIN_RUNTIME_ID="3108bb5a4cd09b58"
 PIN_CLIENT_VERSION="0.5.29"
-PIN_CLIENT="client/client-0.5.29.tar 48f894ab598d89604b7e176c40244ea1d35e35d80ead76d8ee3ed70aa5d3dd30"
+PIN_CLIENT="client/client-0.5.29.tar d5dcd10ec4d3bde02227a42777368bb72d27bc707c7f99141c0e3468d635e98c"
 PIN_PYTHON_darwin_arm64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-apple-darwin-install_only_stripped.tar.gz 353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e"
 PIN_PYTHON_darwin_x64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-apple-darwin-install_only_stripped.tar.gz 37c38fda76fec1fbf310adcbafb7f0d96af13b5511bf8ea954c3aa8eec185734"
 PIN_PYTHON_linux_arm64="runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz bb4b6392670c5d3f93876996fcaa19858a4a413a0c7720144c18b0d6f1f0db2d"
@@ -1003,6 +1003,8 @@ curl_host() {
 }
 # --- every address of Theodore's hosts (end) ---
 IT_URL=https://theodoreand.ai/install/network
+FILTER_FALLBACK="You can still use it in Claude: 1. On your phone, open theodoreand.ai/connect and tap Connect Theodore to Claude. 2. Then, on this computer, open claude.ai and ask for your deck."
+FILTER_NEXT="tell the user the message below, word for word, as two numbered steps; do not send them to an install page or ask them to contact IT. Only if they ask how their IT could allow Theodore on this computer, the steps are at $IT_URL."
 
 url_host() {
   uh=${1#*://}; uh=${uh%%/*}; uh=${uh##*@}; uh=${uh%%:*}
@@ -1052,10 +1054,11 @@ network_status() { # cause, attempted URL, safe detail
   ns_proxy=$(cat "$WORK/proxy.failure" 2>/dev/null)
   if [ -n "$ns_proxy" ]; then
     proxy_message "$1" "$ns_host" "$ns_proxy" "$3"
+    [ "$1" = WEB_FILTER ] && ns_next=$FILTER_NEXT pm_tell="$pm_tell $FILTER_FALLBACK"
     status SETUP_FAILED 68 "cause $1: $ns_host ($3)." "$ns_next" "$pm_tell"
   fi
   case "$1" in
-    WEB_FILTER) ns_tell="Your company's network is blocking Theodore's service: $ns_host answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at $IT_URL." ;;
+    WEB_FILTER) ns_next=$FILTER_NEXT; ns_tell="Your company's network blocks Theodore on this computer. $FILTER_FALLBACK" ;;
     TLS_INTERCEPT) ns_tell="Your company's network inspects secure connections to $ns_host with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at $IT_URL." ;;
     PROXY_AUTH) ns_tell="The network proxy did not accept this account for $ns_host (HTTP 407)." ;;
     *) ns_next="tell the user the message below."; ns_tell="Theodore could not reach $ns_host. Please check the internet connection." ;;
