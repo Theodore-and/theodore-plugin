@@ -21,6 +21,10 @@ Release-Stamp and Release-Of) and tags it plugin-v<V>.
                                              alone, and every restore commit (trailer Roll-Forward-Of) has exactly the
                                              tree of the tag it names. The gate skips the release App's pushes, so
                                              these commits are checked here instead; exit 1 and the reason otherwise
+  stamp-edits BASE HEAD                      the PR row "stamp fields": each stamp field whose value differs between BASE
+                                             and HEAD (a new "## Unreleased" heading is not one); exit 1 when any does.
+                                             --repo DIR (before the command) reads another checkout, so the row can run
+                                             the base's copy of this tool against a PR
   shipped-changed --since REV [--head REV]   exit 0 when a shipped file (what the archives and the client tar read, the
                                              install files and the build tools) differs between the two, stamp fields
                                              aside; 1 when nothing shipped changed. Prints the files
@@ -316,6 +320,31 @@ def release_commit_problems(rev: str, since: str | None = None, cwd: Path = ROOT
     return problems
 
 
+def stamp_fields(path: str, text: str) -> list[list[str]]:
+    """Each stamp rule's values in `text`, in order (CHANGELOG: the version headings; "Unreleased" is a PR's own)."""
+    values = [[m.group(2) for m in rule.finditer(text)] for rule in NEUTRAL_RULES.get(path, ())]
+    if path == CHANGELOG:
+        values = [[v for v in vs if v != "Unreleased"] for vs in values]
+    return values
+
+
+def stamp_edits(base: str, head: str, cwd: Path = ROOT) -> list[str]:
+    """Stamp fields whose values differ between base and head: what only the release App's commit may change."""
+    edits = []
+    for path in STAMP_FILES:
+        texts = []
+        for rev in (base, head):
+            done = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            texts.append(done.stdout.decode("utf-8", errors="replace") if done.returncode == 0 else "")
+        before, after = (stamp_fields(path, t) for t in texts)
+        for rule, old, new in zip(NEUTRAL_RULES[path], before, after):
+            if old != new:
+                name = "version heading" if path == CHANGELOG else re.search(r"[A-Za-z_][A-Za-z0-9_]{3,}", rule.pattern).group(0)
+                gone, came = [v for v in old if v not in new], [v for v in new if v not in old]
+                edits.append(f"{path}: {name} {', '.join(gone) or '(none)'} -> {', '.join(came) or '(order or count)'}")
+    return edits
+
+
 # ------------------------------------------------------------------------------------------------ stamp-equivalent
 def manifest_pairs(keys_dir: Path) -> list[tuple[str, str]]:
     """(production text, staging text) for each manifest key, kid and x, in the key files' order."""
@@ -395,12 +424,14 @@ def backend_satisfies(required: str, served: str) -> bool:
 # ---------------------------------------------------------------------------------------------------------- main
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--repo", type=Path, default=ROOT, help="the checkout to read (stamp-edits)")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("next"); p.add_argument("--published", action="store_true"); p.add_argument("--builds", action="append", default=[])
     p = sub.add_parser("stamp"); p.add_argument("--version", required=True); p.add_argument("--date"); p.add_argument("--no-pins", action="store_true")
     p = sub.add_parser("neutral-key"); p.add_argument("rev")
     p = sub.add_parser("verify-stamp-only"); p.add_argument("base"); p.add_argument("head")
     p = sub.add_parser("verify-release-commits"); p.add_argument("rev"); p.add_argument("--since")
+    p = sub.add_parser("stamp-edits"); p.add_argument("base"); p.add_argument("head")
     p = sub.add_parser("shipped-changed"); p.add_argument("--since", required=True); p.add_argument("--head", default="HEAD")
     p = sub.add_parser("release-of"); p.add_argument("rev")
     p = sub.add_parser("check-source"); p.add_argument("sha"); p.add_argument("--main", default="origin/main")
@@ -436,6 +467,13 @@ def main(argv: list[str] | None = None) -> int:
         if problems:
             return 1
         print(f"release commits stamp-only: {args.rev[:12]}" + (f" since {args.since}" if args.since else ""))
+    elif args.command == "stamp-edits":
+        edits = stamp_edits(args.base, args.head, args.repo)
+        for line in edits:
+            print(f"stamp field edited: {line}")
+        if edits:
+            return 1
+        print(f"no stamp field edited: {args.base[:12]}..{args.head[:12]}")
     elif args.command == "shipped-changed":
         files = shipped_changed(args.since, args.head)
         for f in files:

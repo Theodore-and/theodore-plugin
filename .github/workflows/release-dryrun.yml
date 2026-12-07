@@ -92,6 +92,24 @@ jobs:
           sed -i 's|"api_base": "https://api.theodoreand.ai"|"api_base": "https://x.invalid"|' plugins/theodore/skills/pptx/scripts/launcher.json
           if python3 tools/sync_launchers.py --check --neutral; then echo "::error::--neutral let a non-stamp field through"; exit 1; fi
           git checkout -q -- . && echo "client change: full stale, neutral in step; another field: refused"
+      - name: the stamp-fields row refuses a PR that edits pins as a person, accepts it from the App
+        run: |
+          git config user.name person; git config user.email person@example.invalid
+          base=$(git rev-parse HEAD)
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path("install/install.cmd"); t = p.read_bytes().decode()
+          p.write_bytes(re.sub(r'(set "PIN_CLIENT=client/client-\S+ )[0-9a-f]{64}', lambda m: m.group(1) + "f" * 64, t, count=1).encode())
+          PY
+          git commit -qam "a person restamps the client pin"; pins=$(git rev-parse HEAD)
+          row() { AUTHOR="$1" BOT="$2" BASE="$base" HEAD_SHA="$3" ci/release/stamp-fields.sh; }
+          if row "$GITHUB_ACTOR" "theodore-release[bot]" "$pins"; then echo "::error::a person's pin edit passed"; exit 1; fi
+          if row "$GITHUB_ACTOR" "" "$pins"; then echo "::error::with RELEASE_BOT_NAME unset, a pin edit passed"; exit 1; fi
+          row "theodore-release[bot]" "theodore-release[bot]" "$pins" || { echo "::error::the App's own PR was refused"; exit 1; }
+          git reset -q --hard "$base"; echo "x = 0  # a fix" >> client/theodore_client/cli.py
+          git commit -qam "a person's code change"
+          row "$GITHUB_ACTOR" "theodore-release[bot]" "$(git rev-parse HEAD)" || { echo "::error::a code-only PR was refused"; exit 1; }
+          git reset -q --hard "$base"; echo "pin edit by a person: refused (bot set or unset); by the App: accepted; code only: accepted"
 
   plan-and-stamp:
     runs-on: ubuntu-24.04

@@ -259,6 +259,42 @@ class ReleaseCommits(Base):
         self.assertIn("tree is not plugin-v9.8.6's", " ".join(rs.release_commit_problems(head, cwd=repo.path)))
 
 
+class StampEdits(Base):
+    """The PR row "stamp fields": a PR's edit of any stamp field is named; everything else is the PR's own."""
+
+    def test_pins_and_versions_are_named(self):
+        repo = Repo(self.tmp)
+        base = run(repo.path, "git", "rev-parse", "HEAD")
+        repo.edit("install/install.cmd", 'set "PIN_CLIENT=client/client-', 'set "PIN_CLIENT=client/client-9')
+        pins = repo.commit("a person restamps a pin")
+        edits = rs.stamp_edits(base, pins, repo.path)
+        self.assertEqual(len(edits), 1)
+        self.assertTrue(edits[0].startswith("install/install.cmd: PIN_CLIENT "), edits)
+        rs.stamp("9.8.7", "2026-12-08", root=repo.path)
+        bumped = repo.commit("a person bumps the version")
+        names = " ".join(rs.stamp_edits(pins, bumped, repo.path))
+        for path in (rs.INIT, *rs.PLUGIN_JSONS, rs.LAUNCHERS[0]):
+            self.assertIn(path, names)
+        self.assertEqual(rs.main(["--repo", str(repo.path), "stamp-edits", base, bumped]), 1)
+
+    def test_code_and_a_new_unreleased_heading_are_not_stamp_edits(self):
+        repo = Repo(self.tmp)
+        base = run(repo.path, "git", "rev-parse", "HEAD")
+        repo.edit("client/theodore_client/core.py", "x = 1", "x = 2")
+        repo.edit(rs.CHANGELOG, "# Changes\n", "# Changes\n\n## Unreleased\n\n- a fix.\n")
+        head = repo.commit("a fix")
+        self.assertEqual(rs.stamp_edits(base, head, repo.path), [])
+        self.assertEqual(rs.main(["--repo", str(repo.path), "stamp-edits", base, head]), 0)
+
+    def test_a_changed_version_heading_is_named(self):
+        repo = Repo(self.tmp)
+        repo.edit(rs.CHANGELOG, "# Changes\n", "# Changes\n\n## 9.8.6 (2026-12-01)\n\n- old.\n")
+        base = repo.commit("released")
+        repo.edit(rs.CHANGELOG, "## 9.8.6 (2026-12-01)", "## 9.8.9 (2026-12-01)")
+        head = repo.commit("a person renumbers")
+        self.assertIn("CHANGELOG.md: version heading", rs.stamp_edits(base, head, repo.path)[0])
+
+
 class Backend(unittest.TestCase):
     def test_tags_compare_by_date_then_number(self):
         self.assertTrue(rs.backend_satisfies("", "untagged"))

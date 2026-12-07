@@ -1,0 +1,30 @@
+# The PR row "stamp fields" (pipeline design A.1; approved by the release session 8 Dec 2026): a pull request to main
+# that edits a stamp field (versions, client pins, shim_version, a CHANGELOG version heading) fails unless the release
+# App wrote it. PRs no longer bump versions or restamp pins: the release commit does, and the gate's
+# sync_launchers --check --neutral no longer asks them to. The rule is judged by tools/release_stamp.py as it is on
+# main (ci/release/stamp-fields.sh). Make "stamp fields" a required check of main's ruleset.
+#
+# No secrets, no write: a read-only token, and a pull request from a fork runs it the same way.
+name: stamp-fields
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  stamp-fields:
+    name: stamp fields
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - env:
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          BOT: ${{ vars.RELEASE_BOT_NAME }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: ci/release/stamp-fields.sh
