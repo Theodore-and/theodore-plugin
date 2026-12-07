@@ -168,12 +168,17 @@ jobs:
     steps:
       # what the pool's Windows machines had (ci-pool vm/windows-setup.ps1), before any of the commit's code: the CI
       # folders out of Defender's real-time scan (thousands of small files per job: the suites ran ~4x slower without it)
-      # and long paths on
-      - name: Defender exclusions and long paths, as the pool's machines had them
+      # and long paths on. The hosted image also has "Automatically detect settings" (WPAD) on, and its network answers
+      # no WPAD: the launcher's proxy tests (a 407 from the local test server) then report "proxy configuration could not
+      # be loaded" instead of the 407; the pool's machines had no auto-detect, so it is turned off here too.
+      - name: Defender exclusions, long paths and no proxy auto-detect, as the pool's machines had them
         shell: powershell
         run: |
           Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, 'C:\theodore-ci', 'C:\theodore-ci-cache'
           Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          $c = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Connections'
+          $v = (Get-ItemProperty $c).DefaultConnectionSettings
+          if ($v -and $v.Length -gt 8) { $v[8] = $v[8] -band 0xF7; Set-ItemProperty $c -Name DefaultConnectionSettings -Value $v }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           clean: true
