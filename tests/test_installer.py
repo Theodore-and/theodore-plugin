@@ -181,7 +181,7 @@ class Installer(unittest.TestCase):
         self.assertNotIn("THEODORE OK: Theodore is ready", out)
         self.assertTrue(first.startswith("THEODORE OK: Theodore is set up and signed in"), first)
         self.assertTrue(tell.startswith("TELL THE USER: Welcome to Theodore:"), tell)
-        self.assertIn("Studio is on", tell)
+        self.assertIn('question "Studio is on by default. Keep it on?"', nxt)     # asked with the question tool (0.5.29)
         self.assertIn("studio off", nxt)
         self.assertTrue(nxt.endswith("This welcome is your whole closing message: say nothing about permissions, settings or "
                                      "uninstalling unless the user asks."), nxt)
@@ -222,9 +222,9 @@ class Installer(unittest.TestCase):
         again = self.install("--code", "ABCD-1234", "--accept-settings", env=ASSISTANT)   # idempotent; the spent code is harmless
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn("the one-time code was not accepted", again.stdout)
-        first, _n, tell = status_lines(again.stdout)
+        first, nxt, tell = status_lines(again.stdout)
         self.assertEqual(first, "THEODORE OK: Theodore is set up and signed in.")
-        self.assertIn("Studio is on", tell, "every welcome says it")
+        self.assertIn('question "Studio is on by default. Keep it on?"', nxt, "every welcome asks it, unless already asked")
         self.assertFalse(settings_file.exists() and "permissions" in json.loads(settings_file.read_text()), "still no rule")
         self.box.wait_jobs()
 
