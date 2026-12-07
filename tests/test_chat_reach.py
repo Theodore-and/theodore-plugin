@@ -282,9 +282,19 @@ class TheChoiceInTheAppsChats(AppCase):
                          "no plugin on the account: the entry is the route, and it says the choice")
 
     @APP_ONLY
-    def test_no_set_up_no_choice(self):
+    def test_a_fresh_add_is_the_choice_until_the_person_takes_the_line_out(self):
+        """7 Dec 2026, "Add Theodore to Claude": the person added the plugin from Theodore's Home, which is their choice.
+        Before any Theodore text wrote the line, the app's chats and Claude Code hear it from the server (Claude Code
+        reads its instructions file only at a session's start); Codex hears nothing here; once the line was written and
+        the person took it out, nothing again."""
         self.sign_in()
+        self.assertEqual(self.start("claude-ai").get("instructions"), routing.CHAT_TEXT)
+        self.assertEqual(self.start("claude-code").get("instructions"), routing.TEXT)
+        self.assertNotIn("instructions", self.start("codex-mcp-client"))
+        claude_md = self.choose()
+        claude_md.write_text("# mine\n", encoding="utf-8")
         self.assertNotIn("instructions", self.start("claude-ai"))
+        self.assertNotIn("instructions", self.start("claude-code"))
 
 
 class TheChatToolLoadsUpfront(AppCase):

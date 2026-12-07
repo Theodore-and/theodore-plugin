@@ -317,12 +317,20 @@ def _client_mode(info) -> None:
 def chat_instructions() -> str | None:
     """What this server tells the Claude app's chats and Cowork when it starts (the MCP `instructions` of `initialize`):
     the person's choice of Theodore for every presentation, while it stands on this computer (routing.chosen). Only for
-    a Claude app client that gets a tool: Claude Code and Codex read the same choice from their instructions files, and a
-    silent entry (the account's plugin serves) or a blocked server says nothing."""
-    if not chatbuild.APP_CLIENT or SILENT or BLOCKED is not None:
+    a Claude app client that gets a tool, and for Claude Code before Theodore ever wrote its line there; otherwise Claude
+    Code and Codex read the same choice from their instructions files. A line the person deleted withdrew the choice:
+    nothing is said. A silent entry (the account's plugin serves) or a blocked server says nothing."""
+    if SILENT or BLOCKED is not None:
         return None
     from . import routing
-    return routing.CHAT_TEXT if routing.chosen() else None
+    if not (routing.chosen() or routing.never_written()):
+        return None
+    if chatbuild.APP_CLIENT:
+        return routing.CHAT_TEXT
+    # Claude Code with the plugin added from the person's account ("Add Theodore to Claude", 7 Dec 2026): its
+    # instructions file has no Theodore line until the first Theodore text writes it, read only from the next session;
+    # until then the same choice comes from here, so the first "make me a deck" goes to Theodore too.
+    return routing.TEXT if FOR is None and CLIENT_NAME == "claude-code" and routing.never_written() else None
 
 
 def _text(text: str, error: bool = False) -> dict:
