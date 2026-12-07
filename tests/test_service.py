@@ -2061,7 +2061,8 @@ class GatheringUnit(unittest.TestCase):
         gatherer._run_batch = run_batch                                  # noqa: SLF001
         return gatherer, os.path.realpath(lead), sent
 
-    def burst(self, gatherer, lead: str, gap_s: float = 0.01) -> list:
+    def burst(self, gatherer, lead: str, gap_s: float = 0.01, late: dict | None = None) -> list:
+        """`late`: a part's thread held this long before it reaches the gathering (a loaded machine's late start)."""
         from types import SimpleNamespace
         members = []
         gatherer.on_way[lead] = 3                     # three designers' applies admitted (tools: parts.coming)
@@ -2071,8 +2072,10 @@ class GatheringUnit(unittest.TestCase):
                                    out=lambda *_a, **_k: None, count=lambda *_a, **_k: None)
             shape = ("9.9", lead, ("apply", "--json"), ())
             # on its way until the gathering takes it in (tools passes the lead it was counted under)
-            thread = threading.Thread(target=gatherer.run, args=(call, "9.9", ["apply", f"{lead}/parts/{name}"], {},
-                                                                (shape, f"{lead}/parts/{name}"), lead))
+            def run(call=call, name=name):
+                time.sleep((late or {}).get(name, 0.0))
+                gatherer.run(call, "9.9", ["apply", f"{lead}/parts/{name}"], {}, (shape, f"{lead}/parts/{name}"), lead)
+            thread = threading.Thread(target=run)
             thread.start()
             threads.append(thread)
             members.append(call)
@@ -2130,7 +2133,12 @@ class GatheringUnit(unittest.TestCase):
         from theodore_client.service import parts
         logged: list = []
         gatherer, lead, sent = self.gatherer(logged)
-        self.burst(gatherer, lead, gap_s=4 * parts.GATHER_S)
+        # The window's re-arming is what this test checks, not GATHER_CAP_S (its own test is the ahead's group below):
+        # on hosted macOS (7 Dec 2026, twice) the third part's thread started past the 250 ms cap, the cap cut the
+        # first two, and the third went a second later. Held 0.4 s here, the third is always that late, and the cap
+        # is set out of its way.
+        with mock.patch.object(parts, "GATHER_CAP_S", 30.0):
+            self.burst(gatherer, lead, gap_s=4 * parts.GATHER_S, late={"s03": 0.4})
         self.assertEqual(sorted(name for _t, names in sent for name in names),
                          [f"{lead}/parts/{name}" for name in ("s01", "s02", "s03")])
         times = [t for t, _names in sent]             # never by rounding: two sends 84 us apart straddled 0.795 (29 Nov)
