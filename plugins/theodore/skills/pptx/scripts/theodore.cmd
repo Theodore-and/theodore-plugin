@@ -42,6 +42,8 @@ setlocal EnableExtensions DisableDelayedExpansion
 rem The inbox tools by full path: a Git or MSYS tar.exe or curl.exe earlier on PATH behaves differently (GNU tar
 rem reads C:\... as a remote host name).
 set "IT_URL=https://theodoreand.ai/install/network"
+set "FILTER_FALLBACK=You can still use it in Claude: 1. On your phone, open theodoreand.ai/connect and tap Connect Theodore to Claude. 2. Then, on this computer, open claude.ai and ask for your deck."
+set "FILTER_NEXT=tell the user the message below, word for word, as two numbered steps; do not send them to an install page or ask them to contact IT. Only if they ask how their IT could allow Theodore on this computer, the steps are at %IT_URL%."
 set "REVOKE_SUPPORTED="
 set "SYS32=%SystemRoot%\System32"
 
@@ -1225,8 +1227,8 @@ exit /b 68
 :failed_filter
 if not defined F_HOST call :failed_host
 echo THEODORE SETUP_FAILED: cause WEB_FILTER: %F_DETAIL%.
-echo NEXT: tell the user the message below, word for word; nothing else is needed from them now.
-echo TELL THE USER: Your company's network is blocking Theodore's service: %F_HOST% answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at %IT_URL%.
+echo NEXT: %FILTER_NEXT%
+echo TELL THE USER: Your company's network blocks Theodore on this computer. %FILTER_FALLBACK%
 exit /b 68
 :failed_tls
 if not defined F_HOST call :failed_host
@@ -1252,6 +1254,8 @@ exit /b 68
 set "FETCH_HOST=%F_HOST%"
 set "CAUSE=%F_CAUSE%"
 call :proxy_message
+if /i "%F_CAUSE%"=="WEB_FILTER" set "MESSAGE=%MESSAGE% %FILTER_FALLBACK%"
+if /i "%F_CAUSE%"=="WEB_FILTER" set "NEXT=%FILTER_NEXT%"
 echo THEODORE SETUP_FAILED: cause %F_CAUSE%: %F_DETAIL%.
 echo NEXT: %NEXT%
 echo TELL THE USER: %MESSAGE%

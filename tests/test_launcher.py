@@ -340,10 +340,11 @@ class Failures(LauncherCase):
         python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
         key = python["url"].split("/dl/", 1)[1]
         self.api.files[key] = b" \t \r\n<!doctype html>private block text"
-        first, _, tell = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
+        first, next_step, tell = self.assertStatus(self.run_launcher("guide", "pptx"), "SETUP_FAILED", 68)
         self.assertIn("cause WEB_FILTER", first)
-        self.assertIn("127.0.0.1", tell)
-        self.assertIn("/install/network", tell)
+        self.assertIn("theodoreand.ai/connect", tell)
+        self.assertNotIn("/install/network", tell)
+        self.assertIn("/install/network", next_step)
         self.assertNotIn("private block text", tell)
 
     def test_wrong_checksum_is_hash_mismatch_and_clears_for_a_retry(self):

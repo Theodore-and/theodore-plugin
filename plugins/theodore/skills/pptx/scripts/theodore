@@ -1135,6 +1135,8 @@ curl_host() {
 }
 # --- every address of Theodore's hosts (end) ---
 IT_URL=https://theodoreand.ai/install/network
+FILTER_FALLBACK="You can still use it in Claude: 1. On your phone, open theodoreand.ai/connect and tap Connect Theodore to Claude. 2. Then, on this computer, open claude.ai and ask for your deck."
+FILTER_NEXT="tell the user the message below, word for word, as two numbered steps; do not send them to an install page or ask them to contact IT. Only if they ask how their IT could allow Theodore on this computer, the steps are at $IT_URL."
 
 url_host() {
   uh=${1#*://}; uh=${uh%%/*}; uh=${uh##*@}; uh=${uh%%:*}
@@ -1578,17 +1580,21 @@ failed_status() { # reads $B/failed (cause on line 1, detail on line 2), removes
   proxy_observed=$(cat "$B/proxy.failure" 2>/dev/null)
   [ -z "$proxy_observed" ] || {
     proxy_message "$cause" "$failed_host" "$proxy_observed" "$detail"
-    status SETUP_FAILED 68 "cause $cause: $failed_host ($detail)." "tell the user the message below, word for word; nothing else is needed from them now." "$pm_tell"
+    next="tell the user the message below, word for word; nothing else is needed from them now."
+    [ "$cause" = WEB_FILTER ] && next=$FILTER_NEXT pm_tell="$pm_tell $FILTER_FALLBACK"
+    status SETUP_FAILED 68 "cause $cause: $failed_host ($detail)." "$next" "$pm_tell"
   }
   rm -f "$B/failed"
   case "$cause" in
     WEB_FILTER|TLS_INTERCEPT)
       [ -n "$failed_host" ] || failed_host=$(url_host "$(jget "$CONF" stage1_client_url)")
       case "$cause" in
-        WEB_FILTER) tell="Your company's network is blocking Theodore's service: $failed_host answered with the network's own page instead of Theodore's. If your company allows only listed sites, the steps for its administrators are at $IT_URL." ;;
+        WEB_FILTER) tell="Your company's network blocks Theodore on this computer. $FILTER_FALLBACK" ;;
         TLS_INTERCEPT) tell="Your company's network inspects secure connections to $failed_host with a certificate this computer does not trust, so Theodore stopped rather than connect insecurely. The steps for your company's administrators are at $IT_URL." ;;
       esac
-      status SETUP_FAILED 68 "cause $cause: $detail." "tell the user the message below, word for word; nothing else is needed from them now." "$tell" ;;
+      next="tell the user the message below, word for word; nothing else is needed from them now."
+      [ "$cause" = WEB_FILTER ] && next=$FILTER_NEXT
+      status SETUP_FAILED 68 "cause $cause: $detail." "$next" "$tell" ;;
     NETWORK) next="check the internet connection, then run $RUN again."
              tell="Theodore could not download its files. Please check the internet connection."
              # The account's copy probed the download host in this same call (1c) and reached it: the sites are allowed
