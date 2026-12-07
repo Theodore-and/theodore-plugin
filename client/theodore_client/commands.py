@@ -1880,7 +1880,10 @@ def _update_plugins(job: Job) -> None:
 
     plugin = core.home().plugin
     claude = core.host_executable("claude")
-    claude_version = _host_commands._claude_plugin_version(claude) if claude and record.get("claude_registered") is not False else None
+    # Claude Code's copy is updated whoever added it: claude_registered False says only that Theodore did not add it
+    # (so the uninstall leaves it), and the copy it records is Theodore's plugin all the same (7 Dec: a Windows user's
+    # Claude Code stayed on plugin 0.5.2, skipped by every job without a word).
+    claude_version = _host_commands._claude_plugin_version(claude) if claude else None
     codex = core.host_executable("codex")
     cli = _host_commands._codex_cli(codex) if codex and record.get("codex_registered") is not False else None
     codex_version = _host_commands._codex_plugin_version(codex, cli) if cli is not None else None
@@ -1905,9 +1908,17 @@ def _update_plugins(job: Job) -> None:
         result("claude-code", "current")
     elif due("claude-code"):
         job.progress("updating Claude Code's plugin")
-        _host_commands._run([claude, "plugin", "marketplace", "update", "theodore"], timeout=60)
+        market, market_out = _host_commands._run([claude, "plugin", "marketplace", "update", "theodore"], timeout=60)
         code, out = _host_commands._run([claude, "plugin", "update", "theodore@theodore"], timeout=60)
-        result("claude-code", "updated" if code == 0 else f"claude plugin update failed: {(out.splitlines() or ['no output'])[-1]}"[:200])
+        installed = _host_commands._claude_plugin_version(claude) if code == 0 and latest else None
+        if code != 0:
+            result("claude-code", f"claude plugin update failed: {(out.splitlines() or ['no output'])[-1]}"[:200])
+        elif latest and (installed is None or install._newer(latest, installed)):
+            # Exit 0 is no proof: with its marketplace not refreshed, `plugin update` finds nothing newer and says so.
+            why = f"; its marketplace update said: {(market_out.splitlines() or ['no output'])[-1]}" if market != 0 else ""
+            result("claude-code", f"claude still reports {installed or 'no installed version'} after update (expected {latest}){why}"[:300])
+        else:
+            result("claude-code", "updated")
 
     if codex_version is None:
         results.pop("codex", None)

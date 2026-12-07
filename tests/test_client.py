@@ -2645,14 +2645,18 @@ class AutoUpdate(ClientCase):
         doc = {"schema": "theodore-plugin-latest@1", "version": version, "archive": f"theodore-plugin-{version}.tar.gz",
                "sha256": "0" * 64, "size": 1}
         self.api.files["plugin/latest.json"] = json.dumps(self.api.signed(doc)).encode()
+        self.box.env["FAKE_CLAUDE_LATEST"] = version     # a fake Claude Code's `plugin update` reaches it
 
     def fake_claude(self, update_rc: int = 0) -> Path:
         bin_dir = self.box.tmp / "fakebin"
         bin_dir.mkdir(exist_ok=True)
         log = self.box.tmp / "claude-calls.log"
+        updated = self.box.tmp / "claude-updated-to"     # what `plugin update` took it to: its list says so after
         (bin_dir / "claude").write_text(f'#!/bin/sh\necho "claude $*" >> "{log}"\ncase "$*" in\n'
-                                        '"plugin list --json") echo \'[{"id": "theodore@theodore", "version": "0.3.4"}]\';;\n'
-                                        f'"plugin update theodore@theodore") [ {update_rc} -eq 0 ] || {{ echo "Error: managed settings forbid plugin updates" >&2; exit {update_rc}; }};;\n'
+                                        f'"plugin list --json") v=0.3.4; [ -f "{updated}" ] && v=$(cat "{updated}"); '
+                                        'echo "[{\\"id\\": \\"theodore@theodore\\", \\"version\\": \\"$v\\"}]";;\n'
+                                        f'"plugin update theodore@theodore") [ {update_rc} -eq 0 ] || {{ echo "Error: managed settings forbid plugin updates" >&2; exit {update_rc}; }}; '
+                                        f'[ -n "$FAKE_CLAUDE_LATEST" ] && printf %s "$FAKE_CLAUDE_LATEST" > "{updated}";;\n'
                                         'esac\nexit 0\n')
         (bin_dir / "claude").chmod(0o755)
         self.box.env["PATH"] = f"{bin_dir}{os.pathsep}{self.box.env['PATH']}"
