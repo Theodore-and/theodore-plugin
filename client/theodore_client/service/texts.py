@@ -198,6 +198,7 @@ class _Held:
         self._items: collections.OrderedDict = collections.OrderedDict()
         self._size = 0
         self._lock = threading.Lock()
+        self.cleared = 0                    # times cleared (a refusal): a split call compares it before and after
 
     def get(self, key):
         with self._lock:
@@ -229,6 +230,7 @@ class _Held:
         with self._lock:
             self._items.clear()
             self._size = 0
+            self.cleared += 1
 
     def __len__(self) -> int:
         return len(self._items)
@@ -301,6 +303,7 @@ class Texts:
         if len(chunks) == 1:
             return self._fetch_batch(items, what)
         results: list = [None] * len(chunks)
+        cleared = self._held.cleared
 
         def run(number: int) -> None:
             try:
@@ -314,6 +317,8 @@ class Texts:
             thread.join()
         for result in results:
             if isinstance(result, BaseException):
+                if self._held.cleared != cleared:   # a batch refused: one answered and stored after it holds nothing either
+                    self._held.clear()
                 raise result
         return [got for result in results for got in result]
 

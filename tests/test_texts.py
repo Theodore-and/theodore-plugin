@@ -390,6 +390,26 @@ class RefusedForNow(TextsCase):
                          "a refusal drops everything held (Texts.forget), the batch that came included, as before the retry")
         self.assertEqual([self.fake.served["specimen", name, 200] for name in names[:8]], [2] * 8)
 
+    def test_a_split_call_refused_holds_nothing_when_its_other_batch_is_stored_after_the_refusal(self):
+        names = [f"s{n:02d}.jpg" for n in range(12)]
+        self.fake.specimens.update({name: JPEG + name.encode() for name in names})
+        self.fake.batch_refuse = lambda items: (429, "rate_limited", 1) if any(i.get("file") == "s11.jpg" for i in items) else None
+        forgotten = threading.Event()
+        forget, put = self.texts.forget, self.texts._held.put
+
+        def forget_then_tell(*args, **kwargs):
+            forget(*args, **kwargs)
+            forgotten.set()
+
+        def put_after_the_refusal(key, *args, **kwargs):     # the answered batch is stored only once the other was refused
+            self.assertTrue(forgotten.wait(10), "the refused batch never dropped what was held")
+            put(key, *args, **kwargs)
+        self.texts.forget = forget_then_tell
+        self.texts._held.put = put_after_the_refusal
+        status, _slept = self.call_sleeping(lambda: self.texts.specimens(names))
+        self.assertEqual(status.name, "RETRY")
+        self.assertEqual(len(self.texts._held), 0, "a refused split call holds nothing, whatever order its batches end in")
+
 
 class OlderService(TextsCase):
     def test_without_the_batch_route_the_single_routes_answer_and_are_kept_for_a_while(self):
