@@ -188,6 +188,77 @@ class Source(Base):
             rs.check_source(side, "main", repo.path)                 # not reachable from main
 
 
+class ReleaseCommits(Base):
+    """plan.sh's check (the gate skips the release App's pushes): a release commit is stamp fields over one parent,
+    and a restore commit is exactly a tag's tree."""
+
+    def release(self, repo: Repo, version: str, merged: str) -> str:
+        rs.stamp(version, "2026-12-08", root=repo.path)
+        return repo.commit(f"Release plugin {version}", f"Release-Stamp: {version}", f"Release-Of: {merged}")
+
+    def test_a_stamp_only_release_commit_passes(self):
+        repo = Repo(self.tmp)
+        merged = repo.commit("a merge")
+        head = self.release(repo, "9.8.7", merged)
+        self.assertEqual(rs.release_commit_problems(head, cwd=repo.path), [])
+        self.assertEqual(rs.release_commit_problems(head, since=head, cwd=repo.path), [])
+
+    def test_a_release_commit_that_also_changes_another_file_is_refused(self):
+        repo = Repo(self.tmp)
+        merged = repo.commit("a merge")
+        repo.edit("client/theodore_client/core.py", "x = 1", "x = 2")
+        head = self.release(repo, "9.8.7", merged)
+        problems = rs.release_commit_problems(head, cwd=repo.path)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("changes more than stamp fields: client/theodore_client/core.py", problems[0])
+        # a later merge on top: the range since the last good tag still finds it
+        run(repo.path, "git", "tag", "plugin-v9.8.6", merged)
+        repo.edit("client/theodore_client/core.py", "x = 2", "x = 3")
+        later = repo.commit("a later merge")
+        self.assertEqual(len(rs.release_commit_problems(later, since="plugin-v9.8.6", cwd=repo.path)), 1)
+
+    def test_the_range_includes_the_since_commit_and_stops_below_it(self):
+        repo = Repo(self.tmp)
+        repo.edit("client/theodore_client/core.py", "x = 1", "x = 2")
+        bad = self.release(repo, "9.8.6", "0" * 40)              # older than the range: not judged again
+        good = self.release(repo, "9.8.7", bad)
+        run(repo.path, "git", "tag", "plugin-v9.8.7", good)
+        later = repo.commit("a later merge")
+        self.assertEqual(rs.release_commit_problems(later, since="plugin-v9.8.7", cwd=repo.path), [])
+        self.assertEqual(len(rs.release_commit_problems(later, since=bad, cwd=repo.path)), 1)   # since itself is judged
+
+    def test_a_release_commit_with_two_parents_is_refused(self):
+        repo = Repo(self.tmp)
+        run(repo.path, "git", "checkout", "-q", "-b", "side")
+        repo.commit("side")
+        run(repo.path, "git", "checkout", "-q", "main")
+        repo.commit("main")
+        run(repo.path, "git", "merge", "-q", "--no-ff", "--no-commit", "side")
+        rs.stamp("9.8.7", "2026-12-08", root=repo.path)
+        head = repo.commit("Release plugin 9.8.7", "Release-Stamp: 9.8.7")
+        self.assertIn("2 parents", rs.release_commit_problems(head, cwd=repo.path)[0])
+
+    def test_a_restore_commit_must_be_the_tag_tree(self):
+        repo = Repo(self.tmp)
+        old = self.release(repo, "9.8.6", "0" * 40)
+        run(repo.path, "git", "tag", "plugin-v9.8.6", old)
+        repo.edit("client/theodore_client/core.py", "x = 1", "x = 2")
+        repo.commit("a bad change")
+        tree = run(repo.path, "git", "rev-parse", "plugin-v9.8.6^{tree}")
+        restore = run(repo.path, "git", "commit-tree", tree, "-p", "HEAD", "-m", "Restore plugin 9.8.6 (roll forward)",
+                      "-m", "Roll-Forward-Of: plugin-v9.8.6")
+        run(repo.path, "git", "reset", "-q", "--hard", restore)
+        head = self.release(repo, "9.8.8", "0" * 40)
+        self.assertEqual(rs.release_commit_problems(head, cwd=repo.path), [])
+        # the same restore commit with anything else in it is refused
+        run(repo.path, "git", "reset", "-q", "--hard", restore)
+        repo.edit("client/theodore_client/core.py", "x = 1", "x = 9")
+        run(repo.path, "git", "add", "-A")
+        run(repo.path, "git", "commit", "-q", "--amend", "--no-edit")
+        head = self.release(repo, "9.8.8", "0" * 40)
+        self.assertIn("tree is not plugin-v9.8.6's", " ".join(rs.release_commit_problems(head, cwd=repo.path)))
+
+
 class Backend(unittest.TestCase):
     def test_tags_compare_by_date_then_number(self):
         self.assertTrue(rs.backend_satisfies("", "untagged"))

@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   plan:
-    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, 'Release-Stamp:') }}
+    # runs for the release App's own push too: plan verifies the release commit (stamp fields only) and ends the run
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions: { contents: read, actions: read, statuses: read, pull-requests: read }

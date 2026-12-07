@@ -15,6 +15,12 @@ Release-Stamp and Release-Of) and tags it plugin-v<V>.
                                              temporary index; deterministic): the gate key. Commits that differ only in
                                              stamp fields have the same key
   verify-stamp-only BASE HEAD                exit 0 only when HEAD differs from BASE in stamp fields alone
+  verify-release-commits REV [--since TAG]   every release commit (trailer Release-Stamp) on REV's first-parent line
+                                             since TAG (TAG's own commit included; without --since, REV and its
+                                             restore parent only) has one parent and differs from it in stamp fields
+                                             alone, and every restore commit (trailer Roll-Forward-Of) has exactly the
+                                             tree of the tag it names. The gate skips the release App's pushes, so
+                                             these commits are checked here instead; exit 1 and the reason otherwise
   shipped-changed --since REV [--head REV]   exit 0 when a shipped file (what the archives and the client tar read, the
                                              install files and the build tools) differs between the two, stamp fields
                                              aside; 1 when nothing shipped changed. Prints the files
@@ -271,6 +277,45 @@ def check_source(sha: str, main: str, cwd: Path = ROOT) -> str:
     raise SystemExit(f"source {sha} is not the Release-Of of any {TAG_PREFIX}* tag on {main}")
 
 
+def release_commit_problems(rev: str, since: str | None = None, cwd: Path = ROOT) -> list[str]:
+    """Release and restore commits on rev's first-parent line (since `since`, its own commit included) that are not
+    what the pipeline makes: a release commit is stamp fields over its one parent, a restore commit is a tag's tree."""
+    if since:
+        exclude = git("rev-parse", f"{since}^{{commit}}^@", cwd=cwd).split()
+        revs = git("rev-list", "--first-parent", rev, *(["--not", *exclude] if exclude else []), cwd=cwd).split()
+    else:
+        revs = [git("rev-parse", f"{rev}^{{commit}}", cwd=cwd)]
+        if trailer(revs[0], "Release-Stamp", cwd) and git_ok("rev-parse", "-q", "--verify", f"{revs[0]}^", cwd=cwd):
+            revs.append(git("rev-parse", f"{revs[0]}^", cwd=cwd))
+    # only commits that carry a trailer are judged: their messages read in one git call, however long the range
+    marked = set()
+    if revs:
+        log = git("log", "--no-walk=unsorted", "--format=%H%x00%B%x1e", "--stdin", cwd=cwd, input="\n".join(revs).encode())
+        for record in log.split("\x1e"):
+            sha, _, body = record.strip().partition("\x00")
+            if re.search(r"^(Release-Stamp|Roll-Forward-Of):", body, re.M):
+                marked.add(sha)
+    revs = [c for c in revs if c in marked]
+    problems = []
+    for c in revs:
+        if trailer(c, "Release-Stamp", cwd):
+            parents = git("rev-list", "--parents", "-n", "1", c, cwd=cwd).split()[1:]
+            if len(parents) != 1:
+                problems.append(f"{c[:12]}: a release commit with {len(parents)} parents")
+                continue
+            a, b = neutral_key(parents[0], cwd), neutral_key(c, cwd)
+            if a != b:
+                files = git("diff", "--name-only", a, b, cwd=cwd).split()
+                problems.append(f"{c[:12]}: a release commit that changes more than stamp fields: {', '.join(files)}")
+        tag = trailer(c, "Roll-Forward-Of", cwd)
+        if tag:
+            if not git_ok("rev-parse", "-q", "--verify", f"refs/tags/{tag}", cwd=cwd):
+                problems.append(f"{c[:12]}: a restore commit of {tag}, which is no tag here")
+            elif git("rev-parse", f"{c}^{{tree}}", cwd=cwd) != git("rev-parse", f"{tag}^{{tree}}", cwd=cwd):
+                problems.append(f"{c[:12]}: a restore commit whose tree is not {tag}'s")
+    return problems
+
+
 # ------------------------------------------------------------------------------------------------ stamp-equivalent
 def manifest_pairs(keys_dir: Path) -> list[tuple[str, str]]:
     """(production text, staging text) for each manifest key, kid and x, in the key files' order."""
@@ -355,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("stamp"); p.add_argument("--version", required=True); p.add_argument("--date"); p.add_argument("--no-pins", action="store_true")
     p = sub.add_parser("neutral-key"); p.add_argument("rev")
     p = sub.add_parser("verify-stamp-only"); p.add_argument("base"); p.add_argument("head")
+    p = sub.add_parser("verify-release-commits"); p.add_argument("rev"); p.add_argument("--since")
     p = sub.add_parser("shipped-changed"); p.add_argument("--since", required=True); p.add_argument("--head", default="HEAD")
     p = sub.add_parser("release-of"); p.add_argument("rev")
     p = sub.add_parser("check-source"); p.add_argument("sha"); p.add_argument("--main", default="origin/main")
@@ -383,6 +429,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"not a stamp field: {line}")
             return 1
         print(f"stamp only: {args.base[:12]}..{args.head[:12]}")
+    elif args.command == "verify-release-commits":
+        problems = release_commit_problems(args.rev, args.since)
+        for line in problems:
+            print(f"refused: {line}")
+        if problems:
+            return 1
+        print(f"release commits stamp-only: {args.rev[:12]}" + (f" since {args.since}" if args.since else ""))
     elif args.command == "shipped-changed":
         files = shipped_changed(args.since, args.head)
         for f in files:

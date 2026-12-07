@@ -85,6 +85,21 @@ jobs:
           git checkout -q scratch-main
           if SOURCE=$side ci/release/plan.sh; then echo "::error::plan accepted a source off main"; exit 1; fi
           git tag -d plugin-v0.5.91 >/dev/null; echo "refused, as it must"
+      - name: plan refuses a stamp commit that also changes another file (as the head, and under a later merge)
+        env: { GH_TOKEN: "${{ github.token }}", EVENT: push, RELEASE_DRY_RUN: "true", RELEASE_MAIN_REF: HEAD }
+        run: |
+          git checkout -q -b bad-main scratch-main
+          python3 tools/release_stamp.py stamp --version 0.5.95 --no-pins --date 2026-12-08
+          echo "# not a stamp field" >> README.md
+          git commit -qam "Release plugin 0.5.95" --trailer "Release-Stamp: 0.5.95" --trailer "Release-Of: $MAIN"
+          refused() { if out=$(SHA=$(git rev-parse HEAD) ci/release/plan.sh 2>&1); then echo "$out"; return 1; fi
+                      echo "$out" | tail -n 3; echo "$out" | grep -q "changes more than stamp fields: README.md"; }
+          refused || { echo "::error::plan let a release commit with another file through"; exit 1; }
+          echo "a later merge" > later.txt; git add later.txt; git commit -qm "a later merge"
+          refused || { echo "::error::plan shipped over a release commit with another file"; exit 1; }
+          git checkout -q scratch-main
+          python3 tools/release_stamp.py verify-release-commits scratch-main --since plugin-v0.5.90   # the good one still passes
+          echo "refused both, as it must"
       - name: stamp-build (dry run, no push)
         env: { SOURCE: "${{ env.MAIN }}", RELEASE_DRY_RUN: "true", RELEASE_BASE: scratch-main }
         run: |

@@ -9,6 +9,11 @@
 #   2. source: a push ships main's commit. A dispatch with `source` (a roll-forward, or a person re-shipping an earlier
 #      release) must name a commit reachable from main that is the Release-Of of a plugin-v* tag (FIX 1); anything
 #      else is refused. Its code ships as a new version on top of main's head (FIX 2: never an old sha).
+#   2b. release commits: the gate skips the release App's own pushes, so plan checks them instead. A head that is a
+#      release commit is verified (stamp fields over one parent; its restore parent exactly the tag's tree) and then
+#      ends the run as nothing to do; every release or restore commit on main's first-parent line since the base tag
+#      (the base tag's own included) is verified before anything ships. A matching gate key alone is not enough: any
+#      other change in such a commit refuses the run (and every later run, until a person removes it from main).
 #   3. anything shipped? Against the release production serves now (its tag), else the newest tag: nothing shipped
 #      changed (docs, tests, CI), no release. A roll-forward always ships.
 #   4. requires backend: ci/release/requires-backend.txt at the source names the oldest backend tag it needs (empty:
@@ -41,6 +46,7 @@ if [ "${EVENT:-push}" = workflow_dispatch ] && [ -n "${SOURCE:-}" ]; then
 else
   src="$SHA"
   if [ -n "$(stamp_tool release-of "$src")" ] || git log -1 --format=%B "$src" | grep -q '^Release-Stamp:'; then
+    stamp_tool verify-release-commits "$src" >&2 || die "refused: the release commit at ${src:0:12} is more than stamp fields over its parent"
     hold "the head is a release commit"
   fi
 fi
@@ -59,6 +65,8 @@ else
   base_tag="$(stamp_tool last-tag --before "$src" || true)"
 fi
 out base_tag "$base_tag"
+stamp_tool verify-release-commits "$SHA" ${base_tag:+--since "$base_tag"} >&2 ||
+  die "refused: a release or restore commit on main since ${base_tag:-the first commit} is more than the pipeline makes"
 note "production serves ${served:-nothing readable}; shipped files compared with ${base_tag:-no tag (first pipeline release)}"
 if [ "$forced" = false ] && [ -n "$base_tag" ]; then
   if changed="$(stamp_tool shipped-changed --since "$base_tag" --head "$src")"; then
