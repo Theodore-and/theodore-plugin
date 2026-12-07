@@ -16,10 +16,10 @@ permissions:
 
 jobs:
   control:
-    name: control ${{ matrix.image }} run ${{ matrix.run }}
+    name: control ${{ matrix.image }} ${{ matrix.console }} run ${{ matrix.run }}
     strategy:
       fail-fast: false
-      matrix: { image: [windows-latest, windows-2022], run: [1, 2] }
+      matrix: { image: [windows-latest, windows-2022], console: [default, conhost], run: [1, 2] }
     runs-on: ${{ matrix.image }}
     timeout-minutes: 15
     steps:
@@ -37,7 +37,7 @@ jobs:
         shell: pwsh
         run: |
           $t = Get-Date
-          ci/smoke/win/control.ps1 -Python (Get-Command python).Source -Mode here
+          ci/smoke/win/control.ps1 -Python (Get-Command python).Source -Mode here -ConsoleHost ${{ matrix.console }}
           $rc = $LASTEXITCODE
           Copy-Item "$env:RUNNER_TEMP/win-jump/control-result.json" "$env:RUNNER_TEMP/win-jump/control-here.json" -ErrorAction SilentlyContinue
           "control-here`t$([int]((Get-Date) - $t).TotalSeconds)" | Add-Content "$env:RUNNER_TEMP/win-jump/timings.txt"
@@ -48,7 +48,7 @@ jobs:
         shell: pwsh
         run: |
           $t = Get-Date
-          ci/smoke/win/control.ps1 -Python (Get-Command python).Source -Mode session
+          ci/smoke/win/control.ps1 -Python (Get-Command python).Source -Mode session -ConsoleHost ${{ matrix.console }}
           $rc = $LASTEXITCODE
           Copy-Item "$env:RUNNER_TEMP/win-jump/control-result.json" "$env:RUNNER_TEMP/win-jump/control-session.json" -ErrorAction SilentlyContinue
           "control-session`t$([int]((Get-Date) - $t).TotalSeconds)" | Add-Content "$env:RUNNER_TEMP/win-jump/timings.txt"
@@ -87,4 +87,4 @@ jobs:
           if ('${{ steps.here.outcome }}' -ne 'success' -and '${{ steps.session.outcome }}' -ne 'success') { Write-Host "::error::detector blind in both sessions"; exit 1 }
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with: { name: "win-jump-control-${{ matrix.image }}-${{ matrix.run }}", path: "${{ runner.temp }}/win-jump/", if-no-files-found: warn }
+        with: { name: "win-jump-control-${{ matrix.image }}-${{ matrix.console }}-${{ matrix.run }}", path: "${{ runner.temp }}/win-jump/", if-no-files-found: warn }

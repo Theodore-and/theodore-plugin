@@ -84,16 +84,46 @@ function Get-Lineage($tree, [long]$procId, [string]$at) {
     $chain
 }
 
-# Each shown console window with its lineage: the window's pid (conhost's client once named, else conhost, whose
-# creator in 4688 is the client) walked up the tree.
-function Get-Attributed {
+# Each console window a person would see, with its lineage, walked up the 4688 tree from the window's pid:
+#   conhost (Windows Server 2022, or Windows 11 with "Windows Console Host"): a ConsoleWindowClass shown; its pid is the
+#     console's client once conhost has named it (the show event), else conhost, whose creator in 4688 is the client;
+#   Windows Terminal as the default terminal (Windows Server 2025 images, Windows 11's default): a
+#     CASCADIA_HOSTING_WINDOW_CLASS shown by WindowsTerminal.exe, then within a second the tab's PseudoConsoleWindow,
+#     whose pid is the client. The PseudoConsoleWindow alone (a ConPTY with no Terminal window) is not seen by anyone.
+# 4688 rows reach the Security log a moment after the process starts: a window whose pid has no row yet is read again
+# for up to 8 s. -Since (unix ms) keeps the windows shown from then on.
+function Get-Attributed([long]$Since = 0) {
+    $all = @(Read-Windows | Where-Object { $_.event -eq 'show' -and [long]$_.t -ge $Since })
+    $terminal = @($all | Where-Object { $_.class -eq 'CASCADIA_HOSTING_WINDOW_CLASS' })
+    $seen = @($all | Where-Object {
+        $_.class -eq 'ConsoleWindowClass' -or ($_.class -eq 'PseudoConsoleWindow' -and (Test-TerminalBefore $terminal ([long]$_.t)))
+    } | Group-Object hwnd | ForEach-Object { $_.Group[0] })
     $tree = Get-ProcessTree
-    $shown = Read-Windows | Where-Object { $_.event -eq 'show' -and $_.class -ne 'PseudoConsoleWindow' }
-    $byHwnd = $shown | Group-Object hwnd | ForEach-Object { $_.Group[0] }
-    foreach ($w in $byHwnd) {
+    for ($i = 0; $i -lt 8 -and @($seen | Where-Object { $p = [long]$_.pid; -not ($tree | Where-Object { $_.pid -eq $p }) }).Count; $i++) {
+        Start-Sleep -Seconds 1; $tree = Get-ProcessTree
+    }
+    $tree | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $script:Out 'process-tree.json')
+    foreach ($w in $seen) {
         $at = ([datetimeoffset]::FromUnixTimeMilliseconds([long]$w.t)).UtcDateTime.AddSeconds(1).ToString('o')
         [pscustomobject]@{ window = $w; lineage = @(Get-Lineage $tree ([long]$w.pid) $at) }
     }
+}
+
+function Test-TerminalBefore($terminal, [long]$t) {
+    @($terminal | Where-Object { [long]$_.t -le $t -and [long]$_.t -ge ($t - 1500) }).Count -gt 0
+}
+
+# Which console host a new console gets (HKCU\Console\%%Startup, the setting Windows 11 shows as "Default terminal
+# application"). conhost gives the plainest attribution; terminal is Windows 11's default; default leaves it as is.
+function Set-ConsoleHost([ValidateSet('conhost', 'terminal', 'default')][string]$Kind) {
+    $key = 'HKCU:\Console\%%Startup'
+    if ($Kind -eq 'default') { return }
+    $ids = @{ conhost = @('{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}', '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}')
+              terminal = @('{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}', '{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}') }
+    $null = New-Item -Force -Path $key -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path $key -Name DelegationConsole -Value $ids[$Kind][0]
+    Set-ItemProperty -Path $key -Name DelegationTerminal -Value $ids[$Kind][1]
+    Write-Host "console host: $Kind"
 }
 
 # The positive control (design B.2, arrange 1): from a windowless pythonw.exe, a console child started WITHOUT
@@ -109,13 +139,14 @@ function Invoke-PositiveControl([string]$Python) {
             "q=subprocess.Popen(['cmd','/c','exit'], creationflags=subprocess.CREATE_NO_WINDOW); q.wait(); " +
             "json.dump({'pythonw': os.getpid(), 'child': p.pid, 'hidden_child': q.pid}, open(sys.argv[1], 'w'))"
     $before = (Read-Windows).Count
+    $since = [datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()
     Start-Process -Wait -FilePath $pyw -ArgumentList @('-c', "`"$code`"", "`"$marker`"")
     Start-Sleep -Milliseconds 700           # the hook's last events reach the watcher's queue
     if (-not (Test-Path $marker)) { Fail 'the control did not run' }
     $control = Get-Content -Raw $marker | ConvertFrom-Json
-    $attributed = @(Get-Attributed)
-    $hits = @($attributed | Where-Object { $_.lineage.pid -contains [long]$control.child })
-    $hidden = @($attributed | Where-Object { $_.lineage.pid -contains [long]$control.hidden_child })
+    $attributed = @(Get-Attributed -Since $since)
+    $hits = @($attributed | Where-Object { [long]$_.window.pid -eq [long]$control.child -or $_.lineage.pid -contains [long]$control.child })
+    $hidden = @($attributed | Where-Object { [long]$_.window.pid -eq [long]$control.hidden_child -or $_.lineage.pid -contains [long]$control.hidden_child })
     $all = (Read-Windows).Count - $before
     Write-Host "positive control: pythonw $($control.pythonw); window events since $all; windows of the plain child $($hits.Count), of the CREATE_NO_WINDOW child $($hidden.Count)"
     @{ pythonw = $control.pythonw; child = $control.child; hidden_child = $control.hidden_child; events = $all
