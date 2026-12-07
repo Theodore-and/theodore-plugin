@@ -306,7 +306,7 @@ def members(path: Path) -> dict[str, bytes]:
     return {"": path.read_bytes()}
 
 
-SKIPPED = ("latest.manifest.json", "plugin-build.json")      # they hash the archives, which are compared by member
+SKIPPED = ("latest.manifest.json", "plugin-build.json", "build.json")   # they hash the archives (compared by member) or name the env
 
 
 def stamp_equivalent(prod: Path, staging: Path, keys_dir: Path) -> list[str]:

@@ -124,7 +124,7 @@ jobs:
           printf '%s' "$SEEN_PRODUCTION" | jq '[.[] | {version: .}]' > "$RUNNER_TEMP/seen-production.json"
           export BUILDS_FILES="$RUNNER_TEMP/seen-staging.json $RUNNER_TEMP/seen-production.json"
           ci/release/stamp.sh dist
-          [ -f dist/production/build.json ] && echo "runtime_id=$(jq -r .runtime_id dist/production/build.json)" >> "$GITHUB_OUTPUT" || true
+          if [ -f dist/production/build.json ]; then echo "runtime_id=$(jq -r .runtime_id dist/production/build.json)" >> "$GITHUB_OUTPUT"; fi
       - if: steps.s.outputs.superseded == 'false'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with: { subject-path: "dist/*/plugin/*.zip, dist/*/plugin/*.tar.gz, dist/*/client/*.tar, dist/*/install/*" }

@@ -100,7 +100,7 @@ jobs:
           git checkout -q scratch-main
           t=$(date +%s); ci/release/stamp.sh "$RUNNER_TEMP/dist-rf"; echo "roll-forward stamp-build: $(( $(date +%s) - t )) s" | tee -a "$RUNNER_TEMP/timings"
           git log --format='%h %s' -3
-          test "$(git rev-parse HEAD~1^{tree})" = "$(git rev-parse plugin-v0.5.90^{tree})"   # the restore commit is the old tree
+          test "$(git rev-parse 'HEAD~1^{tree}')" = "$(git rev-parse 'plugin-v0.5.90^{tree}')"   # the restore commit is the old tree
           test "$(git rev-parse HEAD~2)" = "$(git rev-parse scratch-main)"                   # on main's head, not an old sha
           python3 tools/release_stamp.py verify-stamp-only plugin-v0.5.90 HEAD
       - name: publish steps, as echoes
