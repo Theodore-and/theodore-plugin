@@ -327,7 +327,7 @@ def _owe() -> Status:
                   "Theodore is installed and is finishing a download in the background; this takes a few minutes.")
 
 
-def after_sign_in(signed: Status) -> Status:
+def after_sign_in(signed: Status, chat: bool = False) -> Status:
     """`login --finish`'s answer. A set-up whose one-time code was old or missing ends with a sign-in link instead of
     the welcome: on a computer that never had it, the sign-in that link completes gives it, by the installer's rules.
     A computer that had its welcome gets `signed` unchanged. No engine and no set-up job (it ended before this sign-in):
@@ -336,6 +336,13 @@ def after_sign_in(signed: Status) -> Status:
         return signed
     from . import account
     engine_downloading = account.set_up_after_sign_in("welcome")
+    if chat:
+        # A chat tool finished this sign-in inside another action (account.finish_pending) and answers with that
+        # action: a welcome made here was dropped, and with it the first-welcome marks. Codex, 7 Dec 2026 (staging
+        # 0.5.30, plugin added alone): the first begin answered sign-in required, the next one built the deck, and the
+        # person was never welcomed nor asked Studio or the style. Owed, the chat's next begin gives it (chat_welcome).
+        _remember({"owed": True})
+        return signed
     if engine_downloading and _host() != "codex":
         return _owe()
     return _welcome_status("OK", signed.summary, engine_downloading)
@@ -346,6 +353,34 @@ def owed(summary: str) -> Status | None:
     if not _remembered().get("owed"):
         return None
     return _welcome_status("OK", summary + " Set-up is finished.", engine_downloading=False, download_done=True)
+
+
+def chat_welcome(tool: str) -> str | None:
+    """The welcome owed to a chat's one tool (a sign-in that tool finished, or an installer run by a person), as one
+    notice at the head of its next begin, once, also while a download goes on (a chat has no `status --wait` to give it
+    later). Its Studio question is answered with the tool's own action, as a chat has no shell; a first welcome leaves
+    the style asked once, as the installer's does, and the same begin then asks it (style.chat_notice). Never raises."""
+    try:
+        if not _remembered().get("owed"):
+            return None
+        state = studio_state()
+        said = " ".join(line for line in (WELCOME, None if state in ("on", "off") else studio_sentence(state),
+                                          packs_sentence()) if line)
+        ask = ""
+        if state in ("on", "off"):
+            ask = (f" Then, unless you already asked it in this conversation, ask the user one question with your question "
+                   f"tool where you have one (else one short message): {studio_question(state)}; if they choose "
+                   f"{'to turn it off' if state == 'on' else 'to turn it on'}, call {tool} with action \"studio\" and "
+                   f"studio \"{'off' if state == 'on' else 'on'}\".")
+        if not _remembered().get("given"):
+            from . import style
+            style.mark_pending()        # a computer's first welcome: the style is asked once, at its first deck
+        _remember({"owed": False, "given": True})
+        return (f"THEODORE NOTICE: {said} Tell the user this once, in one or two lines, before you go on; it does not stop "
+                f"this task.{ask}")
+    except Exception as exc:  # noqa: BLE001  a notice is never the reason instructions fail to load
+        core.log(f"welcome: chat notice not given ({exc.__class__.__name__})")
+        return None
 
 
 def owed_notice() -> str | None:

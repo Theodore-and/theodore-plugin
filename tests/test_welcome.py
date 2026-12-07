@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -369,6 +371,90 @@ class WelcomeAfterSignInByLink(ClientCase):
         state = self.state("state/welcome.json")
         self.assertTrue(state["given"])
         self.assertFalse(state["owed"])
+
+
+class ChatSignInFirst(ClientCase):
+    """Codex, 7 Dec 2026 (staging 0.5.30, the plugin added alone): the chat tool's first begin answered sign-in required,
+    the person approved, and the next begin finished the sign-in and built the deck; the welcome, the Studio question and
+    the style questions were never given. The sign-in's welcome was made inside that begin and dropped. In one process:
+    the chat tool's begin as Codex, the Claude app's Code tab (the account's plugin) and a chat call it."""
+
+    HOSTS = {"codex": {"CODEX_THREAD_ID": "t-1"},
+             "code tab": {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "claude-desktop", "CLAUDE_CODE_SESSION_ID": "s-1"},
+             "app chat": {}}
+
+    def setUp(self):
+        super().setUp()
+        self.ready()
+        self.assertStatus(self.client("logout"), "OK", 0)       # the plugin added alone: nothing signed in, nothing given
+        for name in ("welcome.json", "style.json"):
+            (self.box.home / "state" / name).unlink(missing_ok=True)
+
+    def in_process(self, host_env: dict):
+        from unittest import mock
+        from theodore_client import core
+        env = {k: v for k, v in self.box.env.items() if k not in ("CODEX_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+                                                                    "CLAUDE_CODE_SESSION_ID")}
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.dict(os.environ, {**env, **host_env}, clear=True))
+        stack.enter_context(mock.patch.object(core, "_HOME", None))
+        stack.enter_context(mock.patch.object(core, "_CONFIG", None))
+        return stack
+
+    def begin(self):
+        from types import SimpleNamespace
+        from theodore_client.service import chat
+        service = SimpleNamespace(texts=SimpleNamespace(guide=lambda *a, **k: ["ENTRY TEXT\n"]))
+        result = chat.desktop_call(service, {"action": "begin"})
+        self.assertFalse(result.get("isError"), result)
+        return result["content"][0]["text"]
+
+    def test_the_first_begin_after_the_sign_in_gives_the_welcome_studio_and_the_style_once(self):
+        for host, host_env in self.HOSTS.items():
+            with self.subTest(host=host), self.in_process(host_env):
+                from theodore_client import account
+                from theodore_client.service import chat
+                self.client("logout")
+                for name in ("welcome.json", "style.json"):
+                    (self.box.home / "state" / name).unlink(missing_ok=True)
+                self.assertEqual(account.login_start(link=True).name, "SIGN_IN_REQUIRED")   # the first begin's answer
+                self.api.approve_device()                                                   # the person approves
+
+                text = self.begin()                     # "Done": the next begin finishes the sign-in and starts the deck
+                notices = [line for line in text.splitlines() if line.startswith("THEODORE NOTICE:")]
+                self.assertEqual(len(notices), 2, text[:1500])
+                self.assertIn(WELCOME, notices[0])
+                self.assertIn('"Studio is on by default. Keep it on?"', notices[0])
+                self.assertIn('with action "studio" and studio "off"', notices[0], "a chat answers it with its tool")
+                self.assertNotIn("login", notices[0])
+                self.assertIn('with action "style" and follow its answer', notices[1])
+                self.assertIn("ENTRY TEXT", text)
+                self.assertTrue(self.state("state/welcome.json")["given"])
+
+                chat.desktop_call(None, {"action": "style"})        # the style questions, asked once
+                again = self.begin()
+                self.assertNotIn("THEODORE NOTICE:", again, "each once")
+
+    def test_with_the_engine_still_downloading_the_chat_is_welcomed_at_once(self):
+        """A chat has no `status --wait` to give a welcome later. The Codex run's own case: Theodore's service answers the
+        tool, and its process carries none of Codex's variables (the host comes with each call), so the sign-in's welcome
+        was left owed for a `status` no chat runs, and the style was never marked to ask."""
+        shutil.rmtree(self.box.home / "engines")
+        with self.in_process(self.HOSTS["app chat"]):
+            from theodore_client import account
+            self.assertEqual(account.login_start(link=True).name, "SIGN_IN_REQUIRED")
+            self.api.approve_device()
+            text = self.begin()
+            self.assertIn(WELCOME, text)
+            self.assertIn('with action "style" and follow its answer', text)
+        self.box.wait_jobs()
+
+    def test_the_chat_switches_studio_with_its_own_tool(self):
+        self.sign_in()
+        with self.in_process(self.HOSTS["codex"]):
+            from theodore_client.service import chat
+            out = chat.desktop_call(None, {"action": "studio", "studio": "off"})["content"][0]["text"]
+            self.assertIn("Studio is off for this account", out)
 
 
 if __name__ == "__main__":
