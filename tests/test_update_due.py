@@ -280,6 +280,7 @@ class AClientJumpChecksAgain(HomeCase):
 
     def _the_new_clients_check(self, by):
         from theodore_client import __version__
+        install._CLIENT_CHECKED_IN_PROCESS.clear()
         make_runtime(self.home)
         self.enterContext(mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}))
         self.checked(0, checked_client=by, checked_session="s1")
@@ -291,6 +292,34 @@ class AClientJumpChecksAgain(HomeCase):
         with mock.patch.object(install, "fetch_channel_manifest") as fetch:
             self.assertIsNone(install.check_updates(wait=0.0, timeout=1.0))
         fetch.assert_not_called()
+
+    def test_a_refused_check_is_still_this_clients_and_is_not_repeated(self):
+        from theodore_client import __version__
+        install._CLIENT_CHECKED_IN_PROCESS.clear()
+        make_runtime(self.home)
+        self.enterContext(mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}))
+        self.checked(0, checked_client=None, checked_session="s1")      # as a client up to 0.5.27 left it
+        refusal = api.ApiError(401, "unauthenticated")
+        with mock.patch.object(install, "fetch_channel_manifest", side_effect=refusal):
+            with self.assertRaises(core.Status):
+                install.check_updates(wait=0.0, timeout=1.0)
+        self.assertEqual(install.update_state()["checked_client"], __version__)
+        install._CLIENT_CHECKED_IN_PROCESS.clear()             # a later process reads the record on disk
+        self.assertFalse(install.update_due(), "a refusal answers for this client: no check by every later call")
+
+    def test_unwritable_state_is_checked_once_per_process(self):
+        install._CLIENT_CHECKED_IN_PROCESS.clear()
+        make_runtime(self.home)
+        self.enterContext(mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}))
+        self.checked(0, checked_client=None, checked_session="s1")      # as a client up to 0.5.27 left it
+        with (mock.patch.object(install, "save_update_state", side_effect=OSError(30, "Read-only file system")),
+              mock.patch.object(core, "read_only_state_error", return_value=True),
+              mock.patch.object(install, "fetch_channel_manifest", side_effect=api.NetworkError("offline")) as fetch):
+            for _ in range(3):
+                install.check_updates(wait=0.0, timeout=1.0)
+        fetch.assert_called_once()
+        self.assertIsNone(install.update_state().get("checked_client"), "nothing could be written")
+        self.assertFalse(install.update_due())
 
 
 class EveryEntryPoint(ClientCase):

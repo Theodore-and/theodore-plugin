@@ -1453,8 +1453,19 @@ def _checked_by_another_client(state: dict) -> bool:
     recorded with no client named was made by a client up to 0.5.27, which kept no such record: older too."""
     if not (state.get("last_check") or state.get("last_attempt")):
         return False                    # never checked: due by the clock already
+    if str(core.home().root) in _CLIENT_CHECKED_IN_PROCESS:
+        return False                    # this process already checked: state it could not write asks for no second one
     by = str(state.get("checked_client") or "")
     return not core._SEMVER.match(by) or core.version_key(by) < core.version_key(__version__)
+
+
+_CLIENT_CHECKED_IN_PROCESS: set[str] = set()       # the Theodore homes this process has checked for
+
+
+def _note_client_checked() -> None:
+    """A check by this client was attempted, whatever its outcome: one per process even where update.json cannot be
+    written, and on disk (checked_client) where it can, so a refused or failed check is not repeated by every call."""
+    _CLIENT_CHECKED_IN_PROCESS.add(str(core.home().root))
 
 
 def check_updates_when_due() -> bool:
@@ -1596,6 +1607,7 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
         enforce_restrictions(enforced_engine())
         return None
     attempt = {"last_attempt": int(core.now()), "checked_client": __version__}
+    _note_client_checked()
     if new_session:
         attempt["checked_session"] = session
     try:
@@ -1624,6 +1636,9 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
                                            "account_suspended", "entitlement_inactive") or (
             error.http_status in (401, 403) and error.code in ("forbidden", "device_proof_invalid")
         ):
+            # A refusal is not an attempt on the six-hour clock (the next command asks again), but it was this client's
+            # check: an older client's record no longer makes every call due.
+            _save_check_state(checked_client=__version__)
             raise api.status_from(error, "update check") from None
         _save_check_state(**attempt)
         record_update_failure(UPDATE_CHECK_JOB, error, cause=error.code)
