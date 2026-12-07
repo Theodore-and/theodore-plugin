@@ -33,6 +33,14 @@ FAKE_WORKER = r'''
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))     # as the engine's entry does: -I names no folder
 import first_start_probe                    # compiled by this start, kept beside its source
+# The client lowers a started worker's priority just after it starts it, so a worker that runs first (a loaded
+# machine) can read the priority it was born with: when asked, wait up to 10 s for the priority to come.
+low = int(os.environ.get("FIRST_START_WAIT_NICE") or 0)
+if low and hasattr(os, "getpriority"):
+    import time
+    until = time.monotonic() + 10
+    while os.getpriority(os.PRIO_PROCESS, 0) < low and time.monotonic() < until:
+        time.sleep(0.01)
 record = os.environ.get("FIRST_START_RECORD")
 if record:
     with open(record, "a", encoding="utf-8") as handle:
@@ -82,7 +90,9 @@ class AtInstall(ClientCase):
         self.api.publish_engine(self.ENGINE_VERSION, worker_engine_zip(self.ENGINE_VERSION))
         record = self.box.tmp / "first-start.jsonl"
         # The user's own variable must not reach the worker: the client starts it isolated, as the service does.
-        self.box.env.update({"FIRST_START_RECORD": str(record), "PYTHONDONTWRITEBYTECODE": "1"})
+        # The worker waits for its low priority (FIRST_START_WAIT_NICE): the client sets it just after the start, and
+        # on a loaded runner the worker read its priority first (7 Dec, hosted macOS: -10 against 10).
+        self.box.env.update({"FIRST_START_RECORD": str(record), "PYTHONDONTWRITEBYTECODE": "1", "FIRST_START_WAIT_NICE": "10"})
         self.ready()
         starts = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(starts), 1, "once an install")
