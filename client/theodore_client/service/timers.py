@@ -206,9 +206,13 @@ class Timers:
             install.background_update_check(force=True)
 
     def session_opened(self, session) -> None:
-        """Nothing more at a session's open: its first skill load (`skill pptx`, run in this service) checks for updates
-        for that session, as before, and this clock checks whenever the check is due by the clock on disk."""
+        """At a session's open, the cheap probe (install.probe_at_session_start: at most every 15 minutes per home, on a
+        thread of its own): a release out since makes the update due now, and this clock's nudge runs it. Its first
+        skill load still checks for updates for that session, and this clock whenever the check is due by the clock on
+        disk."""
         del session
+        from .. import install
+        install.probe_at_session_start()
 
     def _sweep(self) -> None:
         from .. import specimens

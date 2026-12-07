@@ -355,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
         if blocked is None:
             from . import install
             install.check_updates_when_due()     # the MCP server's start: due by the clock on disk, a detached check
+            install.probe_at_session_start()     # and a session's start: has a release come out? (at most every 15 min)
         rest = argv[1:]
         for_host = rest[rest.index("--for") + 1] if "--for" in rest[:-1] else None
         plugin_root = rest[rest.index("--plugin-root") + 1] if "--plugin-root" in rest[:-1] else None

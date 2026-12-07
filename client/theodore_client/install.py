@@ -1503,6 +1503,168 @@ def check_updates_when_due() -> bool:
         return False
 
 
+# The session-start probe (client 0.5.31). The six-hour clock above let a plugin fix published at noon reach a computer
+# whose last check was at eleven only by five, however many sessions it opened meanwhile. Now each session's start (the
+# MCP server's start; the service's session open) asks the two documents the update path reads whether they moved:
+# plugin/latest.json on the download host (an R2 object: its ETag answers If-None-Match with 304 today) and the channel
+# manifest (the API sends no ETag yet: it comes whole and is compared without its server_time). At most once every
+# PROBE_FLOOR_S per Theodore home, counting the last full check; claimed on disk before any request, so session starts
+# at the same moment send one probe. It runs beside the start on a daemon thread, each request bounded, and fails
+# silently: no output, no failure record. A moved document marks the update due (nudge_update, once per version) and
+# starts the existing update path (check_updates_when_due): the detached check job, or the service's clock.
+PROBE_FLOOR_S = 15 * 60
+PROBE_TIMEOUT_S = 4.0
+PROBE_FILE = "update-probe.json"     # state/: {"at", "plugin_etag", "manifest_etag", "manifest_fingerprint"}
+PROBE_LOCK = "update-probe"
+_PROBE_THREAD: threading.Thread | None = None
+
+
+def _probe_path() -> Path:
+    return core.home().state / PROBE_FILE
+
+
+def probe_due() -> bool:
+    """Fifteen minutes since the last probe and since the last full check or attempt. Two small reads, no network."""
+    try:
+        probe = core.read_json(_probe_path()) or {}
+        state = update_state()
+        last = max(float(probe.get("at") or 0), float(state.get("last_check") or 0), float(state.get("last_attempt") or 0))
+    except Exception:       # noqa: BLE001  a probe is never the reason anything fails
+        return False
+    return core.now() - last >= PROBE_FLOOR_S
+
+
+def probe_at_session_start() -> bool:
+    """What a session's start runs: when the probe is due, start it beside the start and return at once. Never raises,
+    never prints, never waits. True when a probe was started."""
+    global _PROBE_THREAD
+    try:
+        if core.cloud_sandbox() or not core.home().launcher().exists() or not probe_due():
+            return False
+        thread = threading.Thread(target=_probe_quietly, name="update-probe", daemon=True)
+        thread.start()
+        _PROBE_THREAD = thread
+        return True
+    except Exception:       # noqa: BLE001
+        return False
+
+
+def _probe_quietly() -> None:
+    try:
+        probe_updates()
+    except BaseException:   # noqa: BLE001  a thread beside a session's start never shows a problem
+        pass
+
+
+def _header(headers, name: str) -> str:
+    if headers is None:
+        return ""
+    value = headers.get(name)
+    if value is None and isinstance(headers, dict):
+        value = next((v for k, v in headers.items() if k.lower() == name.lower()), None)
+    return str(value or "").strip()
+
+
+def _conditional(tag: str | None) -> dict:
+    return {"If-None-Match": tag} if tag else {}
+
+
+def _probe_plugin(held: dict, kept: dict) -> str | None:
+    """plugin/latest.json, conditionally: the nudge key when it names a plugin newer than the one last noted."""
+    from .contract import PLUGIN_LATEST_SCHEMA
+    base = str(core.config().get("dl_base") or "").rstrip("/")
+    if not base:
+        return None
+    status, headers, raw = api.request("GET", f"{base}/plugin/latest.json", headers=_conditional(held.get("plugin_etag")),
+                                       timeout=PROBE_TIMEOUT_S, exact_timeout=True, redirects=False, learn_refusals=False,
+                                       expected="json")
+    if status == 304:
+        return None
+    doc = account.verify_signed(json.loads(raw.decode("utf-8")), "the plugin release document", PLUGIN_LATEST_SCHEMA,
+                                platform=False)
+    version = str(doc.get("version") or "")
+    if not core._SEMVER.fullmatch(version):
+        return None
+    kept["plugin_etag"] = _header(headers, "ETag") or None
+    return f"plugin {version}" if _newer(version, str(update_state().get("plugin_latest") or "")) else None
+
+
+def _probe_manifest(held: dict, kept: dict, cred: dict) -> str | None:
+    """The channel manifest, conditionally: the nudge key when it offers what the last full check did not see."""
+    import hashlib
+    system, arch = core.platform_arch()
+    status, headers, raw = api.call("releases_manifest", bearer=cred["installation_secret"],
+                                    query={"platform": system, "arch": arch}, headers=_conditional(held.get("manifest_etag")),
+                                    timeout=PROBE_TIMEOUT_S, exact_timeout=True, learn_refusals=False, expected="json")
+    if status == 304:
+        return None
+    manifest = account.verify_signed(json.loads(raw.decode("utf-8")), "release manifest", CHANNEL_MANIFEST_SCHEMA)
+    offer = {key: value for key, value in manifest.items() if key != "server_time"}
+    fingerprint = hashlib.sha256(json.dumps(offer, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    kept["manifest_etag"] = _header(headers, "ETag") or None
+    kept["manifest_fingerprint"] = fingerprint
+    before = held.get("manifest_fingerprint")
+    if before == fingerprint:
+        return None
+    engine = str((manifest.get("engine") or {}).get("version") or "")
+    client = str((manifest.get("client") or {}).get("version") or "")
+    if engine and engine != update_state().get("latest"):
+        return engine                       # the key a licence answer's nudge uses for the same release
+    if client and _newer(client, __version__):
+        return f"client {client}"
+    # something else moved since the last probe (a withdrawal, the minimum, the kill switch, the instructions)
+    return f"channel {fingerprint[:16]}" if before else None
+
+
+def probe_updates() -> bool:
+    """The probe itself (on the session start's thread): due by the floor, claimed on disk, then at most two
+    conditional requests. True when a moved document started the update path."""
+    try:
+        if core.cloud_sandbox() or core.refused():
+            return False
+        cred = credentials.load()
+        if not cred or not cred.get("installation_secret"):
+            return False
+        with core.lock(PROBE_LOCK, timeout=0.0):
+            if not probe_due():
+                return False
+            held = core.read_json(_probe_path()) or {}
+            core.write_json(_probe_path(), {**held, "at": int(core.now())})     # claimed: offline counts too
+    except Exception:       # noqa: BLE001  busy (another start holds it), or the state cannot be written
+        return False
+    kept: dict = {}
+    moved: list[str] = []
+    try:
+        for probe in (lambda: _probe_plugin(held, kept), lambda: _probe_manifest(held, kept, cred)):
+            try:
+                key = probe()
+            except api.NetworkError:
+                raise
+            except Exception as exc:    # noqa: BLE001  one document's refusal or fault: the update path will say it
+                core.log(f"update probe: {exc.__class__.__name__}")
+                continue
+            if key:
+                moved.append(key)
+    except api.NetworkError:
+        return False                    # offline: silent; the floor holds the next probe off
+    except Exception:                   # noqa: BLE001
+        return False
+    if kept:
+        with contextlib.suppress(Exception):
+            with core.lock(PROBE_LOCK, timeout=2.0):
+                core.write_json(_probe_path(), {**(core.read_json(_probe_path()) or {}), **kept})
+    if not moved:
+        return False
+    try:
+        # the engine's or client's key before the plugin's: one nudge, and its check brings the plugin copy too
+        key = sorted(moved, key=lambda item: item.startswith("plugin "))[0]
+        core.log(f"update probe: {key} is out; the update check starts now")
+        nudge_update(key)
+        return check_updates_when_due()
+    except Exception:       # noqa: BLE001
+        return False
+
+
 def _save_check_state(**fields) -> bool:
     try:
         save_update_state(**fields)
