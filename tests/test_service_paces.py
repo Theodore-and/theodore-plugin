@@ -42,13 +42,21 @@ class TheServiceTick(unittest.TestCase):
 class TheTimers(unittest.TestCase):
     def test_it_sleeps_until_its_next_job_not_a_second_at_a_time(self):
         clock = timers.Timers(mock.Mock())
-        now = time.monotonic()
+        # Both monotonic() reads in one clock tick, always (Windows' 15.6 ms tick did it on hosted windows-2022, 7 Dec
+        # 2026): at this instant (now + 2.0) - now is 2.000000000000057 in floating point (the value the gate saw), not more time; the bound
+        # allows that rounding, as the test above does.
+        now = 511.4507601686302
+        with mock.patch.object(timers.time, "monotonic", return_value=now):
+            for job in clock._jobs:
+                job[2] = now + 3600.0
+            self.assertEqual(clock.next_wait(), timers.MOST_WAIT_S)
+            clock._jobs[0][2] = now + 2.0
+            self.assertGreater(clock.next_wait(), 2.0, "the instant that rounds up (the injection itself)")
+            self.assertLessEqual(clock.next_wait(), 2.0 + 1e-9)
+        now = time.monotonic()                      # and on the real clock
         for job in clock._jobs:
             job[2] = now + 3600.0
-        self.assertEqual(clock.next_wait(), timers.MOST_WAIT_S)
         clock._jobs[0][2] = now + 2.0
-        # (now + 2.0) - a later now: both reads in one Windows clock tick give 2.000000000000057 (hosted windows-2022,
-        # 7 Dec 2026), as above
         self.assertLessEqual(clock.next_wait(), 2.0 + 1e-9)
         self.assertGreater(clock.next_wait(), 1.0)
         clock._jobs[0][2] = now - 1.0
