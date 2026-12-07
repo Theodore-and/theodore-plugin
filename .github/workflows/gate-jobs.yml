@@ -16,8 +16,11 @@
 # hand only their logs to the `status` job (artifacts, read for the test-failure mark alone); that job alone can post a
 # status, and it runs no code of the commit (no checkout), on a GitHub-hosted runner of its own. This repository is
 # public: every job runs only for a push or by hand, so a pull request (a fork's included) that calls this workflow gets
-# no job, and gate.yml starts on no pull request. No job runs on a self-hosted machine: this repository is public, so
-# GitHub's macOS runners are free here, and the gate builds all five platforms' bundles and the index by itself.
+# no job, and gate.yml starts on no pull request. No job of a row runs on a self-hosted machine: this repository is public,
+# so GitHub's macOS runners are free here, and the gate builds all five platforms' bundles and the index by itself. The
+# one exception decides nothing: the report-only timing row (job `timing`, at the end) on the release Mac's runner, with a
+# contents: read token, behind the switch THEODORE_TIMING_ROW; the issues its failures open are written by a job with
+# no checkout (`timing-issues`, issues: write).
 name: gate-jobs
 
 on:
@@ -26,8 +29,6 @@ on:
 env:
   GATE_REPO: plugin
   CI_SHIM_PROCESSES: "4"
-  # GitHub-hosted runners: the timed tests' wall-clock bounds are 1.5 times as long here (tests/support.py wall_bound)
-  THEODORE_CI_HOSTED: "1"
   # REQUIRED_PARTS of ci/run.sh, as these jobs split them, and the index: the stamp needs every one
   REQUIRED_PARTS: |
     secrets-scan
@@ -588,3 +589,118 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.started_at and .completed_at) | "\(.name)\t\(.conclusion)\t\(((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601)))s\tqueued \(((.started_at | fromdateiso8601) - (.created_at | fromdateiso8601)))s\t\(.runner_name)"' \
             | sort | column -t -s $'\t' | tee -a "$GITHUB_STEP_SUMMARY"
+
+  timing:
+    # The report-only timing row.
+    # Every test marked @timing_test (tests/support.py), held to its bound itself (ci/timing_row.py); the blocking rows above
+    # run the same tests and fail them only past twice the bound. Its result decides nothing: it is in no REQUIRED_PARTS and
+    # no JOB_ROWS, it posts no status and no test-failure mark, and continue-on-error keeps the run's conclusion its rows'.
+    # Each failure opens an issue, or comments on the test's open one (the timing-issues job). It runs on the release Mac's
+    # runner (labels self-hosted, macOS, theodoreci), and only while the repository variable THEODORE_TIMING_ROW is "on":
+    # unset, the row and its issues do not run (the switch: off until that runner is registered and free for it).
+    name: timing (report only)
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.THEODORE_TIMING_ROW == 'on'
+    runs-on: [self-hosted, macOS, theodoreci]
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      failed: ${{ steps.row.outcome != 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          clean: true
+          persist-credentials: false
+      - name: ci/timing_row.py, every timed test at its own bound
+        id: row
+        run: |
+          # No token here (none in the environment, none in .git/config). The records go to the timing-issues job as an
+          # artifact: data it checks field by field, never code it runs.
+          case "$(uname -s):$(uname -m)" in Darwin:arm64) key=darwin-arm64 ;; Darwin:*) key=darwin-x64 ;;
+            Linux:aarch64|Linux:arm64) key=linux-arm64 ;; *) key=linux-x64 ;; esac
+          PY=$(python3 ci/bootstrap_python.py "$key" "$RUNNER_TEMP/python-$key" "${THEODORE_CI_CACHE:-$HOME/.cache/theodore-timing-row}")
+          mkdir -p "$RUNNER_TEMP/timing-report" "$RUNNER_TEMP/tmp"
+          TMPDIR="$RUNNER_TEMP/tmp" PYTHONDONTWRITEBYTECODE=1 "$PY" ci/timing_row.py "$RUNNER_TEMP/timing-report/records.jsonl"
+      - name: The records, for the timing-issues job
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: timing-report-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/timing-report/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  timing-issues:
+    name: timing issues
+    needs: [timing]
+    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.timing.outputs.failed == 'true'
+    # a GitHub-hosted runner of its own (gh and jq are in the image); no checkout, so none of the commit's code runs here
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: The timing row's records (an artifact of this run), read as data only
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: timing-report-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/timing-report
+      - name: Open or comment on an issue per timing failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TIMING_OWNER: owner:plugin
+        run: |
+          # Only this job holds issues: write, and it runs no code of the commit (no checkout). The records are data that a
+          # job running the commit's code wrote: jq reads each line as JSON, nothing in them is run, a test's name keeps
+          # only the characters below (no @, no backquote), a value is a number or "not measured". One issue per test,
+          # titled "timing: <test>" and labelled timing and the owner: a later failure of a test with an open issue
+          # comments on it. A failure with no record at all is one issue for the row. Every line between the markers is
+          # .github/ci/timing-issues.test.sh's case list's subject (the same file in the three repositories).
+          set -uo pipefail
+          # >>> timing issues
+          TI_MAX=20
+          ti_clean() { LC_ALL=C sed -e 's%[^A-Za-z0-9 _.,:;/()<>=+#|-]%_%g' | cut -c1-180; }
+          ti_records() { # <records file>: test TAB measured TAB bound, a line each, the first record of a test only
+            [ -s "$1" ] || return 0
+            jq -Rr 'fromjson? | select(type == "object")
+              | ((.unit | select(type == "string" and test("^(s|ms|us|fps|x)$"))) // "") as $u
+              | def v: if type == "number" then ((. * 1000 | round) / 1000 | tostring) + (if $u == "" then "" else " " + $u end)
+                       else "not measured" end;
+                [((.test // "") | tostring | gsub("[[:cntrl:]]"; " ")), (.measured | v), (.bound | v)] | @tsv' "$1" \
+              | while IFS=$'\t' read -r t m b; do printf '%s\t%s\t%s\n' "$(printf '%s' "$t" | ti_clean)" "$m" "$b"; done \
+              | awk -F'\t' '$1 != "" && !seen[$1]++'
+          }
+          ti_label() { # <name> <colour>: the label, made when the repository has none
+            gh api "repos/$GITHUB_REPOSITORY/labels/$(jq -rn --arg s "$1" '$s | @uri')" --jq .name >/dev/null 2>&1 && return 0
+            gh api -X POST "repos/$GITHUB_REPOSITORY/labels" -f name="$1" -f color="$2" \
+              -f description="a timing test failed in the report-only timing row" >/dev/null
+          }
+          ti_report() { # <records file>: an issue or a comment per failed test; exit 1 when GitHub could not be read or written
+            local recs open t m b n title body rc=0 run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            recs=$(ti_records "$1" | head -n "$TI_MAX")
+            [ -n "$recs" ] || recs=$(printf 'the timing row (no test record)\tnot measured\tnot measured')
+            ti_label timing d4c5f9 && ti_label "$TIMING_OWNER" c5def5 || { echo "timing issues: labels not readable or made" >&2; return 1; }
+            # the open issues of the label (a pull request is not one); unreadable: nothing is opened, so none twice
+            open=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&labels=timing&per_page=100" \
+              --jq '.[] | select(.pull_request == null) | [.number, .title] | @tsv') || { echo "timing issues: open issues unreadable" >&2; return 1; }
+            while IFS=$'\t' read -r t m b; do
+              title="timing: $t"
+              body=$(printf '%s\n\n- Test: `%s`\n- Measured: %s\n- Bound: %s\n- Commit: %s\n- Run: %s\n' \
+                "The report-only timing row holds this test to its bound (the blocking rows fail it only past twice the bound)." \
+                "$t" "$m" "$b" "$GITHUB_SHA" "$run_url")
+              n=$(printf '%s\n' "$open" | awk -F'\t' -v t="$title" '$2 == t { print $1; exit }')
+              if [ -n "$n" ]; then
+                gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$n/comments" -f body="Failed again. $body" >/dev/null \
+                  && echo "timing issues: #$n, a comment ($t)" || { echo "timing issues: no comment on #$n" >&2; rc=1; }
+              else
+                gh api -X POST "repos/$GITHUB_REPOSITORY/issues" -f 'labels[]=timing' -f "labels[]=$TIMING_OWNER" \
+                  -f title="$title" -f body="$body" >/dev/null \
+                  && echo "timing issues: a new issue ($t)" || { echo "timing issues: no issue opened for $t" >&2; rc=1; }
+              fi
+            done <<< "$recs"
+            return $rc
+          }
+          # <<< timing issues
+          ti_report "$RUNNER_TEMP/timing-report/records.jsonl"

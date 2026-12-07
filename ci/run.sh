@@ -169,7 +169,7 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   # standing machine): a container that goes past it is killed by name, never another job's (CI of 0.5.10, 3 Dec: an
   # emulated linux/amd64 container ran 88 minutes to the lane's 5400 s deadline, holding the shared lock).
   secs=${CI_CONTAINER_SECONDS:-1800}; cname="theodore-ci-$$-$name-$(date +%s)"
-  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 -e THEODORE_CI_HOSTED="${THEODORE_CI_HOSTED:-}" \
+  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 -e THEODORE_TIMING_ROW="${THEODORE_TIMING_ROW:-}" \
     -e CI_NAME="$name" -e PYTHONDONTWRITEBYTECODE=1 -w /repo "$image" sh -c "$script" &
   dpid=$!
   ( sleep "$secs"; docker kill "$cname" >/dev/null 2>&1 && say "$name: its container was killed at its deadline ($secs s)" ) &

@@ -16,6 +16,8 @@ permissions:
   contents: read
   statuses: write
   actions: read
+  # the timing-issues job only (no checkout): an issue per failure of the report-only timing row
+  issues: write
 
 concurrency:
   group: gate-${{ github.sha }}

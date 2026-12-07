@@ -362,9 +362,10 @@ class Workflows(unittest.TestCase):
     def test_the_gate_keeps_fork_code_and_tokens_away_from_its_runners(self):
         """This repository is public. The gate (gate.yml) starts on a push or by hand and only calls gate-jobs.yml at
         main; every job there runs only for a push or by hand (a fork's pull request that calls it gets none); no job
-        that checks out the commit holds a token that can post a status. Every job runs on a GitHub-hosted runner (macOS
-        included: free for a public repository), none on a self-hosted machine; no job names a machine of the retired
-        Azure pool."""
+        that checks out the commit holds a token that can post a status. Every job of a row runs on a GitHub-hosted runner
+        (macOS included: free for a public repository); no job names a machine of the retired Azure pool. The one job on a
+        self-hosted machine is the report-only timing row (the release Mac's runner, contents: read, decides nothing),
+        and the job that writes its issues runs no code of the commit (tests/test_timing.py)."""
         gate = (ROOT / ".github" / "workflows" / "gate.yml").read_text()
         on = gate.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(sorted(re.findall(r"^  (\w+):", on, re.M)), ["push", "workflow_dispatch"])
@@ -380,7 +381,11 @@ class Workflows(unittest.TestCase):
         self.assertEqual(set(re.findall(r", runner: ([\w.-]+)", jobs_text)) - hosted, set(), "matrix runners are GitHub-hosted")
         for name, body in jobs.items():
             runs_on = re.search(r"^    runs-on: (.+)$", body, re.M).group(1)
-            self.assertIn(runs_on, hosted | {"${{ matrix.runner }}"}, name)
+            if name == "timing":
+                self.assertEqual(runs_on, "[self-hosted, macOS, theodoreci]", name)
+                self.assertNotIn("issues:", body, name)
+            else:
+                self.assertIn(runs_on, hosted | {"${{ matrix.runner }}"}, name)
             cond = re.search(r"^    if: (.+)$", body, re.M)
             self.assertTrue(cond and "github.event_name == 'push' || github.event_name == 'workflow_dispatch'" in cond.group(1), name)
             self.assertIn("    permissions:\n", body, name)
@@ -391,9 +396,12 @@ class Workflows(unittest.TestCase):
             if checkouts:
                 self.assertNotIn("github.token", body, name)
                 self.assertNotIn("statuses:", body, name)
+                self.assertNotIn("issues:", body, name)
             else:
-                self.assertEqual(name, "status", "only the status job posts")
+                self.assertIn(name, ("status", "timing-issues"), "only the status job posts, only timing-issues writes issues")
                 self.assertNotIn("self-hosted", body, "the status job runs on a GitHub-hosted runner of its own")
+                if name == "timing-issues":
+                    self.assertNotIn("statuses:", body, name)
         # the variables ci/run.sh reads (CI_JOBS splits shim from runtime), and no PowerShell variable spelled twice
         # in different case: PowerShell names ignore case, so a loop's $r would overwrite the results folder's $R
         self.assertEqual(len(re.findall(r"^ +CI_JOBS: ", jobs_text, re.M)), 2)
