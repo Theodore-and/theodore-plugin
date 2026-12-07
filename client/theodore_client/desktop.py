@@ -542,7 +542,7 @@ def app_started_at() -> float | None:
                                    "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; "
                                    "Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path } | ForEach-Object "
                                    "{ $_.StartTime.ToUniversalTime().ToString('o') + '|' + $_.Path }"],
-                                  capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+                                  capture_output=True, stdin=subprocess.DEVNULL, timeout=10, creationflags=core.NO_WINDOW)
             from datetime import datetime
             times = [datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp()
                      for when, _bar, path in (line.strip().partition("|") for line in core.child_text(done.stdout).splitlines())
@@ -550,7 +550,8 @@ def app_started_at() -> float | None:
             return min(times) if times else None
         if os.uname().sysname != "Darwin":
             return None
-        out = subprocess.run(["ps", "-axo", "lstart=,comm="], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(["ps", "-axo", "lstart=,comm="], capture_output=True, text=True, timeout=10,
+                             creationflags=core.NO_WINDOW).stdout
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     started = [time.mktime(time.strptime(line[:24], "%a %b %d %H:%M:%S %Y"))

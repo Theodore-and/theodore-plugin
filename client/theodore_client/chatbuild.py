@@ -496,7 +496,7 @@ def engine_paths(directory: Path | None, home: Path | None = None) -> dict:
                                                          for s in _spellings([skills, skills / "pptx" / "scripts"]))])
         try:
             done = subprocess.run([str(node), "-e", _ENGINE_PATHS_JS, str(directory)], env=env, capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=30, cwd=str(directory))
+                                  stdin=subprocess.DEVNULL, timeout=30, cwd=str(directory), creationflags=core.NO_WINDOW)
             value = json.loads(done.stdout.decode("utf-8", errors="replace")) if done.returncode == 0 else {}
         except (OSError, ValueError, subprocess.TimeoutExpired):
             value = {}
@@ -1047,7 +1047,7 @@ def _engine_process(directory: Path, args: list[str], folder: Path, env: dict, s
     command = [str(install.engine_python(directory)), str(directory / "skills" / "pptx" / "scripts" / "pptx.py"), *args]
     try:
         proc = subprocess.Popen(command, cwd=str(folder), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT)
+                                stderr=subprocess.STDOUT, creationflags=core.NO_WINDOW)
     except OSError as exc:
         drop_licence_copy()
         raise core.internal(f"the engine could not be started: {exc}") from None
@@ -1289,7 +1289,8 @@ def reveal(path_in, folder_in) -> dict:
     else:
         command = ["xdg-open", str(path.parent)]
     with contextlib.suppress(OSError):
-        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=core.NO_WINDOW)
     return {"content": [{"type": "text", "text": f"shown: {path.as_posix()}"}]}
 
 

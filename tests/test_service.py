@@ -2333,6 +2333,40 @@ class AheadUnit(unittest.TestCase):
             self.assertEqual(len(sent), 1, "the whole burst saved: one ahead at once, no still poll")
             self.assertEqual(sorted(os.path.basename(a) for a in sent[0][1:-1]), ["s01", "s02", "s03"])
 
+    def test_an_ahead_records_no_usage_line(self):
+        # Production, 6 Dec (Windows, Studio): six aheads cancelled by a newer save were counted as the user's own
+        # `apply` ending "interrupted"/"Cancelled", and every ahead as one more apply. An ahead is the service's own
+        # work: it runs with the usage ledger switched off, whatever the prepare it came from carried.
+        import tempfile
+        from types import SimpleNamespace
+
+        from theodore_client.contract import USAGE_LEDGER_ENV
+        from theodore_client.service import ahead
+        envs = []
+
+        def run_ahead(_call, _worker, _argv, env):
+            envs.append(dict(env))
+            return 0
+
+        service = SimpleNamespace(log=lambda _m: None, stopping=threading.Event(), relays_attached=lambda: 1)
+        pool = SimpleNamespace(on_starved=[], has_feature=lambda _v, _n: True, run_ahead=run_ahead,
+                               remember_group=lambda *_a: None)
+        builder = ahead.Ahead(service, pool)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "deck" / "parts" / "s01"
+            folder.mkdir(parents=True)
+            (folder / "deck.js").write_text("slide one\n")
+            prepare_env = {USAGE_LEDGER_ENV: str(Path(tmp) / "usage-ledger.jsonl"), "THEODORE_HOST": "claude-code"}
+            part = ahead._Part(os.path.realpath(folder), "9.9", prepare_env, tmp, ahead._Burst(str(Path(tmp) / "deck")))
+            builder.parts[part.path] = part
+            call = ahead._Call([part])
+            part.ahead = call
+            builder._run(call, object(), [])                                        # noqa: SLF001
+        self.assertEqual(len(envs), 1)
+        self.assertEqual(envs[0].get(USAGE_LEDGER_ENV), "", "the worker's overlay clears the ledger for an ahead")
+        self.assertEqual(envs[0].get("THEODORE_HOST"), "claude-code", "the rest of the prepare's overlay is kept")
+        self.assertIn(USAGE_LEDGER_ENV, prepare_env, "the part's own env is left as it was")
+
     def test_an_apply_waiting_for_its_own_ahead_stops_being_on_its_way_before_it_waits(self):
         # Lane S2's rig 7: every apply of 8 reused its ahead, yet each waited ~160 ms in the gathering for the parts
         # still waiting on theirs (counted on their way, they held the cut up to GATHER_CAP_S).

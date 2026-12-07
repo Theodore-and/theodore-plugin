@@ -14,7 +14,7 @@ from unittest import mock
 
 from fake_api import b64u, iso, public_key, sign
 from service_support import install_engine, make_runtime
-from theodore_client import account, api, cli, commands, core, credentials, device, install, mcp, usage
+from theodore_client import __version__, account, api, cli, commands, core, credentials, device, install, mcp, usage
 from theodore_client.contract import CHANNEL_MANIFEST_SCHEMA, ENTITLEMENT_AUD, ENTITLEMENT_FILE_KEY
 from theodore_client.service import endpoint, server, texts
 
@@ -42,7 +42,7 @@ class GuideStartLock(unittest.TestCase):
         self.run_dir = self.home / "state" / "run"
         self.run_dir.mkdir(parents=True)
         self.update_path = self.home / "state" / "update.json"
-        core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session",
+        core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session", "checked_client": __version__,
                                            "last_heartbeat": core.now()})
 
     @staticmethod
@@ -106,7 +106,7 @@ class GuideStartLock(unittest.TestCase):
         request.assert_called_once()
 
     def test_pptx_guide_stops_on_a_heartbeat_refusal_with_read_only_state(self):
-        core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session"})
+        core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session", "checked_client": __version__})
         with (self.deny_writes(errno.EROFS, self.home / "state"),
               mock.patch.object(api, "call", side_effect=api.ApiError(403, "forbidden", "publisher refused access"))):
             code, stdout, stderr = self.run_cli("guide", "pptx")
@@ -158,12 +158,12 @@ class GuideStartLock(unittest.TestCase):
         for status, error in ((429, "rate_limited"), (503, "service_disabled"), (422, "validation_failed")):
             with (self.subTest(error=error), mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
                   mock.patch.object(api, "call", side_effect=api.ApiError(status, error)) as request):
-                core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session"})
+                core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session", "checked_client": __version__})
                 self.assert_guide("pptx", "Served PowerPoint text.")
                 self.assertEqual(request.call_args.args, ("heartbeat",))
 
     def test_read_only_guides_send_one_heartbeat_per_process_interval(self):
-        core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session"})
+        core.write_json(self.update_path, {"last_check": core.now(), "checked_session": "test-session", "checked_client": __version__})
         with (self.deny_writes(errno.EROFS, self.home / "state"),
               mock.patch.object(api, "call", return_value=(200, {}, b"")) as request):
             for _ in range(13):

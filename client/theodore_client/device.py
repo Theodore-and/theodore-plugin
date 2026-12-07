@@ -213,7 +213,7 @@ def machine_id() -> str | None:
             value = test.strip() or None
         elif sys.platform == "darwin":
             out = subprocess.run(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True,
-                                 timeout=5, stdin=subprocess.DEVNULL).stdout
+                                 timeout=5, stdin=subprocess.DEVNULL, creationflags=core.NO_WINDOW).stdout
             found = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
             value = found.group(1).strip() if found else None
         elif core.IS_WINDOWS:

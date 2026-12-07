@@ -649,7 +649,8 @@ def _ram_bytes() -> int:
             ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory))
             return int(memory.ullTotalPhys)
         if sys.platform == "darwin":
-            out = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], capture_output=True, timeout=5)
+            out = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], capture_output=True, timeout=5,
+                                 creationflags=core.NO_WINDOW)
             return int(out.stdout.strip() or 0)
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     except Exception:       # noqa: BLE001

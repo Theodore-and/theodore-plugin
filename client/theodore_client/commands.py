@@ -1259,7 +1259,7 @@ def setup_job() -> int:
                 version = install.stage_engine(entry, job)
                 if not install.current_engine():
                     install.activate_checked(version, install._manifest_time(manifest.get("server_time")), "setup")
-                install.save_update_state(last_check=int(core.now()), latest=version, guides=manifest.get("guides") or {},
+                install.save_update_state(last_check=int(core.now()), checked_client=__version__, latest=version, guides=manifest.get("guides") or {},
                                           tools=manifest.get("tools") or {})
                 install.start_packs_job(manifest.get("packs") or [])
             except install.EngineInterrupted:
@@ -1274,7 +1274,7 @@ def setup_job() -> int:
             # Not signed in: the channel check can only answer SIGN_IN_REQUIRED, which it records as an attempt. Record
             # it here, as the check would have: the command that started this setup skipped the check while setup ran,
             # and the next command must not start one only to be refused (tests.test_launcher HotPath on Windows).
-            install.save_update_state(last_attempt=int(core.now()))
+            install.save_update_state(last_attempt=int(core.now()), checked_client=__version__)
         job.finish()
         return 0
     except Status as status:
@@ -1455,7 +1455,8 @@ def doctor(as_json: bool) -> int:
     if snap["runtime_ready"]:
         node = home.runtime / snap["runtime_id"] / "bin" / ("node.exe" if core.IS_WINDOWS else "node")
         try:
-            node_version = subprocess.run([str(node), "--version"], capture_output=True, text=True, timeout=30).stdout.strip() or "did not answer"
+            node_version = subprocess.run([str(node), "--version"], capture_output=True, text=True, timeout=30,
+                                          creationflags=core.NO_WINDOW).stdout.strip() or "did not answer"
         except (OSError, subprocess.TimeoutExpired):
             node_version = "did not start"
         add("ok" if node_version.startswith("v") else "fail", "runtime", f"{snap['runtime_id']} (Node {node_version})")
@@ -1879,7 +1880,10 @@ def _update_plugins(job: Job) -> None:
 
     plugin = core.home().plugin
     claude = core.host_executable("claude")
-    claude_version = _host_commands._claude_plugin_version(claude) if claude and record.get("claude_registered") is not False else None
+    # Claude Code's copy is updated whoever added it: claude_registered False says only that Theodore did not add it
+    # (so the uninstall leaves it), and the copy it records is Theodore's plugin all the same (7 Dec: a Windows user's
+    # Claude Code stayed on plugin 0.5.2, skipped by every job without a word).
+    claude_version = _host_commands._claude_plugin_version(claude) if claude else None
     codex = core.host_executable("codex")
     cli = _host_commands._codex_cli(codex) if codex and record.get("codex_registered") is not False else None
     codex_version = _host_commands._codex_plugin_version(codex, cli) if cli is not None else None
@@ -1904,9 +1908,17 @@ def _update_plugins(job: Job) -> None:
         result("claude-code", "current")
     elif due("claude-code"):
         job.progress("updating Claude Code's plugin")
-        _host_commands._run([claude, "plugin", "marketplace", "update", "theodore"], timeout=60)
+        market, market_out = _host_commands._run([claude, "plugin", "marketplace", "update", "theodore"], timeout=60)
         code, out = _host_commands._run([claude, "plugin", "update", "theodore@theodore"], timeout=60)
-        result("claude-code", "updated" if code == 0 else f"claude plugin update failed: {(out.splitlines() or ['no output'])[-1]}"[:200])
+        installed = _host_commands._claude_plugin_version(claude) if code == 0 and latest else None
+        if code != 0:
+            result("claude-code", f"claude plugin update failed: {(out.splitlines() or ['no output'])[-1]}"[:200])
+        elif latest and (installed is None or install._newer(latest, installed)):
+            # Exit 0 is no proof: with its marketplace not refreshed, `plugin update` finds nothing newer and says so.
+            why = f"; its marketplace update said: {(market_out.splitlines() or ['no output'])[-1]}" if market != 0 else ""
+            result("claude-code", f"claude still reports {installed or 'no installed version'} after update (expected {latest}){why}"[:300])
+        else:
+            result("claude-code", "updated")
 
     if codex_version is None:
         results.pop("codex", None)

@@ -519,5 +519,67 @@ class ClaudeOnlyInTheApp(_Hosts):
         self.assertFalse(commands._host_never_registered(), "taken out by the person: never again by itself")
 
 
+FAKE_CLAUDE_UPDATE = r'''
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_HOST_LOG"], "a") as log:
+    log.write("claude " + " ".join(args) + "\n")
+installed = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "plugins", "installed_plugins.json")
+record = json.load(open(installed))
+if args == ["plugin", "list", "--json"]:
+    print(json.dumps([{"id": k, "version": v[0].get("version")} for k, v in record["plugins"].items()]))
+elif args == ["plugin", "marketplace", "update", "theodore"]:
+    if os.environ.get("FAKE_CLAUDE_MARKET") == "fail":
+        print("Error: failed to refresh marketplace theodore", file=sys.stderr); sys.exit(1)
+elif args == ["plugin", "update", "theodore@theodore"]:
+    to = os.environ.get("FAKE_CLAUDE_UPDATE_TO")
+    if to:
+        record["plugins"]["theodore@theodore"][0]["version"] = to
+        json.dump(record, open(installed, "w"))
+        print(f"Plugin theodore updated to {to}")
+    else:
+        print("theodore is already at the latest version")
+'''
+
+
+@unittest.skipIf(IS_WINDOWS, "the fake assistants are scripts with a shebang; Windows is proven on the rig")
+class ClaudeCodesCopyIsUpdated(_Hosts):
+    """7 Dec, a Windows user on client 0.5.27: Claude Code still ran plugin 0.5.2 from its cache, and that is the
+    version the platform records (core.plugin_version reads the calling skill folder first). The job skipped Claude
+    Code whenever Theodore had found the plugin already there at registration (claude_registered False: not ours to
+    remove, which governs the uninstall only), and it took `claude plugin update`'s exit 0 as proof of an update."""
+
+    def job(self, registered_by_theodore: bool, **env):
+        installed = self.claude_dir / "plugins" / "installed_plugins.json"
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.write_text(json.dumps({"version": 2, "plugins": {"theodore@theodore": [{"scope": "user", "version": "0.5.2"}]}}))
+        claude = self.tool(self.bin, "claude", FAKE_CLAUDE_UPDATE)
+        commands = self.inside(**env)
+        install, core = commands.install, commands.core
+        core.write_json(self.box.home / "state" / "host-settings.json",
+                        {"claude_path": str(claude), "claude_registered": registered_by_theodore})
+        install.save_update_state(plugin_latest="0.5.27")
+        with mock.patch.object(commands, "install_plugin"), mock.patch.object(commands, "refresh_stable_launcher", return_value=None), \
+                mock.patch.object(install, "announce"):
+            self.assertEqual(commands.plugin_update_job(), 0)
+        return install.update_state()["plugin_update"], json.loads(installed.read_text())
+
+    def test_a_copy_theodore_found_already_there_is_updated_too(self):
+        state, record = self.job(False, FAKE_CLAUDE_UPDATE_TO="0.5.27")
+        self.assertIn("claude plugin update theodore@theodore", self.calls())
+        self.assertEqual(state["hosts"].get("claude-code"), "updated")
+        self.assertEqual(record["plugins"]["theodore@theodore"][0]["version"], "0.5.27")
+        self.assertNotIn("claude-code", state.get("retry") or {})
+
+    def test_an_update_that_leaves_the_old_version_is_a_failure_with_a_retry(self):
+        state, _record = self.job(True, FAKE_CLAUDE_MARKET="fail")
+        self.assertIn("claude plugin update theodore@theodore", self.calls())
+        detail = state["hosts"]["claude-code"]
+        self.assertTrue(detail.startswith("claude still reports 0.5.2 after update (expected 0.5.27)"), detail)
+        self.assertIn("its marketplace update said: Error: failed to refresh marketplace theodore", detail)
+        self.assertEqual(state["retry"]["claude-code"]["count"], 1)
+        self.assertFalse(state["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -447,8 +447,8 @@ def _open_browser(url: str, *, wait_s: float | None = None) -> bool:
             return False
         if wait_s is not None:
             return subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  timeout=wait_s).returncode == 0
-        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                  timeout=wait_s, creationflags=core.NO_WINDOW).returncode == 0
+        subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=core.NO_WINDOW)
         return True
     except (OSError, subprocess.TimeoutExpired):
         return False

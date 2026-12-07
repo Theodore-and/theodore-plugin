@@ -43,8 +43,9 @@ class HomeCase(unittest.TestCase):
         self.home = home
 
     def checked(self, hours_ago: float, **more) -> None:
+        from theodore_client import __version__
         when = int(time.time() - hours_ago * HOURS)
-        install.save_update_state(last_check=when, last_attempt=when, **more)
+        install.save_update_state(**{"last_check": when, "last_attempt": when, "checked_client": __version__, **more})
 
 
 class DueByTheClockOnDisk(HomeCase):
@@ -247,6 +248,78 @@ class SetupAndUpdate(HomeCase):
             self.assertEqual(commands.setup_job(), 0)
         self.assertEqual(install.current_engine(), version)
         self.assertEqual(len(requests), 3)
+
+
+class AClientJumpChecksAgain(HomeCase):
+    """7 Dec, a Windows user: the session's first check (client 0.5.6) installed client 0.5.27 and stopped at RETRY
+    (the engine needs the newer client) before it chose an engine. That check counted as the session's and as the
+    six-hour one, and every later session reached Theodore through the plugin's tools, which ask only the clock: the
+    engine stayed on rc.44. A check made by an older client is due for the client it installed, by any entry point."""
+
+    def test_a_check_by_an_older_client_is_due_at_once(self):
+        from theodore_client import __version__
+        self.checked(0, checked_client="0.5.6")
+        self.assertTrue(install.update_due(), "the check that installed this client chose no engine for it")
+        self.checked(0, checked_client=__version__)
+        self.assertFalse(install.update_due())
+        self.checked(0, checked_client="99.0.0")
+        self.assertFalse(install.update_due(), "an old service still draining never checks because the new one did")
+        install.save_update_state(checked_client=None)
+        self.assertTrue(install.update_due(), "a check by a client up to 0.5.27, which kept no record of itself")
+
+    def test_a_check_by_a_client_that_kept_no_record_of_itself_is_due_at_once(self):
+        when = int(time.time())
+        core.write_json(self.home / "state" / "update.json", {"last_check": when, "last_attempt": when, "checked_session": "s1",
+                                                               "latest": "1.0.0-rc.54"})       # as 0.5.6 left it
+        self.assertTrue(install.update_due())
+
+    def test_the_new_clients_check_runs_in_the_same_session_and_is_recorded_as_its_own(self):
+        for by in ("0.5.6", None):
+            with self.subTest(checked_client=by):
+                self._the_new_clients_check(by)
+
+    def _the_new_clients_check(self, by):
+        from theodore_client import __version__
+        install._CLIENT_CHECKED_IN_PROCESS.clear()
+        make_runtime(self.home)
+        self.enterContext(mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}))
+        self.checked(0, checked_client=by, checked_session="s1")
+        with mock.patch.object(install, "fetch_channel_manifest", side_effect=api.NetworkError("offline")) as fetch:
+            self.assertIsNone(install.check_updates(wait=0.0, timeout=1.0))
+        fetch.assert_called_once()
+        self.assertEqual(install.update_state()["checked_client"], __version__)
+        self.assertFalse(install.update_due(), "checked once by this client: the six-hour rule again")
+        with mock.patch.object(install, "fetch_channel_manifest") as fetch:
+            self.assertIsNone(install.check_updates(wait=0.0, timeout=1.0))
+        fetch.assert_not_called()
+
+    def test_a_refused_check_is_still_this_clients_and_is_not_repeated(self):
+        from theodore_client import __version__
+        install._CLIENT_CHECKED_IN_PROCESS.clear()
+        make_runtime(self.home)
+        self.enterContext(mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}))
+        self.checked(0, checked_client=None, checked_session="s1")      # as a client up to 0.5.27 left it
+        refusal = api.ApiError(401, "unauthenticated")
+        with mock.patch.object(install, "fetch_channel_manifest", side_effect=refusal):
+            with self.assertRaises(core.Status):
+                install.check_updates(wait=0.0, timeout=1.0)
+        self.assertEqual(install.update_state()["checked_client"], __version__)
+        install._CLIENT_CHECKED_IN_PROCESS.clear()             # a later process reads the record on disk
+        self.assertFalse(install.update_due(), "a refusal answers for this client: no check by every later call")
+
+    def test_unwritable_state_is_checked_once_per_process(self):
+        install._CLIENT_CHECKED_IN_PROCESS.clear()
+        make_runtime(self.home)
+        self.enterContext(mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}))
+        self.checked(0, checked_client=None, checked_session="s1")      # as a client up to 0.5.27 left it
+        with (mock.patch.object(install, "save_update_state", side_effect=OSError(30, "Read-only file system")),
+              mock.patch.object(core, "read_only_state_error", return_value=True),
+              mock.patch.object(install, "fetch_channel_manifest", side_effect=api.NetworkError("offline")) as fetch):
+            for _ in range(3):
+                install.check_updates(wait=0.0, timeout=1.0)
+        fetch.assert_called_once()
+        self.assertIsNone(install.update_state().get("checked_client"), "nothing could be written")
+        self.assertFalse(install.update_due())
 
 
 class EveryEntryPoint(ClientCase):

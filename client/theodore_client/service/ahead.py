@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from . import workers
+from ..contract import USAGE_LEDGER_ENV
 
 FEATURE = "apply-ahead"
 FLAG = "--ahead"
@@ -396,9 +397,13 @@ class Ahead:
     def _run(self, call: _Call, worker, held: list) -> None:
         first = call.members[0]
         argv = ["apply", *[part.path for part in call.members], FLAG]
+        # An ahead is the service's own work, not a command of the user's: no usage line (a worker's overlay clears a
+        # name given as ""). Counted, each was one more `apply`, and one a newer save cancelled an `apply` ending
+        # "interrupted" (production, 6 Dec: six in nine minutes of one Studio burst).
+        env = {**first.env, USAGE_LEDGER_ENV: ""}
         code = 78
         try:
-            code = self.pool.run_ahead(call, worker, argv, first.env)
+            code = self.pool.run_ahead(call, worker, argv, env)
         finally:
             elapsed = int((time.monotonic() - call.started) * 1000)
             if call.cancelled.is_set():

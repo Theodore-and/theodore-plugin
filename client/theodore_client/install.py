@@ -1431,14 +1431,41 @@ def set_update_hook(hook) -> None:
 
 def update_due() -> bool:
     """The update check is due: six hours since the last check or attempt on disk, the channel moved since (the nudge a
-    licence or guide answer leaves), or an engine update downloaded and not yet applied. No network."""
+    licence or guide answer leaves), an engine update downloaded and not yet applied, or a last check made by an
+    older client (_checked_by_another_client). No network."""
     state = update_state()
     if state.get("nudge_pending"):
         return True
     if (state.get("pending") or {}).get("version") and not Job("engine-update").alive():
         return True
+    if _checked_by_another_client(state):
+        return True
     last = max(float(state.get("last_check") or 0), float(state.get("last_attempt") or 0))
     return core.now() - last >= UPDATE_CHECK_INTERVAL_S
+
+
+def _checked_by_another_client(state: dict) -> bool:
+    """The last check was made by an older client than this one: the client it installed is running now. That check
+    may have stopped at the client's switch (RETRY: the engine needs the newer client) before it chose an engine, and
+    it counted as the session's check and the six-hour one: the new client checks at once, by any entry point, so
+    the engine follows the client (7 Dec: client 0.5.6 to 0.5.27, engine left on rc.44 through every later session).
+    Older only: an old service still draining after a hand-over never checks again because the new one did. A check
+    recorded with no client named was made by a client up to 0.5.27, which kept no such record: older too."""
+    if not (state.get("last_check") or state.get("last_attempt")):
+        return False                    # never checked: due by the clock already
+    if str(core.home().root) in _CLIENT_CHECKED_IN_PROCESS:
+        return False                    # this process already checked: state it could not write asks for no second one
+    by = str(state.get("checked_client") or "")
+    return not core._SEMVER.match(by) or core.version_key(by) < core.version_key(__version__)
+
+
+_CLIENT_CHECKED_IN_PROCESS: set[str] = set()       # the Theodore homes this process has checked for
+
+
+def _note_client_checked() -> None:
+    """A check by this client was attempted, whatever its outcome: one per process even where update.json cannot be
+    written, and on disk (checked_client) where it can, so a refused or failed check is not repeated by every call."""
+    _CLIENT_CHECKED_IN_PROCESS.add(str(core.home().root))
 
 
 def check_updates_when_due() -> bool:
@@ -1574,12 +1601,13 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
     # next session; within a session the six-hour rule stays the floor for repeated checks.
     session = core.session_id()
     new_session = bool(session) and state.get("checked_session") != session
-    if not force and not new_session and core.now() - last < UPDATE_CHECK_INTERVAL_S:
+    if not force and not new_session and not _checked_by_another_client(state) and core.now() - last < UPDATE_CHECK_INTERVAL_S:
         # No channel check now, so no plugin check either: it follows each channel check (below, at a session's first
         # command and every six hours) and the service's clock, and a retry waits for the next of those.
         enforce_restrictions(enforced_engine())
         return None
-    attempt = {"last_attempt": int(core.now())}
+    attempt = {"last_attempt": int(core.now()), "checked_client": __version__}
+    _note_client_checked()
     if new_session:
         attempt["checked_session"] = session
     try:
@@ -1608,6 +1636,9 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
                                            "account_suspended", "entitlement_inactive") or (
             error.http_status in (401, 403) and error.code in ("forbidden", "device_proof_invalid")
         ):
+            # A refusal is not an attempt on the six-hour clock (the next command asks again), but it was this client's
+            # check: an older client's record no longer makes every call due.
+            _save_check_state(checked_client=__version__)
             raise api.status_from(error, "update check") from None
         _save_check_state(**attempt)
         record_update_failure(UPDATE_CHECK_JOB, error, cause=error.code)
@@ -2010,7 +2041,7 @@ def _run_engine(args: list[str], *, python_passthrough: bool = False) -> int:
     output = None
     try:
         if python_passthrough or _stdout_is_terminal():
-            code = subprocess.call(command, env=engine_env(directory))
+            code = subprocess.call(command, env=engine_env(directory), creationflags=core.passthrough_flags())
         else:
             code, output, whole = _call_passing_output(command, engine_env(directory))
             if help_file is not None and code == 0 and whole and output:
@@ -2109,7 +2140,7 @@ def _call_passing_output(command: list[str], env: dict) -> tuple[int, bytes, boo
     with contextlib.suppress(Exception):
         sys.stdout.flush()
     sink = getattr(sys.stdout, "buffer", None)
-    proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE)
+    proc = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, creationflags=core.passthrough_flags())
     tail, total = b"", 0
     try:
         while True:
@@ -2169,7 +2200,7 @@ def _engine_refusal(directory: Path) -> Status | None:
     script = directory / "skills" / "pptx" / "scripts" / "pptx.py"
     try:
         probe = subprocess.run([str(engine_python(directory)), str(script), "--help"], env=engine_env(directory),
-                               capture_output=True, timeout=60)
+                               capture_output=True, timeout=60, creationflags=core.NO_WINDOW)
         out = core.child_text(probe.stdout).strip()
         answer = json.loads(out.splitlines()[-1]) if probe.returncode == 1 and out else {}
     except (OSError, ValueError, subprocess.TimeoutExpired, IndexError):
