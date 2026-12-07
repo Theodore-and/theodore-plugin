@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with: { persist-credentials: false, sparse-checkout: ci/smoke/win }
+        with: { persist-credentials: false, fetch-depth: 0 }
       - name: tools
         shell: pwsh
         run: |
@@ -76,15 +76,48 @@ jobs:
           }
           $results | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/win-jump/real-cli.json"
           "real-cli`t$([int]((Get-Date) - $t).TotalSeconds)" | Add-Content "$env:RUNNER_TEMP/win-jump/timings.txt"
+      - name: stand-in claude and the from installer, offline
+        id: offline
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          . ci/smoke/win/lib.ps1
+          $t = Get-Date
+          # the stand-in, through host.exe, on this checkout's own marketplace (a folder source)
+          $env:CLAUDE_CONFIG_DIR = "$env:RUNNER_TEMP\claude-standin"; $env:THEODORE_STANDIN_LOG = "$env:RUNNER_TEMP\win-jump\standin-claude.jsonl"
+          foreach ($argv in @(@('plugin', 'marketplace', 'add', (Get-Location).Path), @('plugin', 'install', 'theodore@theodore'),
+                              @('plugin', 'marketplace', 'update', 'theodore'), @('plugin', 'update', 'theodore@theodore'))) {
+            & "$env:RUNNER_TEMP\win-jump\tools\host.exe" 60 "$env:RUNNER_TEMP\win-jump\tools\claude.exe" @argv | Out-Null
+            if ($LASTEXITCODE) { throw "stand-in claude $($argv -join ' '): exit $LASTEXITCODE" }
+          }
+          $listed = (& "$env:RUNNER_TEMP\win-jump\tools\host.exe" 60 "$env:RUNNER_TEMP\win-jump\tools\claude.exe" plugin list --json | Out-String) | ConvertFrom-Json
+          $want = (Get-Content -Raw plugins/theodore/.claude-plugin/plugin.json | ConvertFrom-Json).version
+          if ($listed[0].version -ne $want) { throw "stand-in lists $($listed[0].version), expected $want" }
+          $rows = @(Get-Content $env:THEODORE_STANDIN_LOG | ForEach-Object { $_ | ConvertFrom-Json })
+          $visible = @($rows | Where-Object { $_.console_visible }).Count
+          Write-Host "stand-in: $($rows.Count) calls logged, $visible with a visible console; installed $want"
+          if ($visible) { throw "a stand-in call under host.exe had a visible console" }
+          # the from installer: 0.5.27's install.cmd built from its commit, stamped for staging
+          $map = Get-Content -Raw ci/smoke/win/from-versions.json | ConvertFrom-Json
+          git worktree add --detach "$env:RUNNER_TEMP\from-0.5.27" $map.'0.5.27' 2>&1 | Out-Null
+          python "$env:RUNNER_TEMP\from-0.5.27\tools\sync_launchers.py" --env staging --keys ci/release/keys/staging.json | Out-Null
+          if ($LASTEXITCODE) { throw "sync_launchers --env staging failed at 0.5.27" }
+          $cmd = Get-Content -Raw "$env:RUNNER_TEMP\from-0.5.27\install\install.cmd"
+          foreach ($pin in 'set "PIN_CLIENT_VERSION=0.5.27"', 'set "PIN_DL_BASE=https://staging-dl.theodoreand.ai"', 'man-staging-') {
+            if (-not $cmd.Contains($pin)) { throw "0.5.27's staging install.cmd lacks $pin" }
+          }
+          Write-Host "0.5.27 install.cmd for staging built from $($map.'0.5.27'.Substring(0, 12)): client 0.5.27, staging pins and key"
+          "offline`t$([int]((Get-Date) - $t).TotalSeconds)" | Add-Content "$env:RUNNER_TEMP/win-jump/timings.txt"
       - name: verdict
         if: always()
         shell: pwsh
         run: |
           $d = "$env:RUNNER_TEMP/win-jump"
-          Write-Host "here: ${{ steps.here.outcome }}; session: ${{ steps.session.outcome }}; real CLI: ${{ steps.real.outcome }}"
+          Write-Host "here: ${{ steps.here.outcome }}; session: ${{ steps.session.outcome }}; real CLI: ${{ steps.real.outcome }}; offline: ${{ steps.offline.outcome }}"
           foreach ($f in 'control-here.json', 'control-session.json', 'real-cli.json', 'timings.txt') { if (Test-Path "$d/$f") { Write-Host "== $f"; Get-Content "$d/$f" | Write-Host } }
-          "| step | outcome |`n|---|---|`n| control, runner session | ${{ steps.here.outcome }} |`n| control, /IT session | ${{ steps.session.outcome }} |`n| real CLI signed out | ${{ steps.real.outcome }} |" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "| step | outcome |`n|---|---|`n| control, runner session | ${{ steps.here.outcome }} |`n| control, /IT session | ${{ steps.session.outcome }} |`n| real CLI signed out | ${{ steps.real.outcome }} |`n| stand-in + from installer | ${{ steps.offline.outcome }} |" | Add-Content $env:GITHUB_STEP_SUMMARY
           if ('${{ steps.here.outcome }}' -ne 'success' -and '${{ steps.session.outcome }}' -ne 'success') { Write-Host "::error::detector blind in both sessions"; exit 1 }
+          if ('${{ steps.offline.outcome }}' -ne 'success') { Write-Host "::error::the stand-in or the from installer failed"; exit 1 }
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: "win-jump-control-${{ matrix.image }}-${{ matrix.console }}-${{ matrix.run }}", path: "${{ runner.temp }}/win-jump/", if-no-files-found: warn }
