@@ -830,6 +830,59 @@ def _agents_skills_take_back(record: dict, left: list[str]) -> None:
         record["agents_skills"] = kept
 
 
+CLAUDE_SKILLS_KEY = "claude_skills"
+
+
+def _claude_skills_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "skills"
+
+
+def _claude_skills_copy(record: dict, plugin_dir: Path) -> str | None:
+    """Where Claude Code refuses Theodore's plugin (an organisation's policy names the marketplaces it allows, 7 Dec
+    2026), copy Theodore's two skills into Claude Code's user skill folder, which it reads at the start of each session,
+    as theodore-deck-design and theodore-pptx (their names changed to match). Copies, not links: Windows. Only folders
+    Theodore made (recorded) are replaced; another entry of that name is left alone. Refreshed at each registration, so
+    an update reaches them; taken back at uninstall and once the plugin is registered. The line to report, or None."""
+    target = _claude_skills_dir()
+    made: list[str] = list(record.get(CLAUDE_SKILLS_KEY) or [])
+    for skill, name in AGENTS_SKILL_LINKS.items():
+        source = plugin_dir / "plugins" / "theodore" / "skills" / skill
+        dest = target / name
+        if not (source / "SKILL.md").is_file():
+            return None
+        if (dest.exists() or dest.is_symlink()) and str(dest) not in made:
+            return None
+        tmp = target / f".{name}.theodore-new"
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            core.remove_tree(tmp)
+            shutil.copytree(source, tmp)
+            md = tmp / "SKILL.md"
+            md.write_text(re.sub(rf"(?m)^name: {re.escape(skill)}\s*$", f"name: {name}", md.read_text(encoding="utf-8"), count=1),
+                          encoding="utf-8")
+            core.remove_tree(dest)
+            os.replace(tmp, dest)
+        except OSError:
+            core.remove_tree(tmp)
+            return None
+        if str(dest) not in made:
+            made.append(str(dest))
+    record[CLAUDE_SKILLS_KEY] = made
+    return f"claude-code: its plugin could not be added here, so Theodore's skills were copied into {target}"
+
+
+def _claude_skills_take_back(record: dict, left: list[str]) -> None:
+    kept: list[str] = []
+    for raw in record.pop(CLAUDE_SKILLS_KEY, None) or []:
+        try:
+            core.remove_tree(Path(raw))
+        except OSError as exc:
+            left.append(f"the skill folder {raw} ({exc.__class__.__name__})")
+            kept.append(raw)
+    if kept:
+        record[CLAUDE_SKILLS_KEY] = kept
+
+
 def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> list[str]:
     """Register the plugin in Claude Code and Codex when they are on this computer, and write the lines naming Theodore
     in their instructions. One line per assistant ("... FAILED (...)" when it did not work); prints nothing. Done, the
@@ -867,7 +920,11 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
             if code != 0 and local_marketplace and not local:
                 _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=60)
                 code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
-            lines.append("claude-code: registered" if code == 0 else f"claude-code: FAILED ({out.splitlines()[-1] if out else 'no output'})")
+            copied = None if code == 0 else _claude_skills_copy(record, plugin_dir)
+            lines.append("claude-code: registered" if code == 0 else copied if copied else
+                         f"claude-code: FAILED ({out.splitlines()[-1] if out else 'no output'})")
+            if code == 0 and record.get(CLAUDE_SKILLS_KEY):     # the plugin now: its copied skills would be listed twice
+                _claude_skills_take_back(record, [])
             if code == 0:           # what the registration itself added to the settings file
                 after = _load_settings(settings_path) or {}
                 record.setdefault("claude_registered", True)       # "not ours" (False) is never overwritten
@@ -1761,6 +1818,12 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
     _shim_take_back(left, notes, deferred_shims)
     _codex_rules_take_back(left, notes)
     record = _host_record()
+    if CLAUDE_SKILLS_KEY in record:
+        _claude_skills_take_back(record, left)
+        if record:
+            _save_host_record(record)
+        else:
+            core.remove_tree(_host_record_path())
     if "agents_skills" in record:
         _agents_skills_take_back(record, left)
         if record:
