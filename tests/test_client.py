@@ -1925,6 +1925,13 @@ class Hosts(ClientCase):
         self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine", "theodore-deck-design", "theodore-pptx"])
         self.assertStatus(self.client("hosts", "unregister"), "OK", 0)
         self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine"], "only Theodore's copies go")
+        # A person's own skill of one of the two names: nothing is copied at all, so nothing is left unrecorded.
+        (skills / "theodore-pptx").mkdir()
+        (skills / "theodore-pptx" / "SKILL.md").write_text("mine\n")
+        result = self.client("hosts", "register")
+        self.assertIn("claude-code: FAILED", result.stdout)
+        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine", "theodore-pptx"])
+        self.assertEqual((skills / "theodore-pptx" / "SKILL.md").read_text(), "mine\n")
 
     def test_claude_falls_back_to_two_commands(self):
         log = self._fake_tools(claude_first_rc=1)
