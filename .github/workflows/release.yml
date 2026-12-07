@@ -188,7 +188,7 @@ jobs:
           source ci/release/lib.sh
           if pause_holds staging; then out held true; summary "**held:** RELEASE_PAUSE=$RELEASE_PAUSE before the staging publish"; exit 0; fi
           ci/release/publish.sh staging dist/staging
-          ci/release/wait-status.sh "$RELEASE_SHA" win-jump/arranged/ 2 150     # both matrix rows stand at their start state
+          ci/release/wait-status.sh "$RELEASE_SHA" win-jump/arranged/ 2 420     # both matrix rows at their start state (arrange time on hosted Windows: unmeasured until staging-smoke exists)
           ci/release/current.sh staging "$V"
           out held false
 
