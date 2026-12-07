@@ -1,8 +1,8 @@
 # The plugin's gate, the jobs (called by gate.yml, at main): every target of `ci/run.sh all --azure` (REQUIRED_PARTS:
 # secrets-scan, shim and runtime on macos-arm64, macos-x64, windows-x64, linux-x64 and linux-arm64, network-job,
 # archives-build) plus the index, split so the jobs run side by side on GitHub-hosted runners (a fresh VM per job:
-# ubuntu-24.04-arm, ubuntu-24.04, windows-2022) and, for the two macOS targets, on the release Mac (self-hosted, label
-# theodore-macos). Each job runs ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART: one job or one part of
+# ubuntu-24.04-arm, ubuntu-24.04, windows-2022, and macos-15 for the two macOS targets: macos-x64 under Rosetta, as on
+# the release Mac). Each job runs ci/run.sh's own function for its target (CI_JOBS, CI_SHIM_PART: one job or one part of
 # the shim suite; ci/windows-run.ps1 -PartIndex/-PartCount on Windows). The record is each job's conclusion, as GitHub
 # Actions keeps it: JOB_ROWS names the rows each job decides, and .github/ci/gate-status.sh (ci/run.sh require) reads them
 # from the jobs of a run of the gate at main only. The status job posts them as commit statuses for people to read:
@@ -16,10 +16,8 @@
 # hand only their logs to the `status` job (artifacts, read for the test-failure mark alone); that job alone can post a
 # status, and it runs no code of the commit (no checkout), on a GitHub-hosted runner of its own. This repository is
 # public: every job runs only for a push or by hand, so a pull request (a fork's included) that calls this workflow gets
-# no job, and gate.yml starts on no pull request. The only self-hosted machine is the release Mac (runner group
-# theodore-ci, which admits only this workflow at main): the macOS jobs run only when the repository variable
-# GATE_MACOS is "on"; otherwise they are skipped, their rows get no status and no stamp (the Mac's own ci/run.sh
-# records them, as before).
+# no job, and gate.yml starts on no pull request. No job runs on a self-hosted machine: this repository is public, so
+# GitHub's macOS runners are free here, and the gate builds all five platforms' bundles and the index by itself.
 name: gate-jobs
 
 on:
@@ -255,8 +253,9 @@ jobs:
 
   macos:
     name: ${{ matrix.target }} ${{ matrix.job }}${{ matrix.part && format(' {0}', matrix.part) || '' }}
-    if: vars.GATE_MACOS == 'on' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: [self-hosted, theodore-macos]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # GitHub-hosted, Apple silicon (free: this repository is public); macos-x64 runs under Rosetta, as on the release Mac
+    runs-on: macos-15
     timeout-minutes: 40
     permissions:
       contents: read
@@ -275,6 +274,11 @@ jobs:
         with:
           clean: true
           persist-credentials: false
+      - name: Rosetta, for macos-x64 (arch -x86_64)
+        if: matrix.target == 'macos-x64'
+        run: |
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          arch -x86_64 /usr/bin/uname -m
       - name: ci/run.sh ${{ matrix.target }}
         env:
           CI_JOBS: ${{ matrix.job }}

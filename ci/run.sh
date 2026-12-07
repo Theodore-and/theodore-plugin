@@ -552,10 +552,8 @@ REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim
 # status per part (gate/plugin/<part>, split as the workflow splits them; gate/plugin/testfail/<part> marks a test
 # failure). Those statuses are taken here as per-target records of the commit (import_pool), so a release check no
 # longer depends on this Mac's sessions for the pool's rows:
-#   hosted rows secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-*
-#   Mac rows    macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime: run here (ci/run.sh macos-arm64,
-#               ci/run.sh macos-x64 at the commit) until the release Mac is the gate's runner (GATE_MACOS=on); then
-#               they come from the gate's statuses too
+#   every row: secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-* macos-arm64-* and
+#               macos-x64-* (GitHub's macos-15 runners; macos-x64 under Rosetta), and the gate's index from all five
 # The record names the run. CI_POOL=off ignores the gate's statuses; inside the workflow itself they are never read.
 CI_GITHUB_REPO=${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}
 pool_parts_of() { # part: the gate's statuses that make its record (Windows in 3 parts, every other shim job in 2)
