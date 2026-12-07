@@ -129,7 +129,7 @@ def user_message(cause: str, host: str, issuer: str = "", page: str = "", *, evi
     if cause == "TLS_INTERCEPT" and server:
         return f"This computer could not verify the certificate for {host} through {server}. Theodore stopped the request."
     if cause == "WEB_FILTER":
-        return f"Your company's network blocks Theodore on this computer."
+        return "Your company's network blocks Theodore on this computer."
     issued = f", issued by '{issuer}'" if issuer else ""
     text = (f"Your company's network inspects secure connections to {host} with a certificate this computer "
             f"does not trust{issued}, so Theodore stopped rather than connect insecurely.")
