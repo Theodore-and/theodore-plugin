@@ -187,11 +187,12 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          # The pool's PATH: Windows and Git for Windows' cmd folder only. The hosted image adds dozens of toolchains,
-          # among them Git's usr\bin, whose dash.exe the hook tests then pick up (the pool had no dash: those cases skip).
-          $env:PATH = @("$env:SystemRoot\System32", $env:SystemRoot, "$env:SystemRoot\System32\Wbem",
-            "$env:SystemRoot\System32\WindowsPowerShell\v1.0\", "$env:SystemRoot\System32\OpenSSH\",
-            'C:\Program Files\Git\cmd') -join ';'
+          # A PATH like the pool's: Windows and Git for Windows, nothing else. The hosted image adds dozens of
+          # toolchains, among them Git's usr\bin, whose dash.exe the hook tests then pick up (the pool had no dash: those
+          # cases skip). Git's bin comes first: the image has WSL, whose System32\bash.exe would otherwise be `bash`.
+          $env:PATH = @('C:\Program Files\Git\bin', "$env:SystemRoot\System32", $env:SystemRoot,
+            "$env:SystemRoot\System32\Wbem", "$env:SystemRoot\System32\WindowsPowerShell\v1.0\",
+            "$env:SystemRoot\System32\OpenSSH\", 'C:\Program Files\Git\cmd') -join ';'
           # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
           # job reads it from GitHub Actions); the logs go to that job as an artifact, only for the test-failure mark.
           # what ci/run.sh's run_windows does over SSH: the tracked files in C:\theodore-ci\repo (a fresh runner: a cold cache)
