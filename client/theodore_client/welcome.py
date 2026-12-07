@@ -355,10 +355,20 @@ def owed_notice() -> str | None:
     try:
         if not _remembered().get("owed") or _downloading():
             return None
-        said = " ".join(line for line in ("Theodore is set up and signed in on this computer.", studio_sentence(studio_state()),
-                                          packs_sentence()) if line)
+        state = studio_state()
+        said = " ".join(line for line in ("Theodore is set up and signed in on this computer.",
+                                          None if state in ("on", "off") else studio_sentence(state), packs_sentence()) if line)
+        ask = ""
+        if state in ("on", "off"):     # the set-up's one Studio question, as the welcome asks it (_welcome_status)
+            ask = (f" Then, unless you already asked it in this conversation, ask the user one question with your question "
+                   f"tool where you have one (else one short message): {studio_question(state)}; if they choose "
+                   f"{'to turn it off' if state == 'on' else 'to turn it on'}, run {quoted_launcher()} studio "
+                   f"{'off' if state == 'on' else 'on'}.")
+        if not _remembered().get("given"):
+            from . import style
+            style.mark_pending()        # a computer's first welcome: the style is asked once, at its first deck
         _remember({"owed": False, "given": True})
-        return f"THEODORE NOTICE: {said} Tell the user once, in one or two lines; it does not stop this task."
+        return f"THEODORE NOTICE: {said} Tell the user once, in one or two lines; it does not stop this task.{ask}"
     except Exception as exc:  # noqa: BLE001  a notice is never the reason instructions fail to load
         core.log(f"welcome: notice not given ({exc.__class__.__name__})")
         return None

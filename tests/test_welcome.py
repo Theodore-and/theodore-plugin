@@ -164,11 +164,23 @@ class Welcome(ClientCase):
     def test_owed_to_an_assistant_that_never_checked_it_heads_its_first_instructions(self):
         self.assertEqual(self.welcome(env={}).returncode, 0)
         body = self.client("skill", "pptx", env=ASSISTANT).stdout
-        self.assertTrue(body.startswith(f"THEODORE NOTICE: Theodore is set up and signed in on this computer. {STUDIO_ON} "
-                                        f"{PACKS_READY} Tell the user once, in one or two lines; it does not stop this task.\n"),
-                        body[:400])
+        self.assertTrue(body.startswith(f"THEODORE NOTICE: Theodore is set up and signed in on this computer. "
+                                        f"{PACKS_READY} Tell the user once, in one or two lines; it does not stop this task. "
+                                        "Then, unless you already asked it in this conversation, ask the user one question "
+                                        'with your question tool where you have one (else one short message): header "Studio", '
+                                        'question "Studio is on by default. Keep it on?"'), body[:600])
+        self.assertNotIn(STUDIO_ON, body.split("\n", 1)[0], "asked, not stated")
         self.assertFalse(self.state("state/welcome.json")["owed"])
+        self.assertTrue(self.state("state/style.json").get("pending"), "the owed welcome is a first welcome: style asked once")
         self.assertNotIn("THEODORE NOTICE: Theodore is set up", self.client("skill", "pptx", env=ASSISTANT).stdout, "once")
+
+    def test_an_owed_welcome_asks_studio_then_the_first_deck_asks_the_style(self):
+        self.assertEqual(self.welcome(env={}).returncode, 0)
+        lines = self.client("skill", "deck-design", env=ASSISTANT).stdout.splitlines()
+        notices = [line for line in lines if line.startswith("THEODORE NOTICE:")]
+        self.assertEqual(len(notices), 2, notices)
+        self.assertIn('"Studio is on by default. Keep it on?"', notices[0])
+        self.assertIn(" style and follow its answer", notices[1])
 
     def test_codex_needs_a_new_session_and_runs_nothing_else(self):
         _f, nxt, tell = self.assertStatus(self.welcome(env={"CODEX_THREAD_ID": "t-1"}), "OK", 0)
