@@ -10,6 +10,8 @@ import sys
 import time
 import unittest
 
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module> (Windows' groups)
 import support
 from support import ClientCase, status_lines
 
@@ -301,7 +303,9 @@ class WelcomeAfterSignInByLink(ClientCase):
         self.assertIn("status --wait 100", nxt)
         self.assertNotIn("Welcome", tell + nxt)
         self.assertTrue(self.state("state/welcome.json")["owed"])
-        self.assertFalse(self.state("state/jobs/setup.json").get("done"), "a new set-up job was started")
+        # a set-up job was started: its record is there (none before the sign-in), finished or not (on a fast runner it
+        # can be done already: "not done" failed there, 7 Dec 2026, and passed with no job at all)
+        self.assertTrue((self.box.home / "state" / "jobs" / "setup.json").exists(), "a new set-up job was started")
         self.box.wait_jobs()
         first, nxt, tell = self.assertStatus(self.client("status", "--wait", "5"), "OK", 0)
         self.assertIn(f"engine {self.ENGINE_VERSION}", first)
@@ -313,7 +317,9 @@ class WelcomeAfterSignInByLink(ClientCase):
         _f, nxt, tell = self.assertStatus(self.sign_in_by_link(env={"CODEX_THREAD_ID": "t-1"}), "OK", 0)
         self.assertIn("A last download finishes by itself in the next few minutes.", tell)
         self.assertNotIn("status --wait", nxt)
-        self.assertFalse(self.state("state/jobs/setup.json").get("done"), "a new set-up job was started")
+        # a set-up job was started: its record is there (none before the sign-in), finished or not (on a fast runner it
+        # can be done already: "not done" failed there, 7 Dec 2026, and passed with no job at all)
+        self.assertTrue((self.box.home / "state" / "jobs" / "setup.json").exists(), "a new set-up job was started")
         self.box.wait_jobs()
 
     def test_when_the_set_up_job_cannot_start_the_sign_in_still_gives_the_welcome(self):
