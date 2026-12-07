@@ -26,9 +26,10 @@
        "preference_add",
        "preference_remove",
        "check",
-       "style"
+       "style",
+       "studio"
       ],
-      "description": "begin: the design method for a deck; guide: one section the guidance or the build instructions link (section), or a list of up to 16 in one answer; specimen: specimen sheets as images (file), or a contact sheet of worked slides per slide (sheet); search: Theodore's worked slides ranked for each slide described (slides, up to 20 a call); report: a problem or feedback for Theodore (kind, title, details); preference_list, preference_add (text), preference_remove (id): the user's lasting preferences; check: whether Theodore is set up on this computer; style: the style questions asked once, and with corners, fills and pictures, the answer saved. manual: the build instructions; run: one Theodore engine command (args, stdin, folder), its output and render images; read, write, edit, list: the deck's files (path); reveal: show a file in Finder or Explorer, only when the user asks."
+      "description": "begin: the design method for a deck; guide: one section the guidance or the build instructions link (section), or a list of up to 16 in one answer; specimen: specimen sheets as images (file), or a contact sheet of worked slides per slide (sheet); search: Theodore's worked slides ranked for each slide described (slides, up to 20 a call); report: a problem or feedback for Theodore (kind, title, details); preference_list, preference_add (text), preference_remove (id): the user's lasting preferences; check: whether Theodore is set up on this computer; style: the style questions asked once, and with corners, fills and pictures, the answer saved; studio: Studio on or off for the account (studio), only when the user chooses. manual: the build instructions; run: one Theodore engine command (args, stdin, folder), its output and render images; read, write, edit, list: the deck's files (path); reveal: show a file in Finder or Explorer, only when the user asks."
      },
      "section": {
       "anyOf": [
@@ -250,6 +251,14 @@
        "any"
       ],
       "description": "style: photos with an overlay (film) or none (any: no preference)."
+     },
+     "studio": {
+      "type": "string",
+      "enum": [
+       "on",
+       "off"
+      ],
+      "description": "studio: the user's choice."
      }
     },
     "required": [
