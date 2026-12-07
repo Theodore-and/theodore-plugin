@@ -480,6 +480,16 @@ class Workflows(unittest.TestCase):
             for _ in range(5):
                 self.assertEqual(subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status.sh"), "testfailed", str(big)]).returncode, 0)
 
+    @unittest.skipIf(os.name == "nt", "the status job's lines run on a POSIX controller (bash, jq)")
+    def test_the_gates_reads_of_github_retry_a_5xx_and_fail_closed(self):
+        """7 Dec 2026: a run's job list answered HTTP 502 in 4 reads of 5, and the status job stopped without a word.
+        The shared case list (.github/ci/gate-status-retry.test.sh, the same in the three repositories) runs the status
+        job: a 502 every time fails closed with a red "jobs API unreadable" after 5 tries; a 502 (or a page and then a
+        502) and then 200 is green, nothing merged; a 403 fails at once."""
+        done = subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status-retry.test.sh"), str(ROOT), "plugin"],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     @unittest.skipIf(os.name == "nt", "the index step runs on a Linux machine (bash, python3)")
     def test_the_index_takes_each_platforms_newest_attempt(self):
         """Review 2: after a rerun of only the failed jobs, the other platforms' bundles are in an earlier attempt."""
