@@ -5,7 +5,7 @@
       prints each path whose change from <ancestor> to HEAD is only the release's version bump: every changed line is a
       line of VERSION_LINES for that file, with the client's version (client/theodore_client/__init__.py) going from the
       ancestor's to HEAD's and, for the client tar's pins, any new sha256 or size (tools/sync_launchers.py --check, in
-      the shim job, proves those equal the built tar). Same number of lines, same line endings, nothing else.
+      the release pipeline's stamp-build; the gate's shim job checks --neutral, pins aside, proves those equal the built tar). Same number of lines, same line endings, nothing else.
   textcheck.py shipped <ancestor build> <head build> <allowed path>...
       exit 0 when the client tar, the plugin archives and the install files built at HEAD (ci/out/archives) differ from
       those built at the ancestor only in members that are the allowed paths: member by member, by sha256

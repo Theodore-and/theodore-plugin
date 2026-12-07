@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Generated files are in step
-        run: python tools/sync_launchers.py --check
+        run: python tools/sync_launchers.py --check --neutral
       # The fake runtime of the tests is a wrapper around this Python, so no bundle is needed here.
       - name: Every suite
         run: python -m unittest discover -s tests -v

@@ -37,5 +37,48 @@ class GateSkip(unittest.TestCase):
         self.assertEqual(job_if(dryrun, "gate-skip-app-push"), expr.replace("vars.RELEASE_BOT_NAME", "github.actor"))
 
 
+class NeutralCheck(unittest.TestCase):
+    """sync_launchers --check --neutral, the gate's form: stamp fields aside, everything else in step."""
+
+    def setUp(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        import release_stamp
+        import sync_launchers
+        self.rs, self.sl = release_stamp, sync_launchers
+        self.tree = {rel: (ROOT / rel).read_bytes() for rel in (*release_stamp.LAUNCHERS, *release_stamp.INSTALLERS)}
+
+    def edited(self, rel: str, pattern: str, value: str) -> dict:
+        text = self.tree[rel].decode("utf-8")
+        new = re.sub(pattern, lambda m: m.group(1) + value + m.group(3), text, count=1, flags=re.M)
+        self.assertNotEqual(new, text, (rel, pattern))
+        return {**self.tree, rel: new.encode("utf-8")}
+
+    def test_in_step_passes_both(self):
+        self.assertEqual(self.sl.out_of_step(self.tree), [])
+        self.assertEqual(self.sl.out_of_step(self.tree, neutral=True), [])
+
+    def test_a_new_client_pin_is_stale_in_full_and_fine_neutral(self):
+        launcher = self.rs.LAUNCHERS[0]
+        for pattern, value in ((r'^(\s*"stage1_client_sha256":\s*")([0-9a-f]*)(")', "f" * 64),
+                               (r'^(\s*"stage1_client_size":\s*)(\d+)(,?)$', "12345"),
+                               (r'^(\s*"shim_version":\s*")([^"]*)(")', "9.9.9")):
+            tree = self.edited(launcher, pattern, value)
+            self.assertEqual(self.sl.out_of_step(tree), [launcher])
+            self.assertEqual(self.sl.out_of_step(tree, neutral=True), [])
+        tree = self.edited("install/install.cmd", r'^(set "PIN_CLIENT=client/client-)([^"]*)(")', "9.9.9.tar " + "e" * 64)
+        self.assertEqual(self.sl.out_of_step(tree), ["install/install.cmd"])
+        self.assertEqual(self.sl.out_of_step(tree, neutral=True), [])
+
+    def test_anything_else_is_stale_either_way(self):
+        launcher = self.rs.LAUNCHERS[0]
+        for rel, pattern, value in ((launcher, r'^(\s*"stage1_runtime_id":\s*")([^"]*)(")', "0" * 16),
+                                    (launcher, r'^(\s*"api_base":\s*")([^"]*)(")', "https://example.invalid"),
+                                    ("install/install.sh", r'^(PIN_DL_BASE=")([^"]*)(")', "https://example.invalid")):
+            tree = self.edited(rel, pattern, value)
+            self.assertEqual(self.sl.out_of_step(tree), [rel])
+            self.assertEqual(self.sl.out_of_step(tree, neutral=True), [rel])
+
+
 if __name__ == "__main__":
     unittest.main()

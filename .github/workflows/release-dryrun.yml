@@ -83,6 +83,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { persist-credentials: false }
       - run: python3 -m unittest -v tests.test_release_stamp tests.test_release_gates 2>&1 | tail -n 40
+      - name: sync_launchers --check --neutral (the gate's form) passes a client change, refuses anything else
+        run: |
+          python3 tools/sync_launchers.py --check --neutral
+          echo "# a client change" >> client/theodore_client/cli.py
+          if python3 tools/sync_launchers.py --check >/dev/null; then echo "::error::the full check missed a new client pin"; exit 1; fi
+          python3 tools/sync_launchers.py --check --neutral || { echo "::error::--neutral refused a client change"; exit 1; }
+          sed -i 's|"api_base": "https://api.theodoreand.ai"|"api_base": "https://x.invalid"|' plugins/theodore/skills/pptx/scripts/launcher.json
+          if python3 tools/sync_launchers.py --check --neutral; then echo "::error::--neutral let a non-stamp field through"; exit 1; fi
+          git checkout -q -- . && echo "client change: full stale, neutral in step; another field: refused"
 
   plan-and-stamp:
     runs-on: ubuntu-24.04

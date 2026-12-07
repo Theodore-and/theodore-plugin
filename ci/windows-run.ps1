@@ -61,7 +61,7 @@ if ($Mode -eq 'serial') {
         $runtime = Step "$out\runtime.log" "-m unittest -v tests.test_launcher tests.test_installer"
     }
     if (Test-Path "$out\bundle") {
-        $shim = (Step "$out\shim.log" "tools\sync_launchers.py --check") -and (Step "$out\shim.log" "-m unittest discover -s tests -v")
+        $shim = (Step "$out\shim.log" "tools\sync_launchers.py --check --neutral") -and (Step "$out\shim.log" "-m unittest discover -s tests -v")
     }
 } elseif (Test-Path "$out\bundle") {
     # Side by side, each test once: the launcher suite's tests in several groups, the installer suite, and the other
@@ -110,7 +110,7 @@ print("\n".join(ids(unittest.defaultTestLoader.loadTestsFromName(sys.argv[1]))))
         foreach ($g in @($groups.Keys)) { if ([int]($g -replace '^.*-', '') % $PartCount -ne $PartIndex) { $groups.Remove($g) } }
         [IO.File]::AppendAllText("$out\shim.log", "===== part $($PartIndex + 1) of $($PartCount): groups $(@($groups.Keys) -join ', ')`r`n")
     }
-    $shimSync = Step "$out\shim.log" "tools\sync_launchers.py --check"
+    $shimSync = Step "$out\shim.log" "tools\sync_launchers.py --check --neutral"
     $procs = [ordered]@{}
     $t0 = Get-Date
     foreach ($g in $groups.Keys) {
