@@ -73,7 +73,7 @@ jobs:
             [ "$APP" = skipped ] || { echo "::error::the App's own release push was not skipped"; exit 1; }
             echo "proved: a typed trailer from a person is gated; the App's push is skipped" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            [ "$TYPED" = success ] && [ "$APP" = success ] || { echo "::error::a push without the trailer skipped the gate"; exit 1; }
+            if [ "$TYPED" != success ] || [ "$APP" != success ]; then echo "::error::a push without the trailer skipped the gate"; exit 1; fi
             echo "no trailer on this push: both gated (the trailer case needs a head commit carrying one)" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
