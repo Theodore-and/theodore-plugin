@@ -37,36 +37,30 @@ env:
     network-job
     archives-build
     index-build
-    linux-arm64-shim:1of2
-    linux-arm64-shim:2of2
+    linux-arm64-shim
     linux-arm64-runtime
-    linux-x64-shim:1of2
-    linux-x64-shim:2of2
+    linux-x64-shim
     linux-x64-runtime
-    windows-x64-shim:1of12
-    windows-x64-shim:2of12
-    windows-x64-shim:3of12
-    windows-x64-shim:4of12
-    windows-x64-shim:5of12
-    windows-x64-shim:6of12
-    windows-x64-shim:7of12
-    windows-x64-shim:8of12
-    windows-x64-shim:9of12
-    windows-x64-shim:10of12
-    windows-x64-shim:11of12
-    windows-x64-shim:12of12
-    windows-x64-runtime:1of12
-    windows-x64-runtime:2of12
-    windows-x64-runtime:3of12
-    windows-x64-runtime:4of12
-    windows-x64-runtime:5of12
-    windows-x64-runtime:6of12
-    windows-x64-runtime:7of12
-    windows-x64-runtime:8of12
-    windows-x64-runtime:9of12
-    windows-x64-runtime:10of12
-    windows-x64-runtime:11of12
-    windows-x64-runtime:12of12
+    windows-x64-shim:1of10
+    windows-x64-shim:2of10
+    windows-x64-shim:3of10
+    windows-x64-shim:4of10
+    windows-x64-shim:5of10
+    windows-x64-shim:6of10
+    windows-x64-shim:7of10
+    windows-x64-shim:8of10
+    windows-x64-shim:9of10
+    windows-x64-shim:10of10
+    windows-x64-runtime:1of10
+    windows-x64-runtime:2of10
+    windows-x64-runtime:3of10
+    windows-x64-runtime:4of10
+    windows-x64-runtime:5of10
+    windows-x64-runtime:6of10
+    windows-x64-runtime:7of10
+    windows-x64-runtime:8of10
+    windows-x64-runtime:9of10
+    windows-x64-runtime:10of10
     macos-x64-runtime:1of2
     macos-x64-runtime:2of2
     macos-x64-shim:1-3of9
@@ -77,27 +71,21 @@ env:
   # Each row's job, by the name GitHub Actions gives it (the caller's job name and " / " left out), and the rows it
   # decides: the status job and .github/ci/gate-status.sh take a row's result from that job's conclusion only.
   JOB_ROWS: |
-    secrets scan|secrets-scan
-    network job|network-job
-    archives build|archives-build
-    linux-arm64 shim 1/2|linux-arm64-shim:1of2
-    linux-arm64 shim 2/2|linux-arm64-shim:2of2
+    scan, network, archives|secrets-scan network-job archives-build
+    linux-arm64 shim|linux-arm64-shim
     linux-arm64 runtime|linux-arm64-runtime
-    linux-x64 shim 1/2|linux-x64-shim:1of2
-    linux-x64 shim 2/2|linux-x64-shim:2of2
+    linux-x64 shim|linux-x64-shim
     linux-x64 runtime|linux-x64-runtime
-    windows-x64 1/12|windows-x64-shim:1of12 windows-x64-runtime:1of12
-    windows-x64 2/12|windows-x64-shim:2of12 windows-x64-runtime:2of12
-    windows-x64 3/12|windows-x64-shim:3of12 windows-x64-runtime:3of12
-    windows-x64 4/12|windows-x64-shim:4of12 windows-x64-runtime:4of12
-    windows-x64 5/12|windows-x64-shim:5of12 windows-x64-runtime:5of12
-    windows-x64 6/12|windows-x64-shim:6of12 windows-x64-runtime:6of12
-    windows-x64 7/12|windows-x64-shim:7of12 windows-x64-runtime:7of12
-    windows-x64 8/12|windows-x64-shim:8of12 windows-x64-runtime:8of12
-    windows-x64 9/12|windows-x64-shim:9of12 windows-x64-runtime:9of12
-    windows-x64 10/12|windows-x64-shim:10of12 windows-x64-runtime:10of12
-    windows-x64 11/12|windows-x64-shim:11of12 windows-x64-runtime:11of12
-    windows-x64 12/12|windows-x64-shim:12of12 windows-x64-runtime:12of12
+    windows-x64 1/10|windows-x64-shim:1of10 windows-x64-runtime:1of10
+    windows-x64 2/10|windows-x64-shim:2of10 windows-x64-runtime:2of10
+    windows-x64 3/10|windows-x64-shim:3of10 windows-x64-runtime:3of10
+    windows-x64 4/10|windows-x64-shim:4of10 windows-x64-runtime:4of10
+    windows-x64 5/10|windows-x64-shim:5of10 windows-x64-runtime:5of10
+    windows-x64 6/10|windows-x64-shim:6of10 windows-x64-runtime:6of10
+    windows-x64 7/10|windows-x64-shim:7of10 windows-x64-runtime:7of10
+    windows-x64 8/10|windows-x64-shim:8of10 windows-x64-runtime:8of10
+    windows-x64 9/10|windows-x64-shim:9of10 windows-x64-runtime:9of10
+    windows-x64 10/10|windows-x64-shim:10of10 windows-x64-runtime:10of10
     macos-x64 1/3|macos-x64-runtime:1of2
     macos-x64 2/3|macos-x64-runtime:2of2 macos-x64-shim:1-3of9
     macos-x64 3/3|macos-x64-shim:4-9of9
@@ -135,31 +123,26 @@ env:
     {"name": "macos-arm64 1/2", "target": "macos-arm64", "runner": "macos-15", "processes": 3, "shim_part": "1/8", "bundle": true}
     {"name": "macos-arm64 2/2", "target": "macos-arm64", "runner": "macos-15", "processes": 3, "jobs": "shim", "shim_part": "2-8/8"}
   MATRIX_LINUX: |
-    {"name": "secrets scan", "target": "secrets", "jobs": "scan", "runner": "ubuntu-24.04-arm", "history": true}
-    {"name": "network job", "target": "network", "jobs": "job", "runner": "ubuntu-24.04-arm"}
-    {"name": "archives build", "target": "archives", "jobs": "build", "runner": "ubuntu-24.04-arm"}
-    {"name": "linux-arm64 shim 1/2", "target": "linux-arm64", "jobs": "shim", "shim_part": "1/2", "runner": "ubuntu-24.04-arm"}
-    {"name": "linux-arm64 shim 2/2", "target": "linux-arm64", "jobs": "shim", "shim_part": "2/2", "runner": "ubuntu-24.04-arm"}
+    {"name": "scan, network, archives", "target": "secrets network archives", "runner": "ubuntu-24.04-arm", "history": true}
+    {"name": "linux-arm64 shim", "target": "linux-arm64", "jobs": "shim", "runner": "ubuntu-24.04-arm"}
     {"name": "linux-arm64 runtime", "target": "linux-arm64", "jobs": "runtime", "runner": "ubuntu-24.04-arm", "bundle": true}
-    {"name": "linux-x64 shim 1/2", "target": "linux-x64", "jobs": "shim", "shim_part": "1/2", "runner": "ubuntu-24.04"}
-    {"name": "linux-x64 shim 2/2", "target": "linux-x64", "jobs": "shim", "shim_part": "2/2", "runner": "ubuntu-24.04"}
+    {"name": "linux-x64 shim", "target": "linux-x64", "jobs": "shim", "runner": "ubuntu-24.04"}
     {"name": "linux-x64 runtime", "target": "linux-x64", "jobs": "runtime", "runner": "ubuntu-24.04", "bundle": true}
-  # twelve runners: each runs a twelfth of the side-by-side groups (windows-run.ps1 -PartCount 12), so every test runs
-  # once in all; each part is its own row and the stamp needs all (eight parts took 6 to 13 minutes on GitHub's 4-vCPU
-  # Windows runners, each with about 3 minutes of its own to build the bundle; this repository is public: free minutes)
+  # ten runners: each runs a tenth of the side-by-side groups (windows-run.ps1 -PartCount 10), so every test runs once
+  # in all; each part is its own row and the stamp needs all (twelve parts took 6.5 to 9.5 minutes on GitHub's 4-vCPU
+  # Windows runners, each with about 3 minutes of its own to build the bundle; ten keep the gate within the org's 20
+  # concurrent jobs: 5 macOS, 10 Windows, 5 Linux; this repository is public: free minutes)
   MATRIX_WINDOWS: |
-    {"name": "windows-x64 1/12", "part": "1/12", "bundle": true}
-    {"name": "windows-x64 2/12", "part": "2/12"}
-    {"name": "windows-x64 3/12", "part": "3/12"}
-    {"name": "windows-x64 4/12", "part": "4/12"}
-    {"name": "windows-x64 5/12", "part": "5/12"}
-    {"name": "windows-x64 6/12", "part": "6/12"}
-    {"name": "windows-x64 7/12", "part": "7/12"}
-    {"name": "windows-x64 8/12", "part": "8/12"}
-    {"name": "windows-x64 9/12", "part": "9/12"}
-    {"name": "windows-x64 10/12", "part": "10/12"}
-    {"name": "windows-x64 11/12", "part": "11/12"}
-    {"name": "windows-x64 12/12", "part": "12/12"}
+    {"name": "windows-x64 1/10", "part": "1/10", "bundle": true}
+    {"name": "windows-x64 2/10", "part": "2/10"}
+    {"name": "windows-x64 3/10", "part": "3/10"}
+    {"name": "windows-x64 4/10", "part": "4/10"}
+    {"name": "windows-x64 5/10", "part": "5/10"}
+    {"name": "windows-x64 6/10", "part": "6/10"}
+    {"name": "windows-x64 7/10", "part": "7/10"}
+    {"name": "windows-x64 8/10", "part": "8/10"}
+    {"name": "windows-x64 9/10", "part": "9/10"}
+    {"name": "windows-x64 10/10", "part": "10/10"}
 
 jobs:
   plan:
@@ -578,22 +561,27 @@ jobs:
           # job reads it from GitHub Actions); the logs go to that job as an artifact, only for the test-failure mark.
           # This job's records stay in its own temporary folder.
           export THEODORE_CI_LOGS="$RUNNER_TEMP/ci-logs"; mkdir -p "$THEODORE_CI_LOGS"
-          if sh ci/run.sh "$TARGET"; then rc=0; else rc=$?; fi
-          R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"
-          # each row of this job: its log (ci/run.sh job_log), its label (<target>-<job>[:<parts>of<n>])
-          for job in ${JOBS:-shim runtime}; do
-            case "$TARGET/$job" in
-              network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
-              *) log="ci/out/$TARGET/$job.log" ;;
-            esac
-            part=; case "$job" in shim) part=$CI_SHIM_PART ;; runtime) part=$CI_RUNTIME_PART ;; esac
-            label="$TARGET-$job"; [ -z "$part" ] || label="$label:$(printf '%s' "$part" | sed 's|/|of|')"
-            [ -f "$log" ] || log=/dev/null
-            echo "===== $label"; tail -n 40 "$log"
-            safe=$(printf '%s' "$label" | tr ':/@' '___')
-            # A test module that could not import only because the job's runtime bundle was not built is an outside
-            # failure, not a test failure (as ci/run.sh note_parts judges it): those lines are not handed on as a mark.
-            if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest' "$log"; else cat "$log"; fi > "$R/$safe.log"
+          R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"; rc=0
+          # an entry may name several targets, run one after the other on its machine (the short ones share one: the
+          # org's 20 concurrent jobs); the job fails when one of them does
+          for TARGET in $TARGET; do
+            if sh ci/run.sh "$TARGET"; then :; else rc=$?; fi
+            case "$TARGET" in secrets) jobs=scan ;; network) jobs=job ;; archives) jobs=build ;; *) jobs=${JOBS:-shim runtime} ;; esac
+            # each row of this job: its log (ci/run.sh job_log), its label (<target>-<job>[:<parts>of<n>])
+            for job in $jobs; do
+              case "$TARGET/$job" in
+                network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
+                *) log="ci/out/$TARGET/$job.log" ;;
+              esac
+              part=; case "$job" in shim) part=$CI_SHIM_PART ;; runtime) part=$CI_RUNTIME_PART ;; esac
+              label="$TARGET-$job"; [ -z "$part" ] || label="$label:$(printf '%s' "$part" | sed 's|/|of|')"
+              [ -f "$log" ] || log=/dev/null
+              echo "===== $label"; tail -n 40 "$log"
+              safe=$(printf '%s' "$label" | tr ':/@' '___')
+              # A test module that could not import only because the job's runtime bundle was not built is an outside
+              # failure, not a test failure (as ci/run.sh note_parts judges it): those lines are not handed on as a mark.
+              if grep -q 'REAL_BUNDLE).glob' "$log"; then grep -v '_FailedTest' "$log"; else cat "$log"; fi > "$R/$safe.log"
+            done
           done
           exit $rc
       - name: The log, for the status job's test-failure mark
@@ -615,11 +603,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: logs-${{ matrix.target }}-${{ strategy.job-index }}-a${{ github.run_attempt }}
+          name: logs-linux-${{ strategy.job-index }}-a${{ github.run_attempt }}
           path: |
-            ci/out/${{ matrix.target }}/*.log
-            ci/out/${{ matrix.target }}/*.result
-            ci/out/${{ matrix.target }}/failed/
+            ci/out/*/*.log
+            ci/out/*/*.result
+            ci/out/*/failed/
           retention-days: 14
           if-no-files-found: ignore
 

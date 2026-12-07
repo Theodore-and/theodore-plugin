@@ -323,7 +323,7 @@ class PoolRecords(unittest.TestCase):
         self.assertIn("windows-x64-shim", done.stderr)
 
     def test_a_marked_test_failure_keeps_the_stamp_off_after_a_rerun_passed(self):
-        self.prepare(self.all(), marks=["linux-arm64-shim:2of2"])
+        self.prepare(self.all(), marks=["linux-arm64-shim"])
         self.mac_records()
         done = self.require()
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
