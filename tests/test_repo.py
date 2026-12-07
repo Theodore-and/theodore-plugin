@@ -518,11 +518,10 @@ class Workflows(unittest.TestCase):
         rows = dict(l.strip().split("|") for l in block("JOB_ROWS"))
         self.assertEqual(set(names) | {"index"}, set(rows))
         inputs = [l.strip().split("|") for l in block("ROW_INPUTS")]
-        tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
+        # on disk (the gate's test container holds a copy of the tree, not a git checkout)
         for pattern, paths in inputs:
             for p in paths.split():
-                p = p.lstrip("!")
-                self.assertTrue(p == "." or any(f == p or f.startswith(p + "/") for f in tracked), p)
+                self.assertTrue((ROOT / p.lstrip("!")).exists(), p)
         import fnmatch
         for label in (l for labels in rows.values() for l in labels.split()):
             first = next((paths for pattern, paths in inputs if fnmatch.fnmatchcase(label, pattern)), None)
