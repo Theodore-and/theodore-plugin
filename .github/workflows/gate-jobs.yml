@@ -94,15 +94,13 @@ env:
     index|index-build
   # What each row reads, for reuse (gate_reused in .github/ci/gate-status.sh): <label pattern>|<path> ... ("." the whole
   # tree, "!<path>" an entry left out of it), the first line that matches; the gate's workflows and .github/ci are inputs
-  # of every row besides. A row with no path is never reused: the secret scan reads the whole history, not a tree. The
-  # shim suites read the whole tree (tests/test_repo.py reads the workflows, the README, front, docs ...). The runtime
-  # jobs (the bundle, its smoke test, the launcher and installer suites) and the index read all of it but front, the
-  # other test modules and the files no build or test reads.
+  # of every row besides. A row with no path is never reused: the secret scan reads the whole history, not a tree. Every
+  # other row reads the whole tree: the suites import each other's modules (tests/test_installer.py imports
+  # tests/test_client.py), tests/test_repo.py reads the workflows, the README, front and docs, and each job copies every
+  # tracked file into its machine. Only the secret scan's own configuration is left out: no build, test or script but
+  # the scan reads .gitleaks.toml or .gitleaksignore.
   ROW_INPUTS: |
     secrets-scan|
-    *-runtime|. !front !tests !CHANGELOG.md !SECURITY.md !THIRD-PARTY-NOTICES.md !.gitleaks.toml !.gitleaksignore tests/support.py tests/fake_api.py tests/front_fake.py tests/service_support.py tests/fixtures tests/test_launcher.py tests/test_installer.py
-    *-runtime:*|. !front !tests !CHANGELOG.md !SECURITY.md !THIRD-PARTY-NOTICES.md !.gitleaks.toml !.gitleaksignore tests/support.py tests/fake_api.py tests/front_fake.py tests/service_support.py tests/fixtures tests/test_launcher.py tests/test_installer.py
-    index-build|. !front !tests !CHANGELOG.md !SECURITY.md !THIRD-PARTY-NOTICES.md !.gitleaks.toml !.gitleaksignore tests/support.py tests/fake_api.py tests/front_fake.py tests/service_support.py tests/fixtures tests/test_launcher.py tests/test_installer.py
     *|. !.gitleaks.toml !.gitleaksignore
   # Rows that run together (the plan job: when one of them is not reused, none is): the index reads the bundle every
   # runtime job of this run built.
