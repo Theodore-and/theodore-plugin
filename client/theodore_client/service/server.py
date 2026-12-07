@@ -215,11 +215,19 @@ class Service:
         self.timers.start()
         cleanup.start(self)         # what an earlier Theodore fetched and no longer used: removed, yielding to calls
         while not self.stopping.is_set():
+            if self.draining:
+                # A hand-over closed the listener and drains the calls in flight; its thread sets `stopping` once they
+                # end (stop() sets both at once). Shutting down here instead closed the pool under them: a closed Unix
+                # socket's accept raises at its next poll (<= 0.5 s), so pool.close() gave a call ~3 s, then killed its
+                # worker (78, or the call run again on the successor); CI linux-arm64, 7 Dec. A closed pipe listener
+                # (Windows) returned None at once instead, and this loop spun until the drain ended.
+                self.stopping.wait()
+                break
             try:
                 conn = self.listener.accept()
             except OSError as exc:
                 if self.stopping.is_set() or self.draining:
-                    break
+                    continue                # the check above: stop now, or wait for the hand-over's drain
                 self.log(f"accept failed: {exc}")
                 time.sleep(0.1)
                 continue
@@ -528,22 +536,24 @@ class Service:
         if self.draining:
             return
         self.draining = True
-        self.log(f"hand-over: {reason}")
-        self.instance_lock.release()
-        with contextlib.suppress(Exception):
-            self.listener.close(unlink=False)        # the successor binds the same socket path itself
-        endpoint.remove_service_json(self.home, self.pid)
-        if self.sessions.relays():
-            try:
-                endpoint.ensure(self.home, start=True, env={**os.environ, HANDOVER_ENV: str(self.pid)})[1].close()
-            except Exception as exc:  # noqa: BLE001  the clients start one themselves when they reconnect
-                self.log(f"hand-over: successor not started ({exc})")
-        self.broadcast({"t": "notify", "method": "theodore/reconnect", "params": {"reason": "update"}})
-        deadline = time.monotonic() + HANDOVER_CAP_S
-        while self.router.running and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.stopping.set()
-        self.tick_now.set()
+        try:
+            self.log(f"hand-over: {reason}")
+            self.instance_lock.release()
+            with contextlib.suppress(Exception):
+                self.listener.close(unlink=False)        # the successor binds the same socket path itself
+            endpoint.remove_service_json(self.home, self.pid)
+            if self.sessions.relays():
+                try:
+                    endpoint.ensure(self.home, start=True, env={**os.environ, HANDOVER_ENV: str(self.pid)})[1].close()
+                except Exception as exc:  # noqa: BLE001  the clients start one themselves when they reconnect
+                    self.log(f"hand-over: successor not started ({exc})")
+            self.broadcast({"t": "notify", "method": "theodore/reconnect", "params": {"reason": "update"}})
+            deadline = time.monotonic() + HANDOVER_CAP_S
+            while self.router.running and time.monotonic() < deadline:
+                time.sleep(0.05)
+        finally:                # serve_forever waits for this while draining (it does not end the service itself)
+            self.stopping.set()
+            self.tick_now.set()
 
 
 class _LogStream:
