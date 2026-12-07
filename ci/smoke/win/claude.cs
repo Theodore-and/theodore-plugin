@@ -135,7 +135,7 @@ static class StandIn
     static Dictionary<string, object> MarketplacePlugin()
     {
         var market = ReadJson(MarketplaceFile);
-        foreach (var p in (object[])market["plugins"])
+        foreach (var p in (System.Collections.IEnumerable)market["plugins"])
         {
             var row = (Dictionary<string, object>)p;
             if ((string)row["name"] == "theodore") return row;
@@ -149,8 +149,9 @@ static class StandIn
         if (!record.ContainsKey("plugins")) return null;
         var plugins = (Dictionary<string, object>)record["plugins"];
         if (!plugins.ContainsKey("theodore@theodore")) return null;
-        var rows = (object[])plugins["theodore@theodore"];
-        return rows.Length == 0 ? null : (string)((Dictionary<string, object>)rows[0])["version"];
+        foreach (var row in (System.Collections.IEnumerable)plugins["theodore@theodore"])
+            return (string)((Dictionary<string, object>)row)["version"];
+        return null;
     }
 
     static int Install(bool update)
