@@ -10,7 +10,7 @@
   "stage1_runtime_id": "3108bb5a4cd09b58",
   "stage1_client_version": "0.5.30",
   "stage1_client_url": "https://dl.theodoreand.ai/client/client-0.5.30.tar",
-  "stage1_client_sha256": "98e06430caad0c3939ea5f08648e3e976b6dae5956330b3b6aa87f48c006fdc9",
+  "stage1_client_sha256": "c958026c8e598693ffdae568b62c37bdeff16bbc6a9b00f1a99da938de3ff467",
   "stage1_client_size": 3000320,
   "stage1_python_darwin_arm64_url": "https://dl.theodoreand.ai/runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-aarch64-apple-darwin-install_only_stripped.tar.gz",
   "stage1_python_darwin_arm64_sha256": "353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e",

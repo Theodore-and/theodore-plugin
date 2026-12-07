@@ -7,6 +7,8 @@
 - Set-up asks once whether to work with Studio; the style questions come once, at the first deck.
 - Where an organisation's Claude Code settings refuse plugin marketplaces, set-up installs Theodore's two skills as
   personal skills instead; uninstall removes exactly those.
+- Where a company's web filter blocks Theodore on a computer, set-up says how to use Theodore in Claude instead, in
+  two plain steps.
 
 ## 0.5.29
 
