@@ -1,0 +1,3 @@
+# The oldest backend release this plugin needs (a backend-YYYYMMDD.N tag, as the x-theodore-backend header names it),
+# on the first line that is not a comment. Empty: no requirement. release.yml's plan holds the release while staging or
+# production serves an older backend, an untagged one, or one without the header (ci/release/plan.sh step 4).
