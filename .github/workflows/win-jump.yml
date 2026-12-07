@@ -1,0 +1,84 @@
+# win-jump (pipeline design B): the automated Windows update-jump smoke, on GitHub-hosted Windows (this repository is
+# public: the minutes are free). A computer at the `from` version (0.5.27, the oldest still supported, and the version
+# production serves) takes the candidate the way a user's does, at an assistant's first command of a new session, and
+# the job asserts the client, the engine and Claude Code's plugin copy all moved in that session with no console
+# window from the new code (ci/smoke/win/assert.ps1 says what each assertion reads).
+#
+# The detector is proven every run: a deliberate console window (the positive control) must be seen and attributed,
+# or the job fails "detector blind". Proven on hosted Windows 7 Dec 2026 (win-jump-control.yml): the runner's own
+# session is interactive and shows console windows. If an image ever stops showing them, the same steps run in the
+# signed-in user's interactive session through a scheduled task with /IT (the fallback, inside this job, never skipped).
+#
+# Credentials: environment <env>-smoke (SMOKE_CODE_TOKEN only: a one-time code for the smoke account) and a job token
+# that can post commit statuses. It runs the candidate's code, so it holds nothing that can publish.
+# The "arranged" status (win-jump/arranged/<from>) lets release.yml's staging job make the candidate current only
+# once this job stands at its start state.
+name: win-jump
+
+on:
+  workflow_call:
+    inputs:
+      version: { type: string, required: true, description: "the candidate's plugin version" }
+      release_sha: { type: string, required: true, description: "the release commit (statuses are posted on it)" }
+      env: { type: string, default: staging }
+
+permissions: {}
+
+jobs:
+  jump:
+    name: jump from ${{ matrix.from }}
+    strategy:
+      fail-fast: false
+      matrix: { from: ["0.5.27", "production"] }
+    runs-on: windows-2025
+    timeout-minutes: 20
+    environment: ${{ inputs.env }}-smoke
+    permissions: { contents: read, statuses: write }
+    env:
+      SMOKE_CODE_TOKEN: ${{ secrets.SMOKE_CODE_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: "${{ inputs.release_sha }}", fetch-depth: 0, persist-credentials: false }
+      - name: detector (positive control; /IT session when the runner's own is blind)
+        id: detector
+        shell: pwsh
+        run: |
+          ci/smoke/win/control.ps1 -Python (Get-Command python).Source -Mode here -ConsoleHost conhost
+          if ($LASTEXITCODE -eq 0) { "mode=here" >> $env:GITHUB_OUTPUT; exit 0 }
+          ci/smoke/win/control.ps1 -Python (Get-Command python).Source -Mode session -ConsoleHost conhost
+          if ($LASTEXITCODE -eq 0) { "mode=session" >> $env:GITHUB_OUTPUT; exit 0 }
+          Write-Host "::error::detector blind in the runner's session and in the /IT session"; exit 1
+      - name: arrange
+        shell: pwsh
+        env: { FROM: "${{ matrix.from }}", TARGET_ENV: "${{ inputs.env }}", MODE: "${{ steps.detector.outputs.mode }}" }
+        run: ci/smoke/win/run.ps1 -Mode $env:MODE -Script arrange.ps1 -Arguments @('-From', $env:FROM, '-Env', $env:TARGET_ENV)
+      - name: arranged
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh api -X POST "repos/${{ github.repository }}/statuses/${{ inputs.release_sha }}" -f state=success -f context="win-jump/arranged/${{ matrix.from }}" -f description="start state ready" | Out-Null
+      - name: act
+        shell: pwsh
+        env: { EXPECT: "${{ inputs.version }}", TARGET_ENV: "${{ inputs.env }}", MODE: "${{ steps.detector.outputs.mode }}" }
+        run: ci/smoke/win/run.ps1 -Mode $env:MODE -Script act.ps1 -Arguments @('-Expect', $env:EXPECT, '-Env', $env:TARGET_ENV)
+      - name: assert
+        shell: pwsh
+        env: { EXPECT: "${{ inputs.version }}", TARGET_ENV: "${{ inputs.env }}", MODE: "${{ steps.detector.outputs.mode }}" }
+        run: ci/smoke/win/run.ps1 -Mode $env:MODE -Script assert.ps1 -Arguments @('-Expect', $env:EXPECT, '-Env', $env:TARGET_ENV)
+      - name: real Claude Code CLI takes the candidate
+        shell: pwsh
+        env: { EXPECT: "${{ inputs.version }}" }
+        run: ci/smoke/win/real-cli.ps1 -Expect $env:EXPECT
+      - name: failure status
+        if: failure()
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          # the staging job stops waiting at once instead of timing out
+          gh api -X POST "repos/${{ github.repository }}/statuses/${{ inputs.release_sha }}" -f state=failure -f context="win-jump/arranged/${{ matrix.from }}" -f description="win-jump failed" | Out-Null
+      - name: artifact files
+        if: always()
+        shell: pwsh
+        run: . ci/smoke/win/lib.ps1; Save-Artifact
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: "win-jump-${{ inputs.version }}-from-${{ matrix.from }}", path: "${{ runner.temp }}/win-jump/artifact/", if-no-files-found: warn }

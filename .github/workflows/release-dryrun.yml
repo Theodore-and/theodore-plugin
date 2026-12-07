@@ -1,0 +1,117 @@
+# The release pipeline's structural proof, with no environment, secret or network call to staging or production:
+# every workflow linted (actionlint, shellcheck), tools/release_stamp.py's tests, plan's FIX 1 refusals and acceptance
+# on a scratch release tag, and stamp-build end to end in dry-run mode (version, stamp, both builds, stamp
+# equivalence, the roll-forward restore commit of FIX 2), each timed. Every publish step is an echo of what it would
+# upload. Started by hand or by a push to a proof/release-dryrun-* branch.
+name: release-dryrun
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["proof/release-dryrun-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - name: actionlint
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          "$RUNNER_TEMP/bin/actionlint" -color .github/workflows/release.yml .github/workflows/release-watch.yml \
+            .github/workflows/pause.yml .github/workflows/staging-smoke.yml .github/workflows/win-jump.yml \
+            .github/workflows/win-jump-control.yml .github/workflows/release-dryrun.yml
+      - name: shellcheck
+        run: shellcheck -S warning -x ci/release/*.sh ci/smoke/linux.sh
+      - name: no pull_request_target, no repository secrets, every action pinned by sha
+        run: |
+          if grep -n 'pull_request_target' .github/workflows/*.yml; then echo "::error::pull_request_target is banned"; exit 1; fi
+          for f in .github/workflows/release.yml .github/workflows/release-watch.yml .github/workflows/pause.yml \
+                   .github/workflows/staging-smoke.yml .github/workflows/win-jump.yml; do
+            grep -q '^permissions: {}' "$f" || { echo "::error::$f: top-level permissions are not {}"; exit 1; }
+            if grep -nE 'uses: [^.][^@]*@(v[0-9]|main|master)' "$f"; then echo "::error::$f: an action not pinned by sha"; exit 1; fi
+            if grep -nE '^\s*secrets: inherit' "$f"; then echo "::error::$f: secrets: inherit"; exit 1; fi
+          done
+          echo "ok"
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: python3 -m unittest -v tests.test_release_stamp 2>&1 | tail -n 25
+
+  plan-and-stamp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: plan (push, dry run)
+        env: { GH_TOKEN: "${{ github.token }}", EVENT: push, SHA: "${{ github.sha }}", RELEASE_DRY_RUN: "true", RELEASE_MAIN_REF: HEAD }
+        run: |
+          t=$(date +%s); ci/release/plan.sh; echo "plan: $(( $(date +%s) - t )) s" | tee -a "$RUNNER_TEMP/timings"
+      - name: plan refuses a dispatched source that is no release's Release-Of (FIX 1)
+        env: { GH_TOKEN: "${{ github.token }}", EVENT: workflow_dispatch, SHA: "${{ github.sha }}", SOURCE: "${{ github.sha }}", RELEASE_DRY_RUN: "true", RELEASE_MAIN_REF: HEAD }
+        run: |
+          if ci/release/plan.sh; then echo "::error::plan accepted a source that is no release's Release-Of"; exit 1; fi
+          echo "refused, as it must"
+      - name: a scratch release on a scratch main (never pushed)
+        run: |
+          git config user.name dryrun; git config user.email dryrun@example.invalid
+          git checkout -q -b scratch-main
+          python3 tools/release_stamp.py stamp --version 0.5.90 --no-pins --date 2026-12-07
+          python3 tools/sync_launchers.py >/dev/null
+          git commit -qam "Release plugin 0.5.90" --trailer "Release-Stamp: 0.5.90" --trailer "Release-Of: ${{ github.sha }}"
+          git tag plugin-v0.5.90
+          echo "# a later change" >> README.md; git commit -qam "a later change"
+          echo "MAIN=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: plan accepts the Release-Of of plugin-v0.5.90 (FIX 1)
+        env: { GH_TOKEN: "${{ github.token }}", EVENT: workflow_dispatch, SHA: "${{ github.sha }}", SOURCE: "${{ github.sha }}", RELEASE_DRY_RUN: "true", RELEASE_MAIN_REF: scratch-main }
+        run: ci/release/plan.sh
+      - name: plan refuses a source not reachable from main (FIX 1)
+        env: { GH_TOKEN: "${{ github.token }}", EVENT: workflow_dispatch, SHA: "${{ github.sha }}", RELEASE_DRY_RUN: "true", RELEASE_MAIN_REF: scratch-main }
+        run: |
+          git checkout -q --detach "${{ github.sha }}"; echo side > side.txt; git add side.txt; git commit -qm side
+          side=$(git rev-parse HEAD)
+          git checkout -q -b side-release; python3 tools/release_stamp.py stamp --version 0.5.91 --no-pins --date 2026-12-07
+          git commit -qam "Release plugin 0.5.91" --trailer "Release-Stamp: 0.5.91" --trailer "Release-Of: $side"; git tag plugin-v0.5.91
+          git checkout -q scratch-main
+          if SOURCE=$side ci/release/plan.sh; then echo "::error::plan accepted a source off main"; exit 1; fi
+          git tag -d plugin-v0.5.91 >/dev/null; echo "refused, as it must"
+      - name: stamp-build (dry run, no push)
+        env: { SOURCE: "${{ env.MAIN }}", RELEASE_DRY_RUN: "true", RELEASE_BASE: scratch-main }
+        run: |
+          git checkout -q scratch-main
+          t=$(date +%s); ci/release/stamp.sh "$RUNNER_TEMP/dist"; echo "stamp-build: $(( $(date +%s) - t )) s" | tee -a "$RUNNER_TEMP/timings"
+          git log --format='%h %s%n%(trailers:only)' -1
+          test "$(git describe --tags --exact-match)" = plugin-v0.5.91
+          python3 tools/release_stamp.py verify-stamp-only "$MAIN" HEAD
+          find "$RUNNER_TEMP/dist" -type f | sort
+      - name: roll forward to plugin-v0.5.90 (FIX 2, dry run, no push)
+        env: { SOURCE: "${{ github.sha }}", RESTORE_TAG: plugin-v0.5.90, RELEASE_DRY_RUN: "true", RELEASE_BASE: scratch-main }
+        run: |
+          git checkout -q scratch-main
+          t=$(date +%s); ci/release/stamp.sh "$RUNNER_TEMP/dist-rf"; echo "roll-forward stamp-build: $(( $(date +%s) - t )) s" | tee -a "$RUNNER_TEMP/timings"
+          git log --format='%h %s' -3
+          test "$(git rev-parse HEAD~1^{tree})" = "$(git rev-parse plugin-v0.5.90^{tree})"   # the restore commit is the old tree
+          test "$(git rev-parse HEAD~2)" = "$(git rev-parse scratch-main)"                   # on main's head, not an old sha
+          python3 tools/release_stamp.py verify-stamp-only plugin-v0.5.90 HEAD
+      - name: publish steps, as echoes
+        run: |
+          d="$RUNNER_TEMP/dist"; v=$(jq -r .version "$d/staging/build.json"); rid=$(jq -r .runtime_id "$d/staging/build.json")
+          for env in staging production; do
+            for k in plugin/theodore-$v.zip plugin/theodore-plugin-$v.tar.gz client/client-$v.tar runtime/$rid/client-$v.tar \
+                     install/$v/install.md install/$v/install.sh install/$v/install.cmd plugin/$v/latest.manifest.json; do
+              echo "[echo] $env: PUT (If-None-Match: *) $k"
+            done
+            echo "[echo] $env: POST /api/admin/plugin-builds $(jq -c '{version, sha256: .zip.sha256, size_bytes: .zip.size}' "$d/$env/plugin/plugin-build.json")"
+            echo "[echo] $env: runtime $rid client rows -> $v; PATCH plugin build $v current"
+          done
+          cat "$RUNNER_TEMP/timings" >> "$GITHUB_STEP_SUMMARY"

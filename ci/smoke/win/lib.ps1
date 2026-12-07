@@ -66,8 +66,10 @@ function Get-ProcessTree {
     $rows = foreach ($e in $events) {
         $x = [xml]$e.ToXml(); $d = @{}
         foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = $n.'#text' }
+        # an activation code on a command line (install.cmd --code) never reaches the artifact
+        $cmd = [regex]::Replace([string]$d.CommandLine, '(--code[= ]+)\S+', '$1<code>')
         [pscustomobject]@{ pid = [Convert]::ToInt64($d.NewProcessId, 16); ppid = [Convert]::ToInt64($d.ProcessId, 16)
-            image = $d.NewProcessName; parent = $d.ParentProcessName; cmd = $d.CommandLine; t = $e.TimeCreated.ToUniversalTime().ToString('o') }
+            image = $d.NewProcessName; parent = $d.ParentProcessName; cmd = $cmd; t = $e.TimeCreated.ToUniversalTime().ToString('o') }
     }
     @($rows | Sort-Object t)
 }
@@ -189,4 +191,20 @@ function Show-Session {
     $runnerProc = Get-Process -Name Runner.Worker, Runner.Listener -ErrorAction SilentlyContinue | Select-Object Name, Id, SessionId
     $runnerProc | Format-Table | Out-String | Write-Host
     (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List | Out-String).Trim() | Write-Host
+}
+
+# The job's artifact: these files only (never the home or Claude folders: they hold credentials), scrubbed of codes
+# and addresses. The workflow uploads $WIN_JUMP_DIR\artifact, whatever the job's outcome.
+function Save-Artifact {
+    $art = Join-Path $script:Out 'artifact'; $null = New-Item -ItemType Directory -Force $art
+    foreach ($f in 'state-before.json', 'state-after.json', 'standin-claude.jsonl', 'windows.jsonl', 'process-tree.json',
+                   'control-result.json', 'timings.txt', 'from.txt', 'verdict.txt', 'mode.txt') {
+        $p = Join-Path $script:Out $f
+        if (Test-Path $p) {
+            $t = Get-Content -Raw $p
+            $t = [regex]::Replace($t, '(--code[= ]+)\S+', '$1<code>')
+            $t = [regex]::Replace($t, '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '<address>')
+            Set-Content -Path (Join-Path $art $f) -Value $t
+        }
+    }
 }

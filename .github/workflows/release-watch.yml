@@ -1,0 +1,60 @@
+# The follow of a plugin release's first hour (pipeline design A.4; the watch itself runs in the Worker's cron,
+# backend PR #532, approved). Dispatched by release.yml's `follow` job once production verifies; one group per version,
+# so the next release never waits for this hour.
+#   - the deep smoke on production with the canary account at +2 min (staging-smoke.yml) runs in release.yml;
+#   - every 2 min, release-health (promote token): watches[].status rolled_back (the Worker rolled the build back) or
+#     verdict rollback with no Worker watch, and the rollback job runs; a hold alerts once;
+#   - rollback: the previous build current (skipped when the Worker did it), the client rows back, an owner alert, and
+#     the roll forward (release.yml dispatched with the previous release's Release-Of: FIX 1, FIX 2).
+name: release-watch
+
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "the promoted plugin version", required: true }
+      previous: { description: "the version production served before it", required: true }
+      promoted_at: { description: "when it was made current (ISO 8601)", required: true }
+      runtime_id: { description: "the runtime whose client rows it switched", required: true }
+
+permissions: {}
+
+concurrency:
+  group: release-watch-plugin-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    environment: production
+    permissions: { contents: read }
+    outputs: { verdict: "${{ steps.w.outputs.verdict }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, persist-credentials: false, sparse-checkout: ci/release }
+      - id: w
+        env: { PROMOTE_TOKEN: "${{ secrets.PROMOTE_TOKEN }}" }
+        run: ci/release/watch.sh production "${{ inputs.version }}" "${{ inputs.promoted_at }}"
+
+  rollback:
+    needs: watch
+    if: needs.watch.outputs.verdict == 'breach' || needs.watch.outputs.verdict == 'rolled_back'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    permissions: { contents: read, actions: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R2_ID: ${{ secrets.R2_ID }}
+          R2_SECRET: ${{ secrets.R2_SECRET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          PROMOTE_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
+          BY_WORKER: ${{ needs.watch.outputs.verdict == 'rolled_back' }}
+        run: |
+          ci/release/rollback.sh production "${{ inputs.version }}" "${{ inputs.previous }}" "${{ inputs.runtime_id }}" "$BY_WORKER" \
+            "watch verdict ${{ needs.watch.outputs.verdict }}"
