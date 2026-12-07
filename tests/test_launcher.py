@@ -254,6 +254,7 @@ class WindowsShells(LauncherCase):
         self.addCleanup(setattr, self.api, "dl_delay", 0.0)
         started = time.monotonic()
         result = fresh.run_launcher("version", env={"THEODORE_TEST_STARTER": "wmic", "THEODORE_BOOTSTRAP_WAIT": "2"}, timeout=120)
+        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), where this took 26.6 s on 7 Dec
         self.assertLess(time.monotonic() - started, wall_bound(25), "the caller did not wait for the download")
         self.assertEqual(result.returncode, 67, result.stdout + result.stderr)
         self.api.dl_delay = 0.0

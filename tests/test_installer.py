@@ -341,6 +341,7 @@ class Installer(unittest.TestCase):
         installer.write_bytes(source)
         began = time.monotonic()
         result = self.install(installer=installer)
+        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), where this took 51-55 s on 7 Dec
         self.assertLess(time.monotonic() - began, wall_bound(40))
         self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
         self.assertIn("cause TIMEOUT", status_lines(result.stdout)[0])

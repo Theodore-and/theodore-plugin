@@ -578,6 +578,7 @@ class TheHookLine(unittest.TestCase):
                     self.assert_decision(payload, allow, timeout=5)
                     times.append(time.perf_counter() - begun)
                 # Git Bash on Windows starts and parses more slowly (pool, 5 Dec: 0.45 s median for the worst shape).
+                # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
                 self.assertLess(statistics.median(times), wall_bound(1.0 if IS_WINDOWS else 0.3))
 
     def test_pre_tool_use_returns_without_reading_in_non_bash_shells(self):
@@ -654,6 +655,7 @@ class TheHookLine(unittest.TestCase):
             self.assert_workspace_decision(payload, allow, shell=[shell])
             large_times.append(time.perf_counter() - begun)
         small, large = statistics.median(small_times), statistics.median(large_times)
+        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
         bound = wall_bound(min(3.0, multiple * small + allowance))
         timings = (f"workspace {label}, {shell}: median {large * 1000:.1f} ms ({len(payload)} bytes), "
                    f"baseline {small * 1000:.1f} ms ({len(baseline)} bytes), bound {bound * 1000:.1f} ms "
@@ -826,6 +828,7 @@ class TheHookLine(unittest.TestCase):
             ):
                 with self.subTest(label=label, root=root):
                     median = self.time_workspace_decision(label, self.workspace_payload(path=path), False)
+                    # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
                     self.assertLess(median, wall_bound(1.0 if IS_WINDOWS else 0.3))
 
     def test_workspace_allows_raw_utf8_in_edit_content_and_paths(self):
@@ -885,6 +888,7 @@ class TheHookLine(unittest.TestCase):
                                          old_string='const title = "Theodore";\n' * 8,
                                          new_string='const title = "Draft";\n' * 8)
         median = self.time_workspace_decision("managed Edit", payload, True, reason="a file in a Theodore workspace")
+        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
         self.assertLess(median, wall_bound(1.0 if IS_WINDOWS else 0.3))
 
     def test_workspace_rejects_other_roots_tools_and_unsafe_paths(self):
@@ -936,6 +940,7 @@ class TheHookLine(unittest.TestCase):
                     self.assert_workspace_decision(payload, True, THEODORE_HOME=str(home))
                 else:
                     median = self.time_workspace_decision("symlink above home", payload, False, THEODORE_HOME=str(home))
+                    # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
                     self.assertLess(median, wall_bound(0.15))
 
     def test_workspace_rejects_malformed_and_ambiguous_input(self):
@@ -1037,6 +1042,7 @@ class TheHookLine(unittest.TestCase):
             median = statistics.median(samples)
             print(f"\nworkspace Edit ({len(payload)} bytes), {shell}: median {median * 1000:.1f} ms "
                   "(25 runs, shell start included)", file=sys.stderr)
+            # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
             self.assertLess(median, wall_bound(1.0 if IS_WINDOWS else 0.3))
 
     def test_workspace_escape_heavy_edit_and_write_timing(self):
@@ -1068,6 +1074,7 @@ class TheHookLine(unittest.TestCase):
             times.append(time.perf_counter() - begun)
         times.sort()
         print(f"\nprompt hook, sharing off: median {times[10] * 1000:.1f} ms (shell start included)", file=sys.stderr)
+        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
         self.assertLess(times[10], wall_bound(0.5))
         self.assertFalse(self.started.exists())
 
@@ -1149,6 +1156,7 @@ class TheHookLine(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), event)
         print(f"\nan unreachable share in PATH and HOME: echo {echo * 1000:.0f} ms, hooks {', '.join(f'{t * 1000:.0f}' for t in times)} ms",
               file=sys.stderr)
+        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
         self.assertLess(max(times), echo + wall_bound(3.0))
         self.assertFalse(self.started.exists())
 
@@ -1164,6 +1172,7 @@ class TheHookLine(unittest.TestCase):
         took, done = self.timed(hook, **theodore, **self.dead_home_and_path())
         print(f"\nsession-start, HOME and PATH on an unreachable share: {took * 1000:.0f} ms (echo {echo * 1000:.0f} ms)", file=sys.stderr)
         self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
         self.assertLess(took, echo + wall_bound(8.0))
 
 
