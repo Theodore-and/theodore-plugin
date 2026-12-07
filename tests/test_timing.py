@@ -218,7 +218,8 @@ class TwiceTheBound(unittest.TestCase):
                 self.assertIsNotNone(self.check(1.0, 0.45))
                 self.assertIsNone(self.check(1.0, 0.1))
             lines = [json.loads(line) for line in record.read_text().splitlines()]
-        self.assertEqual(lines, [{"test": "test_timing.TwiceTheBound.probe", "measured": 0.45, "bound": 0.3, "unit": "s",
+        # the module's name as the suite loaded it (test_timing, or tests.test_timing on Windows)
+        self.assertEqual(lines, [{"test": f"{__name__}.TwiceTheBound.probe", "measured": 0.45, "bound": 0.3, "unit": "s",
                                   "factor": 1.0}])
 
 
