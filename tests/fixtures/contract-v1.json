@@ -139,7 +139,7 @@
     "channel": "theodore-channel-manifest@1",
     "runtime": "theodore-runtime-manifest@1"
   },
-  "openapi_sha256": "91ee2762206d5e5b59200ad8d7e52beff0a7376a8c443cf8495db2c37d201bc9",
+  "openapi_sha256": "2046275f7405443bb000a73c81e9408cdc127d7b4f6dd6b320aaa34b8ee5d5c0",
   "origins": {
     "production": {
       "api": "https://api.theodoreand.ai",
