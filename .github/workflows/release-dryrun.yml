@@ -26,14 +26,15 @@ jobs:
           GOBIN="$RUNNER_TEMP/bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
           "$RUNNER_TEMP/bin/actionlint" -color .github/workflows/release.yml .github/workflows/release-watch.yml \
             .github/workflows/pause.yml .github/workflows/staging-smoke.yml .github/workflows/win-jump.yml \
-            .github/workflows/win-jump-control.yml .github/workflows/release-dryrun.yml
+            .github/workflows/win-jump-control.yml .github/workflows/release-dryrun.yml .github/workflows/stamp-fields.yml \
+            .github/workflows/gate.yml
       - name: shellcheck
         run: shellcheck -S warning -x ci/release/*.sh ci/smoke/linux.sh
       - name: no pull-request-target trigger, no repository secrets, every action pinned by sha
         run: |
           if grep -n 'pull_request[_]target' .github/workflows/*.yml; then echo "::error::the pull-request-target trigger is banned"; exit 1; fi
           for f in .github/workflows/release.yml .github/workflows/release-watch.yml .github/workflows/pause.yml \
-                   .github/workflows/staging-smoke.yml .github/workflows/win-jump.yml; do
+                   .github/workflows/staging-smoke.yml .github/workflows/win-jump.yml .github/workflows/stamp-fields.yml; do
             grep -q '^permissions: {}' "$f" || { echo "::error::$f: top-level permissions are not {}"; exit 1; }
             if grep -nE 'uses: [^.][^@]*@(v[0-9]|main|master)' "$f"; then echo "::error::$f: an action not pinned by sha"; exit 1; fi
             if grep -nE '^\s*secrets: inherit' "$f"; then echo "::error::$f: secrets: inherit"; exit 1; fi
