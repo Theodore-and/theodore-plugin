@@ -57,4 +57,4 @@ tools="$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | timeout 60 "$T" mcp 2>/dev/null | jq -r 'select(.id == 2) | .result.tools[].name' | sort | tr '\n' ' ')"
 for want in pptx guide; do case " $tools " in *" $want "*) ;; *) die "4. theodore mcp tools/list lacks $want (has: $tools)" ;; esac; done
 note "4. routing block present; mcp tools: $tools"
-summary "smoke $TARGET_ENV $EXPECT: install $((t1 - t0)) s, total $(( $(date +%s) - t0 )) s"
+summary "smoke $TARGET_ENV $EXPECT: install $((t1 - t0)) s, deck $((t2 - t1)) s, total $(( $(date +%s) - t0 )) s"

@@ -1,9 +1,11 @@
+# shellcheck shell=bash
 # Shared by the release pipeline's scripts (ci/release/*.sh, .github/workflows/release.yml). Sourced, never run.
 # Prints statuses, versions, ids and URLs only: this repository's logs are public, so never a token, a code, a report's
 # text or a user's address.
 set -euo pipefail
 
 RELEASE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export RELEASE_ROOT
 
 die() { printf '::error::%s\n' "$*" >&2; exit 1; }
 note() { printf '%s\n' "$*" >&2; }

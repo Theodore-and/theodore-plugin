@@ -18,7 +18,7 @@
 #      source's and that .github/ci/gate-status.sh calls green (main's REQUIRED_PARTS, the existing trust rules, no
 #      testfail mark) is reused. Otherwise the step waits for main's own gate on the source (GATE_WAIT s, default 1200).
 source "$(dirname "$0")/lib.sh"
-cd "$RELEASE_ROOT"
+cd "$RELEASE_ROOT" || exit 1
 REPO="${GITHUB_REPOSITORY:?}"
 SHA="${SHA:?}"
 t0=$(date +%s)

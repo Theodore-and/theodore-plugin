@@ -18,7 +18,7 @@ source "$(dirname "$0")/lib.sh"
 env=${1:?env}; version=${2:?version}; previous=${3:?previous version}; runtime_id=${4:?runtime id}; by_worker=${5:-false}; reason=${6:-rollback}
 origins "$env"
 export TOKEN="${PROMOTE_TOKEN:?PROMOTE_TOKEN}"
-cd "$RELEASE_ROOT"
+cd "$RELEASE_ROOT" || exit 1
 t0=$(date +%s)
 
 # 0. still ours to roll back: production serves <version>, or (the Worker acted) the previous one. A newer release made

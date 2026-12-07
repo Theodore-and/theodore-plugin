@@ -11,7 +11,7 @@
 # <out>/build.json  {env, version, commit, client_sha256, runtime_id}
 source "$(dirname "$0")/lib.sh"
 env=${1:?env}; out_dir=${2:?out dir}
-cd "$RELEASE_ROOT"
+cd "$RELEASE_ROOT" || exit 1
 mkdir -p "$out_dir"
 out_dir="$(cd "$out_dir" && pwd)"
 copy="$(mktemp -d)"

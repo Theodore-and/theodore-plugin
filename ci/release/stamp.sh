@@ -17,7 +17,7 @@
 # Outputs: version, release_sha, superseded.
 source "$(dirname "$0")/lib.sh"
 dist=${1:?dist dir}
-cd "$RELEASE_ROOT"
+cd "$RELEASE_ROOT" || exit 1
 SOURCE="${SOURCE:?}"
 t0=$(date +%s)
 # RELEASE_DRY_RUN=true (the structural proof): the base is RELEASE_BASE (default HEAD), no download host is read
@@ -40,7 +40,7 @@ git config user.email "${RELEASE_BOT_EMAIL:-theodore-release[bot]@users.noreply.
 check_base="$SOURCE"
 if [ -n "${RESTORE_TAG:-}" ]; then
   tree="$(git rev-parse "$RESTORE_TAG^{tree}")"
-  if [ "$tree" != "$(git rev-parse HEAD^{tree})" ]; then
+  if [ "$tree" != "$(git rev-parse 'HEAD^{tree}')" ]; then
     restore="$(git commit-tree "$tree" -p HEAD -m "Restore plugin ${RESTORE_TAG#plugin-v} (roll forward)" \
       -m "Roll-Forward-Of: $RESTORE_TAG" -m "Release-Of: $SOURCE")"
     git reset --quiet --hard "$restore"
