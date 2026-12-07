@@ -1,6 +1,6 @@
 # Changes
 
-## 0.5.30
+## 0.5.31
 
 - Added from the plugin directory alone, Theodore is chosen for a plain deck request in the first session, in Claude
   Code and in the app's chats, also where another tool offers to make decks.
@@ -9,6 +9,11 @@
   personal skills instead; uninstall removes exactly those.
 - Where a company's web filter blocks Theodore on a computer, set-up says how to use Theodore in Claude instead, in
   two plain steps.
+- An update that arrives while Theodore is running a command no longer interrupts that command.
+- In Codex and the app's chats, a sign-in finished on the first request still gives the welcome and the set-up
+  questions at the next one.
+
+(0.5.30 was a staging-only build and never released.)
 
 ## 0.5.29
 
