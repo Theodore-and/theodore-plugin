@@ -261,6 +261,16 @@ def chosen() -> bool:
         return False
 
 
+def never_written() -> bool:
+    """Theodore never wrote its line in Claude's instructions file on this computer (no record of it): a fresh add of the
+    plugin, before any Theodore text ran. Not a line the person deleted, which leaves the record. Never raises."""
+    try:
+        record = core.read_json(core.home().state / "host-settings.json")
+        return not ((record if isinstance(record, dict) else {}).get(RECORD_KEY) or {}).get("claude")
+    except Exception:  # noqa: BLE001  a server's instructions, never the reason it does not start
+        return False
+
+
 def take_back(record: dict, left: list[str], edits: list[str] | None = None) -> dict:
     """Remove each recorded block. Problems go to `left`; the record keeps only the entries not taken back."""
     entries = dict(record.get(RECORD_KEY) or {})
