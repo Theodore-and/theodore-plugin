@@ -181,7 +181,9 @@ class Installer(unittest.TestCase):
         self.assertNotIn("THEODORE OK: Theodore is ready", out)
         self.assertTrue(first.startswith("THEODORE OK: Theodore is set up and signed in"), first)
         self.assertTrue(tell.startswith("TELL THE USER: Welcome to Theodore:"), tell)
-        self.assertIn("Studio is on", tell)
+        # The welcome no longer states Studio: the assistant asks it, once, with its question tool (welcome.owed_notice).
+        self.assertNotIn("Studio is on", tell)
+        self.assertIn("Studio is on by default. Keep it on?", nxt)
         self.assertIn("studio off", nxt)
         self.assertTrue(nxt.endswith("This welcome is your whole closing message: say nothing about permissions, settings or "
                                      "uninstalling unless the user asks."), nxt)
@@ -222,9 +224,9 @@ class Installer(unittest.TestCase):
         again = self.install("--code", "ABCD-1234", "--accept-settings", env=ASSISTANT)   # idempotent; the spent code is harmless
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn("the one-time code was not accepted", again.stdout)
-        first, _n, tell = status_lines(again.stdout)
+        first, again_next, tell = status_lines(again.stdout)
         self.assertEqual(first, "THEODORE OK: Theodore is set up and signed in.")
-        self.assertIn("Studio is on", tell, "every welcome says it")
+        self.assertIn("Studio is on by default. Keep it on?", again_next, "every welcome asks it, unless already asked")
         self.assertFalse(settings_file.exists() and "permissions" in json.loads(settings_file.read_text()), "still no rule")
         self.box.wait_jobs()
 
@@ -385,10 +387,13 @@ class Installer(unittest.TestCase):
             ):
                 result = self.install("--code", "ABCD-1234")
                 self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
-                first, _, tell = status_lines(result.stdout)
+                first, next_step, tell = status_lines(result.stdout)
                 self.assertIn("cause WEB_FILTER", first)
-                self.assertIn("127.0.0.1", tell)
-                self.assertIn("/install/network", tell)
+                self.assertIn("127.0.0.1", first)
+                # No IT asked for: the connector, added once from the phone, works in claude.ai on this computer.
+                self.assertIn("theodoreand.ai/connect", tell)
+                self.assertNotIn("/install/network", tell)
+                self.assertIn("/install/network", next_step)
                 self.assertNotIn("/device?code=", result.stdout)
                 for hidden in ("private block text", "secret=hidden", "ABCD-1234", "this computer is signed in"):
                     self.assertNotIn(hidden, result.stdout + result.stderr)
