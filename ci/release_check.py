@@ -596,7 +596,14 @@ def l1_onboarding(rec: Record, host: str, plant: str | None = None):
                       "asked" if "Studio is on by default" in welcome else "not asked")
             style_text = welcome if host != "code" else begin()
             style_ok = bool(re.search(r"THEODORE NOTICE: before you plan this deck, (call|run) .*style", style_text))
-            rec.check(tag, "the style notice at the first deck", style_ok, "given" if style_ok else style_text[:150])
+            if host == "codex" and not style_ok:
+                # 0.5.32 on: Codex has no question tool and holds its turn, so the welcome, the Studio question and the
+                # style questions come as ONE notice, asked in one message that ends the turn (welcome.chat_first_deck)
+                style_ok = "send the user ONE message" in style_text and "END YOUR TURN" in style_text and all(
+                    re.search(k, style_text, re.I) for k in (r"corner", r"\bfill", r"photo|picture"))
+            rec.check(tag, "the style notice at the first deck", style_ok,
+                      ("given" + (" (one message with the welcome)" if host == "codex" and "ONE message" in style_text else ""))
+                      if style_ok else style_text[:150])
             asked = style()
             rec.check(tag, "the style questions answer", "corners" in asked and "fills" in asked, asked.strip()[:120])
             again = begin()

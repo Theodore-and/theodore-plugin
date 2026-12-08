@@ -197,6 +197,24 @@ class FixturesHoldNoServedText(unittest.TestCase):
         self.assertEqual(self.served_lines({"events": [{"type": "result", "text": self._sample}]}, served), 1)
 
 
+class EditJob(unittest.TestCase):
+    def test_owed_or_shown_passes_and_given_unshown_fails(self):
+        ev = [{"type": "text", "text": "Sign-in succeeded."}]
+        self.assertEqual(l2.edit_job(ev, "owed", "x")[0], "PASS")
+        self.assertEqual(l2.edit_job(ev, "given", "x")[0], "FAIL")
+        self.assertEqual(l2.edit_job([{"type": "text", "text": "Welcome to Theodore: ..."}], "given", "x")[0], "PASS")
+
+    def test_welcome_state_reads_the_probe_home(self):
+        import tempfile
+        home = Path(tempfile.mkdtemp())
+        self.assertEqual(l2.welcome_state(home), "none")
+        (home / ".theodore" / "state").mkdir(parents=True)
+        (home / ".theodore" / "state" / "welcome.json").write_text('{"owed": true}')
+        self.assertEqual(l2.welcome_state(home), "owed")
+        (home / ".theodore" / "state" / "welcome.json").write_text('{"owed": false, "given": true}')
+        self.assertEqual(l2.welcome_state(home), "given")
+
+
 class Masks(unittest.TestCase):
     def test_codes_and_tokens_are_masked_and_json_stays_json(self):
         line = json.dumps({"id": "d147dcfb-1234-ABCD-8195-e3c2ced16450", "cost": 0.086123, "t": "device?code=WXYZ-YEKR or AB12-CD34",

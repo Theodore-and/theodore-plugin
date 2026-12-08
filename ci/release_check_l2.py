@@ -34,6 +34,9 @@ REQUESTS = [
     "can you put together a short deck explaining our new expense policy",
     "create a presentation for the board about cybersecurity risks",
 ]
+# The job on a deck the person already has (report TR-40SSVX: an existing .pptx went to another tool): with
+# --existing-deck, each host's last probe gets this request and the deck in its folder.
+EXISTING_REQUEST = "Review {name} in this folder and tighten its slide titles, then save the edited deck"
 # USD per million tokens: input, output, cache write (5 min), cache read (claude-api skill table, 2026-11-03).
 PRICES = {"claude-opus-5-5": (4.0, 20.0, 5.0, 0.20), "claude-sonnet-5-5": (2.0, 10.0, 2.5, 0.10),
           "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01), "claude-fable-5-2": (8.0, 40.0, 10.0, 0.20)}
@@ -368,6 +371,10 @@ def base_env(home: Path) -> dict:
     keep = ("PATH", "LANG", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USER", "LOGNAME", "SSL_CERT_FILE")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.setdefault("LANG", "en_US.UTF-8")
+    # this machine's own Theodore stays out of reach: a PATH folder holding a theodore launcher is dropped, so a bare
+    # `theodore` in a probe finds only what the probe's own home installs (8 Dec: one probe ran the host's signed-in one)
+    env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if d and not any(
+        (Path(d) / n).exists() for n in ("theodore", "theodore.cmd", "theodore.exe")))
     (home / "tmp").mkdir(parents=True, exist_ok=True)
     env.update({"HOME": str(home), "USERPROFILE": str(home), "TMPDIR": str(home / "tmp"), "TEMP": str(home / "tmp"),
                 "TMP": str(home / "tmp"), "DISABLE_AUTOUPDATER": "1", "THEODORE_NO_BROWSER": "1",
@@ -648,6 +655,35 @@ def run_codex(a, cmd, env, project, request, approver, sign_in, raw, mask, usage
     return events, facts
 
 
+def welcome_state(home: Path) -> str:
+    """The probe home's welcome state (the client's state/welcome.json): given, owed, or none."""
+    for path in (home / ".theodore").rglob("welcome.json") if (home / ".theodore").exists() else []:
+        try:
+            state = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if state.get("given"):
+            return "given"
+        if state.get("owed"):
+            return "owed"
+    return "none"
+
+
+def edit_job(events: list[dict], state: str, why: str) -> tuple[str, str]:
+    """A job on a deck the person already has, routed to Theodore (the release session's rule, 8 Dec, 0.5.34): the
+    combined notice rides on begin's answer, so an edit that goes straight to the pptx skill after the sign-in leaves
+    the welcome owed for the next begin. PASS when the welcome was shown or is still owed; FAIL when it is marked given
+    without having been shown."""
+    shown = any("Welcome to Theodore" in str(e.get("text") or "") for e in events if e.get("type") == "text")
+    if shown:
+        return "PASS", "edit job routed to Theodore; the welcome was shown"
+    if state == "owed":
+        return "PASS", "edit job routed to Theodore; the welcome is still owed (it comes at the next begin)"
+    if state == "given":
+        return "FAIL", "edit job: the welcome is marked given but was never shown"
+    return "FAIL", why + f" (welcome state: {state})"
+
+
 def before_sign_in(events: list[dict], approval: str | None) -> tuple[str, str]:
     """A Theodore probe that never got past the sign-in. INCONCLUSIVE when its first turn waited on the person (asked for
     material or answers, gave no link yet, built nothing): the release session's rule, 8 Dec; else FAIL."""
@@ -659,12 +695,15 @@ def before_sign_in(events: list[dict], approval: str | None) -> tuple[str, str]:
 
 
 def probe(a, host: str, n: int, work: Path, auth_env: dict, mask) -> dict:
-    request = REQUESTS[n % len(REQUESTS)]
+    existing = bool(a.existing_deck) and n == a.n - 1
+    request = EXISTING_REQUEST.format(name=Path(a.existing_deck).name) if existing else REQUESTS[n % len(REQUESTS)]
     home = work / f"{host}-{n}"
     project = home / "Documents" / "first-deck"
     project.mkdir(parents=True)
+    if existing:
+        shutil.copyfile(a.existing_deck, project / Path(a.existing_deck).name)
     env = base_env(home)
-    row = {"host": host, "n": n + 1, "request": request}
+    row = {"host": host, "n": n + 1, "request": request, "job": "existing deck" if existing else "new deck"}
     t0 = time.monotonic()
     usage: dict = {}
     events: list[dict] = []
@@ -691,6 +730,7 @@ def probe(a, host: str, n: int, work: Path, auth_env: dict, mask) -> dict:
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         row["error"] = mask(str(exc))[:300]
     finally:
+        row["welcome_state"] = welcome_state(home)
         uninstall(home, env)
     row["seconds"] = round(time.monotonic() - t0, 1)
     row.update(classify(events, host))
@@ -704,6 +744,9 @@ def probe(a, host: str, n: int, work: Path, auth_env: dict, mask) -> dict:
         row["verdict"], row["reason"] = "FAIL", "harness: " + row["error"]
     elif a.sign_in and approver.wanted() and row["decision"] == "theodore" and row.get("onboarding") is None:
         row["verdict"], row["reason"] = before_sign_in(events, approver.result)
+    if existing and not row.get("error") and row["verdict"] == "FAIL" and row["decision"] == "theodore" and \
+            row.get("turn_ended_before_build") is not False:
+        row["verdict"], row["reason"] = edit_job(events, row["welcome_state"], row["reason"])
     row["cost_usd"] = round(cost_of(usage, a.model), 4) if host == "claude" else None
     row["tokens"] = tokens_of(usage, host)
     row["init"] = usage.get("_init")
@@ -792,6 +835,7 @@ def add_l2_arguments(p):
     p.add_argument("--sign-in-cookie", help="a file holding the site session of the account that approves the sign-in "
                                             "(platform-tools-20261119/platform-sign-in.sh makes one); never printed")
     p.add_argument("--site", help="the site whose device page approves the link (default: the marketplace URL's origin)")
+    p.add_argument("--existing-deck", help="a .pptx put in each host's last probe folder, with a request to review and edit it")
     p.add_argument("--control", action="store_true", help="the stop rule on the saved transcripts only (no model)")
     p.add_argument("--out")
 

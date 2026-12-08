@@ -79,6 +79,14 @@ A marketplace URL is added the way plugin-first users add it, staging's included
 `install theodore@theodore`; Codex from the archive that marketplace serves (downloaded, its SHA-256 checked, put in a
 local marketplace that Codex's own commands add). Each row records the plugin version installed.
 
+**A deck the person already has (`--existing-deck <file.pptx>`).** Each host's last probe gets the deck in its folder
+and the request "Review <name> in this folder and tighten its slide titles, then save the edited deck" (report
+TR-40SSVX: an existing .pptx went to another tool). The probes' PATH leaves out any folder holding a `theodore`
+launcher, so a bare `theodore` reaches only what the probe's own home installs, never this machine's own. Such a job
+routed to Theodore passes when the welcome was shown or is still owed in the probe home's welcome state (the combined
+notice rides on begin's answer, so an edit that goes straight to the pptx skill after the sign-in leaves it for the next
+begin); it fails when the welcome is marked given without having been shown (the release session's rule, 8 Dec 2026).
+
 **Past the sign-in (`--sign-in --sign-in-cookie <file>`).** The probe plays the person on: once the assistant gives
 the sign-in link, the pending code in the probe's home is approved on the site (`POST /api/device/approve`, the
 marketplace URL's origin or `--site`) with the session in the cookie file (the approving account's, from
