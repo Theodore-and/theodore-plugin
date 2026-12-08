@@ -41,7 +41,8 @@ ORG = "698d7e55-0000-4000-8000-000000000002"
 ASSISTANT = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-loaded"}
 CODE_TAB = {**ASSISTANT, "CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
 CHATS_LINK = (f"In the Claude app's chats and Projects it works while the app is open on this computer, once you add it to your Claude "
-              f"account: {LINK} A file attached to a chat is not reachable yet: name the folder it is in.")
+              f"account: {LINK} (then, if the Claude app is open, quit and reopen it). A file attached to a chat is not "
+              f"reachable yet: name the folder it is in.")
 CHATS_OK = ("In the Claude app's chats and Projects it works while the app is open on this computer. A file attached to a chat is "
             "not reachable yet: name the folder it is in.")
 STALE = "once its copy on your Claude account is up to date (in Claude, Plugins > Add > Manage marketplaces, then turn on Sync automatically for theodore-plugin)"
@@ -94,7 +95,10 @@ class TheSetUpsLastWords(AppCase):
         self.assertEqual(text.count(LINK), 1)
         self.assertIn("give the link in it exactly as written", nxt)
         self.assertNotRegex(text.replace(LINK, ""), MECHANISM)
-        self.assertNotIn("quit", text.lower(), "the plugin needs no restart of the app")
+        # Rig 3, 8 Dec 2026: an app already open gave its new Cowork sessions Theodore only after a quit and reopen. Said
+        # once, with the add, never as a step of its own.
+        self.assertEqual(text.lower().count("quit"), 1)
+        self.assertIn(LINK + " (then, if the Claude app is open, quit and reopen it).", text)
         self.assertNotIn("?", text.replace(LINK, ""))
         self.assertLessEqual(len(text.replace(LINK, "")), 700, "five short lines; the chats' sentence is the one addition")
 
