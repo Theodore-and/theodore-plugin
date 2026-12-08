@@ -20,12 +20,24 @@ FILES = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".codex/rules/theodore.rules",
 FOLDERS = (".claude/skills", ".agents/skills")         # their theodore* entries
 
 
+REAL_HOME_ENV = "THEODORE_TESTS_REAL_HOME"
+TESTS_HOME_PREFIX = "theodore-tests-"
+
+
+def _a_tests_home(path: Path) -> bool:
+    """A home the suite made (tests/support.py): never the user's. ci/par_unittest.py imports support while it discovers
+    the units, so they inherit its temporary HOME; watching it failed unrelated tests whenever any unit wrote there."""
+    return any(part.startswith(TESTS_HOME_PREFIX) for part in path.parts)
+
+
 def homes() -> list[Path]:
     """The user's home as this process found it: HOME (USERPROFILE on Windows), and the account's entry, which is where
     Path.home() goes for a child started without HOME."""
     found: list[Path] = []
-    for raw in (os.environ.get("HOME"), os.environ.get("USERPROFILE")):
-        if raw:
+    # The home this suite was started with, named by the first support import (REAL_HOME_ENV) and inherited by every
+    # unit and child: a unit started from a process whose HOME support had already moved still watches the user's own.
+    for raw in (os.environ.get(REAL_HOME_ENV), os.environ.get("HOME"), os.environ.get("USERPROFILE")):
+        if raw and not _a_tests_home(Path(raw)):
             found.append(Path(raw))
     try:
         import pwd
