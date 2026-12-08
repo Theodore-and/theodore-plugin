@@ -59,7 +59,7 @@ gr_jobs_file() { # <owner/repo> <ref>: gate-jobs.yml at <ref>
 }
 gr_main_blobs() { # <owner/repo>: every blob gate.yml has had on main, a line each (exit 1 when none is readable)
   local c b out=
-  for c in $(gr_api --paginate "repos/$1/commits?sha=main&path=$GATE_WORKFLOW&per_page=100" --jq '.[].sha'); do
+  for c in $(gr_api --paginate "repos/$1/commits?sha=${GR_MAIN_REF:-main}&path=$GATE_WORKFLOW&per_page=100" --jq '.[].sha'); do
     b=$(gr_api "repos/$1/contents/$GATE_WORKFLOW?ref=$c" --jq .sha 2>/dev/null) && [ -n "$b" ] && out="$out$b"$'\n'
   done
   [ -n "$out" ] && printf '%s' "$out"
@@ -68,7 +68,7 @@ gr_run() { # <owner/repo> <run id> <sha>: when the run is the gate's, print the 
   local slug=$1 id=$2 sha=$3 got path head event jobs_sha blob
   case " $GR_BAD " in *" $id "*) return 1 ;; esac
   got=$(gr_api "repos/$slug/actions/runs/$id" --jq '[.path, .head_sha, .event, ([.referenced_workflows[]?
-    | select((.path | startswith("'"$slug/$JOBS_FILE"'@")) and .ref == "refs/heads/main") | .sha][0] // "")] | @tsv') || return 1
+    | select((.path | startswith("'"$slug/$JOBS_FILE"'@")) and .ref == "refs/heads/'"${GR_MAIN_REF:-main}"'") | .sha][0] // "")] | @tsv') || return 1
   IFS=$'\t' read -r path head event jobs_sha <<< "$got"
   if [ "$path" = "$GATE_WORKFLOW" ] && [ "$head" = "$sha" ] && { [ "$event" = push ] || [ "$event" = workflow_dispatch ]; } \
       && [ -n "$jobs_sha" ]; then
@@ -188,7 +188,7 @@ gate_reused() { # <owner/repo> <repo> <sha> <label> ...: each of the labels (row
   local label a b match jobs_sha got marks keep
   shift 3
   [ "${GATE_REUSE:-on}" != off ] && [ $# -gt 0 ] || return 0
-  mref=$(gr_api "repos/$slug/commits/main" --jq .sha) && [ -n "$mref" ] || return 1
+  mref=$(gr_api "repos/$slug/commits/${GR_MAIN_REF:-main}" --jq .sha) && [ -n "$mref" ] || return 1
   jobs=$(gr_jobs_file "$slug" "$mref") || return 1
   table=$(printf '%s\n' "$jobs" | gr_block ROW_INPUTS); rows=$(printf '%s\n' "$jobs" | gr_block JOB_ROWS)
   [ -n "$table" ] && [ -n "$rows" ] || return 0
@@ -244,7 +244,7 @@ gate_all_rows() { # <owner/repo> <repo> <sha> <parts>: gate_rows, then each of <
 gate_green() { # <owner/repo> <repo> <sha>: exit 0, printing a run's URL, when every part of main's REQUIRED_PARTS is a
   # success at <sha> (gate_all_rows: its own job's, or reused) and none is marked; anything unreadable is not green
   local slug=$1 repo=$2 sha=$3 required rows marks part url=
-  required=$(gr_jobs_file "$slug" main | gr_block REQUIRED_PARTS) && [ -n "$required" ] || return 1
+  required=$(gr_jobs_file "$slug" "${GR_MAIN_REF:-main}" | gr_block REQUIRED_PARTS) && [ -n "$required" ] || return 1
   rows=$(gate_all_rows "$slug" "$repo" "$sha" "$required") || return 1
   marks=$(gate_marks "$slug" "$repo" "$sha") || return 1
   [ -z "$marks" ] || return 1
@@ -257,7 +257,7 @@ gate_green() { # <owner/repo> <repo> <sha>: exit 0, printing a run's URL, when e
 # <<< gate rows
 case "${1:-}" in
   testfailed) sed "s/$(printf '\033')\[[0-9;]*m//g" "$2" | grep -E "$TESTFAILED" >/dev/null ;;
-  required) r=$(gr_jobs_file "$2" main | gr_block REQUIRED_PARTS) && [ -n "$r" ] && printf '%s\n' "$r" ;;
+  required) r=$(gr_jobs_file "$2" "${GR_MAIN_REF:-main}" | gr_block REQUIRED_PARTS) && [ -n "$r" ] && printf '%s\n' "$r" ;;
   green) gate_green "$2" "${3#gate/}" "$4" ;;
   stamped-ancestor)
     slug=$2 ctx=$3 sha=$4 after= n=0
@@ -275,7 +275,7 @@ case "${1:-}" in
     done; exit 1 ;;
   parts)
     slug=$2 repo=$3 sha=$4
-    required=$(gr_jobs_file "$slug" main | gr_block REQUIRED_PARTS) || exit 1
+    required=$(gr_jobs_file "$slug" "${GR_MAIN_REF:-main}" | gr_block REQUIRED_PARTS) || exit 1
     # the rows with the reused ones; reuse unreadable, the rows that ran at <sha> alone
     rows=$(gate_all_rows "$slug" "$repo" "$sha" "$required") || rows=$(gate_rows "$slug" "$sha") || exit 1
     marks=$(gate_marks "$slug" "$repo" "$sha") || exit 1
