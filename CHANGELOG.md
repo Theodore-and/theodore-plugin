@@ -4,6 +4,7 @@
 
 - On a new computer, Theodore answers Claude Code, Codex and the app at once while it sets itself up, so the first
   request already sees it; a tool called before set-up is done gets a short status instead of waiting.
+- On Windows, setting up opens no terminal window.
 
 ## Unreleased
 
