@@ -1292,7 +1292,7 @@ def start_plugin_update() -> bool:
 # for a marketplace the person added, "Re-sync" by an admin for one their organisation added (code.claude.com/docs/en/
 # plugins/loading.md "Synced plugins"; claude.com/docs/plugins/overview.md "Get updates"; claude.com/docs/plugins/
 # admin.md). `claude plugin update` cannot reach it, so no command is named for it.
-ACCOUNT_MARKETPLACE_UPDATE = "Customize > Plugins > Add plugin > Manage marketplaces > theodore-plugin > ... > Check for updates"
+ACCOUNT_MARKETPLACE_UPDATE = "Plugins > Add > Manage marketplaces > theodore-plugin > ... > Check for updates"
 ORG_MARKETPLACE_UPDATE = ("ask your Claude organisation's admin to re-sync Theodore's marketplace (Organization settings > "
                           "Plugins & skills > Marketplaces > theodore-plugin > ... > Re-sync)")
 

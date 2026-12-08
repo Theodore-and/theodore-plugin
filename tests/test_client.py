@@ -2809,7 +2809,7 @@ class AutoUpdate(ClientCase):
         self.client("update", "--check")
         env = {"THEODORE_HOST": "claude-web", "THEODORE_EPHEMERAL": "1"}
         first = self.client("skill", "deck-design", env=env).stdout.splitlines()[0]
-        self.assertIn("Customize > Plugins > Add plugin > Manage marketplaces > theodore-plugin > ... > Check for updates", first)
+        self.assertIn("Plugins > Add > Manage marketplaces > theodore-plugin > ... > Check for updates", first)
         self.assertNotIn("THEODORE NOTICE", self.client("skill", "deck-design", env=env).stdout)
         self.box.wait_jobs()
         self.assertNotIn("plugin update", log.read_text() if log.exists() else "")
