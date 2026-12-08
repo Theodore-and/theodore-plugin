@@ -207,9 +207,14 @@ EOF
 }
 
 fs_json_text() { # text: its JSON string body (backslash, quote, tab, carriage return, line feed; other controls dropped)
-  printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013\014\016-\037' | LC_ALL=C awk 'BEGIN { ORS = "" }
-    { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, "\\r"); if (NR > 1) print "\\n"; print }'
+  # sed escapes, not awk's gsub: what a backslash in gsub's replacement makes differs between awks (mawk, Ubuntu and
+  # Debian's awk, gives one where BSD awk and gawk give two). awk only joins the lines, with a literal \n.
+  printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013\014\016-\037' \
+    | LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$FS_TAB/\\\\t/g" -e "s/$FS_CR/\\\\r/g" \
+    | LC_ALL=C awk 'BEGIN { ORS = "" } { if (NR > 1) print "\\n"; print }'
 }
+FS_TAB=$(printf '\t')
+FS_CR=$(printf '\r')
 
 fs_ready() { # the runtime's first part is there (the launcher's stage1_ready)
   fs_rt=$(cat "$FS_HOME/runtime/current.txt" 2>/dev/null) || return 1

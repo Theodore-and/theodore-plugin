@@ -656,6 +656,52 @@ class Responder(unittest.TestCase):
         self.assertFalse(marker.exists(), "nothing read is ever run")
 
 
+@unittest.skipIf(IS_WINDOWS, "the sh responder")
+class JsonTextUnderEveryAwk(unittest.TestCase):
+    """fs_json_text gives the same JSON under every awk: mawk (Ubuntu and Debian's /usr/bin/awk) makes one backslash of
+    the two gsub's replacement "\\\\" gives BSD awk and gawk, so the escapes are sed's and awk only joins the lines."""
+    TEXT = 'a\\b \\u0041 "q" \\\\ tab\there cr\rhere\nnext line \\'
+
+    def awks(self) -> dict:
+        found = {}
+        for name in ("awk", "mawk", "gawk", "original-awk", "nawk", "busybox"):
+            path = shutil.which(name)
+            if path and os.path.realpath(path) not in {os.path.realpath(p) for p in found.values()}:
+                found[name] = path
+        return found
+
+    def escape(self, awk: str, text: str) -> str:
+        source = RESPONDER.read_text(encoding="utf-8")
+        start = source.index("fs_json_text() {")
+        end = source.index("\n", source.index("FS_CR=$(printf", start)) + 1
+        with tempfile.TemporaryDirectory() as tmp:
+            shim = Path(tmp) / "awk"
+            if awk.endswith("busybox"):
+                shim.write_text(f'#!/bin/sh\nexec "{awk}" awk "$@"\n')
+                shim.chmod(0o755)
+            else:
+                shim.symlink_to(awk)
+            env = {**os.environ, "PATH": tmp + os.pathsep + os.environ.get("PATH", "")}
+            done = subprocess.run(["/bin/sh", "-c", source[start:end] + 'fs_json_text "$1"', "sh", text], env=env,
+                                  capture_output=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.decode("utf-8")
+
+    def check(self, awk: str) -> None:
+        body = self.escape(awk, self.TEXT)
+        self.assertEqual(json.loads('"' + body + '"'), self.TEXT, f"{awk}: {body}")
+        self.assertEqual(self.escape(awk, "x\\u0041"), "x\\\\u0041", awk)
+
+    def test_every_awk_here_gives_the_same_json(self):
+        for name, path in self.awks().items():
+            with self.subTest(awk=name):
+                self.check(path)
+
+    @unittest.skipUnless(shutil.which("mawk"), "mawk is not on this computer (it is on Ubuntu and Debian)")
+    def test_mawk(self):
+        self.check(shutil.which("mawk"))
+
+
 @unittest.skipUnless(IS_WINDOWS, "the PowerShell responder")
 class WindowsResponder(Responder):
     """The same behaviour from first-start.ps1.txt, as theodore.cmd runs it (Windows CI)."""
