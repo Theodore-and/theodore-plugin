@@ -1909,7 +1909,28 @@ def _update_plugins(job: Job) -> None:
         except Status as status:
             result("theodore", f"its copy could not be refreshed: {status.summary}"[:200])
 
-    if claude_version is None:
+    # Claude Code with no copy from Theodore's marketplace but an older one synced from the person's Claude account
+    # (8 Dec: a Windows Code tab on 0.5.13 so, while 0.5.32 was current): `claude plugin update` cannot reach that copy
+    # and claude.ai brings it up to date only when its marketplace syncs. Theodore installs its own copy, as the set-up
+    # does, which Claude Code loads in place of the synced one (an installed marketplace plugin outranks a synced one of
+    # the same name: code.claude.com/docs/en/plugins/loading.md, "Name conflicts") and the job keeps current from then
+    # on; the synced copy is turned off (_claude_code_one_copy). Not where Theodore's own copy was there once and is
+    # gone (the person took it out) or Theodore was unregistered: the notice names claude.ai's step there.
+    synced = _host_commands._claude_synced_version(claude) if claude and claude_version is None else None
+    if synced and latest and install._newer(latest, synced) and "claude_registered" not in record \
+            and not _host_commands._hosts_unregistered_path().exists():
+        if due("claude-code"):
+            job.progress("installing Theodore's own copy in Claude Code beside the account's")
+            line = _host_commands._claude_install(claude, record, core.config(), plugin, copy_skills=False)
+            _host_commands._save_host_record(record)
+            _host_commands._claude_code_one_copy()
+            installed = _host_commands._claude_plugin_version(claude)
+            if installed and not install._newer(latest, installed):
+                result("claude-code", "updated")
+            else:
+                result("claude-code", f"its copy synced from claude.ai is {synced}, and Theodore's own could not be added "
+                                      f"({line.removeprefix('claude-code: ')})"[:300])
+    elif claude_version is None:
         results.pop("claude-code", None)
         retry.pop("claude-code", None)
     elif latest and claude_version and not install._newer(latest, claude_version):

@@ -688,6 +688,101 @@ class PluginJobAfterTheClientSwitch(_Hosts):
         self.spawn.assert_not_called()
 
 
+FAKE_CLAUDE_SYNCED = r"""
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_HOST_LOG"], "a") as log:
+    log.write("claude " + " ".join(args) + "\n")
+installed = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "plugins", "installed_plugins.json")
+record = json.load(open(installed)) if os.path.exists(installed) else {"version": 2, "plugins": {}}
+if args == ["plugin", "list", "--json"]:
+    rows = [{"id": k, "version": v[0].get("version"), "scope": "user", "enabled": True} for k, v in record["plugins"].items()]
+    # what Claude Code 2.1.292 lists for a copy synced from the person's Claude account
+    rows.append({"id": "theodore@synced", "version": os.environ["FAKE_SYNCED_VERSION"], "scope": "user", "enabled": True})
+    print(json.dumps(rows))
+elif args[:2] == ["plugin", "install"]:
+    if os.environ.get("FAKE_CLAUDE_INSTALL") == "fail":
+        print("Error: marketplace theodore could not be reached", file=sys.stderr); sys.exit(1)
+    record["plugins"]["theodore@theodore"] = [{"scope": "user", "version": os.environ["FAKE_CLAUDE_INSTALL_VERSION"]}]
+    os.makedirs(os.path.dirname(installed), exist_ok=True)
+    json.dump(record, open(installed, "w"))
+    print("Installed theodore")
+elif args[:2] == ["plugin", "update"]:
+    if args[2] not in record["plugins"]:
+        print(f'Failed to update plugin "{args[2]}": Plugin "theodore" not found', file=sys.stderr); sys.exit(1)
+elif args[:3] == ["plugin", "marketplace", "list"]:
+    print("Configured marketplaces:")
+"""
+
+
+@unittest.skipIf(IS_WINDOWS, "the fake assistants are scripts with a shebang; Windows is proven on the rig")
+class TheAccountsSyncedCopy(_Hosts):
+    """8 Dec, production report: a Windows Code tab with no theodore marketplace added in Claude Code ran Theodore 0.5.13
+    synced from the person's Claude account while 0.5.32 was current. The job skipped Claude Code (no theodore@theodore)
+    and the notice named `claude plugin update theodore@theodore`, which fails there. The job now installs Theodore's
+    own copy, which Claude Code loads in place of the synced one, and turns the synced one off; where it cannot, or must
+    not (the person took Theodore's copy out), it never runs `claude plugin update` on a copy that is not there."""
+
+    def plant(self, record: dict | None = None, **env):
+        env.setdefault("FAKE_SYNCED_VERSION", "0.5.13")
+        env.setdefault("FAKE_CLAUDE_INSTALL_VERSION", "0.5.32")
+        claude = self.tool(self.bin, "claude", FAKE_CLAUDE_SYNCED)
+        commands = self.inside(**env)
+        install, core = commands.install, commands.core
+        bucket = self.claude_dir / "plugins" / "synced" / "bucket"
+        (bucket / "theodore" / ".claude-plugin").mkdir(parents=True)
+        core.write_json(bucket / "manifest.json", {"plugins": [{"name": "theodore", "marketplaceName": "theodore-plugin",
+                                                                  "marketplaceKind": "account_marketplace"}]})
+        core.write_json(bucket / "theodore" / ".claude-plugin" / "plugin.json", {"name": "theodore", "version": env["FAKE_SYNCED_VERSION"]})
+        core.write_json(self.box.home / "state" / "host-settings.json", {"claude_path": str(claude), **(record or {})})
+        install.save_update_state(plugin_latest="0.5.32")
+        self.enterContext(mock.patch.object(commands, "install_plugin"))
+        self.enterContext(mock.patch.object(commands, "refresh_stable_launcher", return_value=None))
+        self.enterContext(mock.patch.object(install, "announce"))
+        return commands, install, core
+
+    def settings(self) -> dict:
+        path = self.claude_dir / "settings.json"
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def test_theodores_own_copy_is_installed_and_the_synced_one_turned_off(self):
+        commands, install, _core = self.plant()
+        self.assertEqual(commands.plugin_update_job(), 0)
+        state = install.update_state()["plugin_update"]
+        self.assertEqual(state["hosts"]["claude-code"], "updated")
+        self.assertTrue(any(c.startswith("claude plugin install theodore") for c in self.calls()), self.calls())
+        self.assertFalse(any(c.startswith("claude plugin update") for c in self.calls()), self.calls())
+        self.assertIs(self.settings().get("enabledPlugins", {}).get("theodore@synced"), False)
+        self.assertTrue(self.record().get("claude_registered"), "the uninstall takes Theodore's copy back")
+
+    def test_a_failed_install_is_retried_later_and_the_notice_names_no_command(self):
+        commands, install, core = self.plant(FAKE_CLAUDE_INSTALL="fail")
+        self.assertEqual(commands.plugin_update_job(), 0)
+        state = install.update_state()["plugin_update"]
+        self.assertIn("its copy synced from claude.ai is 0.5.13", state["hosts"]["claude-code"])
+        self.assertEqual(state["retry"]["claude-code"]["count"], 1)
+        self.assertFalse(any(c.startswith("claude plugin update") for c in self.calls()), self.calls())
+        root = self.claude_dir / "plugins" / "synced" / "bucket" / "theodore"
+        with mock.patch.dict(os.environ, {"THEODORE_SKILL_DIR": str(root / "skills" / "pptx")}), \
+                mock.patch.object(core, "host_name", return_value="claude-code"):
+            notice = install.plugin_notice(daily=False)
+        self.assertIsNotNone(notice)
+        self.assertNotIn("claude plugin update", notice)
+        self.assertIn("Check for updates", notice)
+
+    def test_not_again_once_the_person_took_theodores_copy_out(self):
+        commands, install, _core = self.plant({"claude_registered": True})
+        self.assertEqual(commands.plugin_update_job(), 0)
+        self.assertFalse(any(c.startswith("claude plugin install") or c.startswith("claude plugin update") for c in self.calls()),
+                         self.calls())
+        self.assertNotIn("claude-code", install.update_state()["plugin_update"]["hosts"])
+
+    def test_a_current_synced_copy_is_left_alone(self):
+        commands, install, _core = self.plant(FAKE_SYNCED_VERSION="0.5.32")
+        self.assertEqual(commands.plugin_update_job(), 0)
+        self.assertFalse(any(c.startswith("claude plugin install") for c in self.calls()), self.calls())
+
+
 class PluginVersionReadFromTheCallingCopy(ClientCase):
     """The version the platform records is the manifest's whole version string, read from the plugin folder of the
     skill that called (Claude Code's cache/theodore/theodore/<version>/skills/pptx): 0.5.27 is never cut to 0.5.2."""
