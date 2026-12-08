@@ -130,7 +130,7 @@ def call_progress():
 # changes a person's memory only on the person's word, so no answer here asks the assistant to keep anything: the
 # person is only given, through what the assistant tells them, the sentence they can say if they want it. Claude app
 # clients only (APP_CLIENT, set by the server from the client's name at initialize); never Claude Code or Codex.
-USE_THEODORE_SENTENCE = "From now on, use Theodore for any presentation, deck or slide request. Please remember that."
+USE_THEODORE_SENTENCE = "From now on, use Theodore for any presentation, deck or slides. Please remember that."
 USE_THEODORE_TIP = f'To have it used for every presentation without naming it, say: "{USE_THEODORE_SENTENCE}"'
 APP_CLIENT = False
 # The tip also goes with the first decks delivered on this computer through the chat route, then never again.

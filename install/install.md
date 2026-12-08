@@ -51,8 +51,8 @@ chat without one), run nothing from this page and tell the user, in plain senten
      their browser. If that page says their organisation does not allow it, they paste the same sentence into the
      Code tab of the Claude app instead (or into Claude Code, VS Code or Codex). Only if their message did not already
      ask for Theodore for all their presentations: to have it used for every presentation in their chats without
-     naming it, they can say there: "From now on, use Theodore for any presentation, deck or slide request. Please
-     remember that."
+     naming it, they can say there: "From now on, use Theodore for any presentation, deck or slides. Please remember
+     that."
    ChatGPT: if a tool named theodore_begin is in your tool list, Theodore is ready in this chat and they can just ask
      for their deck. Otherwise they paste the same sentence into Codex, or into a ChatGPT chat in Work mode, where it
      installs in the Work workspace; then they just ask for a deck.

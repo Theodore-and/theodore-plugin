@@ -366,6 +366,9 @@ def chat_welcome(tool: str) -> str | None:
         state = studio_state()
         said = " ".join(line for line in (WELCOME, None if state in ("on", "off") else studio_sentence(state),
                                           packs_sentence()) if line)
+        from . import chatbuild
+        if chatbuild.APP_CLIENT:        # the Claude app's chats: the sentence the person can say, once, with the welcome
+            said += " " + chatbuild.USE_THEODORE_TIP
         ask = ""
         if state in ("on", "off"):
             ask = (f" Then, unless you already asked it in this conversation, ask the user one question with your question "

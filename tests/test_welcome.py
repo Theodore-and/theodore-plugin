@@ -473,6 +473,26 @@ class ChatSignInFirst(ClientCase):
                 again = self.begin()
                 self.assertNotIn("THEODORE NOTICE:", again, "each once")
 
+    def test_the_claude_app_chat_welcome_offers_the_sentence_once_and_no_other_host_does(self):
+        """Carl, 8 Dec 2026: a Claude app chat picks its own slide tool until the person has said once that Theodore is to
+        be used. The chat's welcome offers the sentence, once, as what the person can say; Codex and the Code tab never."""
+        from unittest import mock
+        from theodore_client import chatbuild
+        for host, app_client in (("app chat", True), ("code tab", False), ("codex", False)):
+            with self.subTest(host=host), self.in_process(self.HOSTS[host]), \
+                    mock.patch.object(chatbuild, "APP_CLIENT", app_client):
+                self.signed_in_by_the_first_begin()
+                text = self.begin()
+                welcome = next(line for line in text.splitlines() if line.startswith("THEODORE NOTICE:"))
+                if app_client:
+                    self.assertIn(f'say: "{chatbuild.USE_THEODORE_SENTENCE}"', welcome)
+                    self.assertEqual(text.count(chatbuild.USE_THEODORE_SENTENCE), 1)
+                else:
+                    self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, text)
+                self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, self.begin(), "once")
+        self.assertEqual(chatbuild.USE_THEODORE_SENTENCE,
+                         "From now on, use Theodore for any presentation, deck or slides. Please remember that.")
+
     def test_with_the_engine_still_downloading_the_chat_is_welcomed_at_once(self):
         """A chat has no `status --wait` to give a welcome later. The Codex run's own case: Theodore's service answers the
         tool, and its process carries none of Codex's variables (the host comes with each call), so the sign-in's welcome

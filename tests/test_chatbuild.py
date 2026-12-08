@@ -1339,7 +1339,7 @@ class PluginServerInTheApp(McpCase):
 
 
 APP_TELL = ("TELL THE USER: Theodore is set up and ready for your presentations here. To have it used for every presentation "
-            'without naming it, say: "From now on, use Theodore for any presentation, deck or slide request. Please remember that."')
+            'without naming it, say: "From now on, use Theodore for any presentation, deck or slides. Please remember that."')
 PLAIN_TELL = "TELL THE USER: Theodore is set up and ready for your presentations here."
 
 
