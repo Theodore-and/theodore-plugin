@@ -49,6 +49,8 @@ for _name in [n for n in os.environ if n in HOST_MARKERS or n.startswith(HOST_MA
 os.environ["THEODORE_HOME"] = tempfile.mkdtemp(prefix="theodore-tests-no-home-")
 # Nor the user's own home (tests/home_guard.py): a test after which Theodore's entries there changed fails.
 import home_guard  # noqa: E402
+if not os.environ.get(home_guard.REAL_HOME_ENV):     # the user's own home, before anything below moves HOME
+    os.environ[home_guard.REAL_HOME_ENV] = os.environ.get("USERPROFILE" if IS_WINDOWS else "HOME") or str(Path.home())
 HOME_GUARD = home_guard.Guard()
 HOME_GUARD.install()
 # And every test, and every process a test starts from this environment, finds a home of its own: HOME (USERPROFILE on
