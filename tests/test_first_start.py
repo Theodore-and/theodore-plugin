@@ -322,6 +322,9 @@ class ClientFiles(unittest.TestCase):
 # --- 1. the MCP server's first start: the launcher's responder ------------------------------------------------------------
 
 RESPONDER = LAUNCHER_DIR / "first-start.sh"
+# The line of the client's mcp.py by which both responders know that a client takes a session over (a client before
+# 0.5.33 does not, and is never handed one).
+ADOPT_LINE = 'ADOPT_ENV = "THEODORE_MCP_ADOPT"'
 RESPONDER_PS = LAUNCHER_DIR / "first-start.ps1.txt"
 # Every way a host starts the plugin's server: (arguments after `mcp`, the client's name at initialize).
 VARIANTS = (((), "claude-code"),                                        # Claude Code and the Code tab
@@ -444,6 +447,12 @@ class Parity(unittest.TestCase):
             for name in ("first-start.txt", "first-start.sh", "first-start.ps1.txt"):
                 self.assertEqual((copy / name).read_bytes(), (LAUNCHER_DIR / name).read_bytes(), f"{folder}/{name}: run tools/sync_launchers.py")
 
+    def test_the_client_carries_the_line_by_which_the_responders_know_it_takes_a_session_over(self):
+        source = (CLIENT_DIR / "theodore_client" / "mcp.py").read_text()
+        self.assertIn("\n" + ADOPT_LINE + "\n", source)
+        for name in ("first-start.sh", "first-start.ps1.txt"):
+            self.assertIn('^ADOPT_ENV = "THEODORE_MCP_ADOPT"', (LAUNCHER_DIR / name).read_text(), name)
+
     def test_the_files_are_plain_utf8_with_lf(self):
         for name in ("first-start.txt", "first-start.sh", "first-start.ps1.txt"):
             data = (LAUNCHER_DIR / name).read_bytes()
@@ -468,13 +477,19 @@ class Responder(unittest.TestCase):
     def answers(self, out: bytes) -> list[dict]:
         return [json.loads(line) for line in out.splitlines() if line.startswith(b"{")]
 
-    def make_ready(self) -> None:
-        (self.home / "runtime" / "rt1" / "python" / "bin").mkdir(parents=True)
-        python = self.home / "runtime" / "rt1" / "python" / "bin" / "python3"
+    def make_ready(self, complete: bool = True, adopts: bool = True) -> None:
+        """The runtime's first part (Python and the client); `complete`: its last part too (.ready); `adopts`: a
+        client that takes a session over (the line of the client's own mcp.py the responders look for)."""
+        python = self.home / "runtime" / "rt1" / "python" / ("python.exe" if IS_WINDOWS else "bin/python3")
+        python.parent.mkdir(parents=True, exist_ok=True)
         python.write_text("#!/bin/sh\n")
         python.chmod(0o755)
-        (self.home / "client" / "0.0.1").mkdir(parents=True)
+        (self.home / "client" / "0.0.1" / "theodore_client").mkdir(parents=True, exist_ok=True)
         (self.home / "client" / "0.0.1" / "__main__.py").write_text("")
+        (self.home / "client" / "0.0.1" / "theodore_client" / "mcp.py").write_text(
+            "import os\n" + (ADOPT_LINE + "\n" if adopts else "ADOPT = None\n"))
+        if complete:
+            (self.home / "runtime" / "rt1" / ".ready").write_text("{}")
         (self.home / "runtime" / "current.txt").write_text("rt1\n")
         (self.home / "client" / "current.txt").write_text("0.0.1\n")
 
@@ -515,17 +530,79 @@ class Responder(unittest.TestCase):
         self.assertIn("tool guide answered before set-up was ready", (self.home / "logs" / "first-start.log").read_text())
 
     def test_once_the_runtime_is_there_a_call_hands_the_session_over_and_reads_no_further(self):
-        self.make_ready()
+        self.make_ready(complete=False)         # until the runtime is complete, the call is the responder's
         init = json.dumps(initialize(1, "claude-ai")).encode()
         call = json.dumps(rpc(3, "tools/call", {"name": "theodore", "arguments": {"action": "check"}})).encode()
         after = json.dumps(rpc(4, "ping")).encode() + b"\n" + b"x" * 70000 + b"\n"
-        done = run_responder(self.home, self.launcher, lines_of(init, rpc(2, "tools/list"), call) + after, after=True)
+        mark = self.home / "runtime" / "rt1" / ".ready"
+        # the stub launcher's second run (the call's status; the first started the set-up) completes the runtime: the
+        # call then goes to the client, not the status
+        says = self.box.tmp / "stub launcher"
+        calls = self.box.tmp / "stub-calls.txt"
+        says.write_text(says.read_text().replace(
+            "exit", f'[ "$(wc -l < "{calls}")" -ge 2 ] && touch "{mark}"\nexit', 1))
+        done = run_responder(self.home, self.launcher, lines_of(init, rpc(2, "tools/list"), call) + after, after=True,
+                             env={"THEODORE_FIRST_START_WAIT": "1"})
         out = done.stdout
         head, _, rest = out.partition(b"rc=10\n")
         self.assertEqual(rest, after, "the input after the call is the client's, unread")
         self.assertEqual([a["id"] for a in self.answers(head)], [1, 2], "the call itself is the client's to answer")
         adopt = (self.home / "state" / "mcp-adopt-1.txt").read_bytes()
         self.assertEqual(adopt, b"theodore-adopt 1\nlisted 1\ninit " + init + b"\nmsg " + call + b"\n")
+
+    def test_the_call_stays_the_responders_until_the_runtime_is_complete_and_the_client_can_take_over(self):
+        """The rig's A3 (8 Dec): handed over at the runtime's first part, a call waited 61 s for the client. Until the
+        runtime is complete (.ready) and the client takes a session over, a call gets the set-up's status in time."""
+        for complete, adopts in ((False, True), (True, False)):
+            with self.subTest(complete=complete, adopts=adopts):
+                shutil.rmtree(self.home / "runtime", ignore_errors=True)
+                shutil.rmtree(self.home / "client", ignore_errors=True)
+                self.make_ready(complete=complete, adopts=adopts)
+                started = time.monotonic()
+                done = run_responder(self.home, self.launcher, lines_of(
+                    initialize(1, "claude-code"), rpc(2, "tools/list"),
+                    rpc(3, "tools/call", {"name": "theodore", "arguments": {"args": ["version"]}}), rpc(4, "ping")),
+                    env={"THEODORE_FIRST_START_WAIT": "1"})
+                self.assertEqual(done.returncode, 0, done.stderr)
+                answers = self.answers(done.stdout)
+                self.assertEqual([a["id"] for a in answers], [1, 2, 3, 4])
+                self.assertNotIn("isError", answers[2]["result"])
+                text = answers[2]["result"]["content"][0]["text"]
+                if complete:            # set up, but a client before 0.5.33 cannot take the session over: a new session
+                    self.assertTrue(text.startswith("THEODORE UPDATE_REQUIRED: Theodore is set up on this computer"), text)
+                    self.assertIn("Start a new conversation", text)
+                else:
+                    self.assertTrue(text.startswith("THEODORE SETUP_IN_PROGRESS: "), text)
+                self.assertLess(time.monotonic() - started, 15)
+
+    def test_once_the_client_can_take_over_the_next_message_goes_to_it(self):
+        self.make_ready()
+        init = json.dumps(initialize(1, "claude-code")).encode()
+        ping = json.dumps(rpc(2, "ping")).encode()
+        done = run_responder(self.home, self.launcher, lines_of(init, ping), after=True)
+        head, _, rest = done.stdout.partition(b"rc=10\n")
+        self.assertEqual([a["id"] for a in self.answers(head)], [1])
+        self.assertEqual(rest, b"")
+        self.assertEqual((self.home / "state" / "mcp-adopt-1.txt").read_bytes(),
+                         b"theodore-adopt 1\nlisted 0\ninit " + init + b"\nmsg " + ping + b"\n")
+
+    def test_a_status_that_takes_too_long_is_cut_at_its_bound(self):
+        """The launcher's `setup` status is waited for 8 s at most: the call is answered inside Claude Code's 30 s."""
+        slow = self.box.tmp / ("slow launcher.cmd" if IS_WINDOWS else "slow launcher")
+        if IS_WINDOWS:
+            slow.write_text("@ping -n 30 127.0.0.1 >nul\r\n@exit /b 67\r\n", encoding="ascii")
+        else:
+            slow.write_text("#!/bin/sh\nsleep 30\n")
+            slow.chmod(0o755)
+        started = time.monotonic()
+        done = run_responder(self.home, slow, lines_of(initialize(1, "claude-code"),
+                                                       rpc(2, "tools/call", {"name": "guide", "arguments": {}})),
+                             env={"THEODORE_FIRST_START_WAIT": "1"})
+        took = time.monotonic() - started
+        answers = self.answers(done.stdout)
+        self.assertEqual([a["id"] for a in answers], [1, 2])
+        self.assertTrue(answers[1]["result"]["content"][0]["text"].startswith("THEODORE SETUP_IN_PROGRESS: Theodore is downloading its runtime"))
+        self.assertLess(took, 20, "1 s wait + at most 8 s for the status, with a margin for the stand-ins")
 
     def test_what_it_leaves_to_the_client(self):
         data = lines_of(initialize(1, "claude-code"))
@@ -574,14 +651,6 @@ class Responder(unittest.TestCase):
 class WindowsResponder(Responder):
     """The same behaviour from first-start.ps1.txt, as theodore.cmd runs it (Windows CI)."""
 
-    def make_ready(self) -> None:
-        (self.home / "runtime" / "rt1" / "python").mkdir(parents=True)
-        (self.home / "runtime" / "rt1" / "python" / "python.exe").write_bytes(b"")
-        (self.home / "client" / "0.0.1").mkdir(parents=True)
-        (self.home / "client" / "0.0.1" / "__main__.py").write_text("")
-        (self.home / "runtime" / "current.txt").write_text("rt1\n")
-        (self.home / "client" / "current.txt").write_text("0.0.1\n")
-
     def test_initialize_comes_at_once_the_time_is_logged_and_the_set_up_starts_behind_it(self):
         started = time.monotonic()
         done = run_responder(self.home, self.launcher, lines_of(initialize(1, "claude-code")))
@@ -615,6 +684,16 @@ class WindowsResponder(Responder):
         self.assertEqual(done.returncode, 10, done.stderr)
         self.assertEqual((self.home / "state" / "mcp-adopt-1.txt").read_bytes(),
                          b"theodore-adopt 1\nlisted 0\ninit " + init + b"\nmsg " + call + b"\n")
+
+    def test_once_the_client_can_take_over_the_next_message_goes_to_it(self):
+        self.make_ready()
+        init = json.dumps(initialize(1, "claude-code")).encode()
+        ping = json.dumps(rpc(2, "ping")).encode()
+        done = run_responder(self.home, self.launcher, lines_of(init, ping, rpc(3, "ping")))
+        self.assertEqual(done.returncode, 10, done.stderr)
+        self.assertEqual([a["id"] for a in self.answers(done.stdout)], [1])
+        self.assertEqual((self.home / "state" / "mcp-adopt-1.txt").read_bytes(),
+                         b"theodore-adopt 1\nlisted 0\ninit " + init + b"\nmsg " + ping + b"\n")
 
 
 @unittest.skipIf(IS_WINDOWS, "POSIX launcher (WindowsLauncher in test_mcp covers theodore.cmd's mcp before set-up)")
@@ -663,8 +742,7 @@ class ThroughTheLauncher(unittest.TestCase):
             self.assertTrue(early["content"][0]["text"].startswith("THEODORE SETUP_IN_PROGRESS: "), early)
             self.assertIn("call the same Theodore tool again", early["content"][0]["text"])
         deadline = time.monotonic() + 240
-        while time.monotonic() < deadline and not ((self.box.home / "client" / "current.txt").exists()
-                                                   and (self.box.home / "runtime" / "current.txt").exists()):
+        while time.monotonic() < deadline and not self.complete():
             time.sleep(0.5)
         proc.stdin.write(lines_of(rpc(4, "tools/call", {"name": "theodore", "arguments": {"args": ["version"]}}), rpc(5, "ping")))
         proc.stdin.flush()
@@ -682,9 +760,69 @@ class ThroughTheLauncher(unittest.TestCase):
         self.box.wait_jobs()
 
 
+    def complete(self) -> bool:
+        """The runtime is complete (its .ready), as the responder waits for before it hands a session over."""
+        try:
+            rid = (self.box.home / "runtime" / "current.txt").read_text().strip()
+        except OSError:
+            return False
+        return bool(rid) and (self.box.home / "runtime" / rid / ".ready").exists() and (self.box.home / "client" / "current.txt").exists()
+
+    def in_flight(self, client: str, call: dict) -> tuple[dict, list]:
+        """A call sent while the runtime's first part is there but not its last: the responder holds it, the runtime
+        completes during its wait, and the call is handed over with the session. The client's answer, and the tools listed."""
+        env = {**self.box.env, "CLAUDE_CODE_ENTRYPOINT": "cli", "THEODORE_FIRST_START_WAIT": "120"}
+        proc = subprocess.Popen(["/bin/sh", str(self.box.plugin / "scripts" / "theodore"), "mcp", "--plugin-root", str(self.box.plugin)],
+                                env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(self.box.tmp))
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        wheels = next(p for p in self.api.runtime["parts"] if p["part"] == "wheels")
+        with self.api.hold_downloads(wheels["url"].split("/dl/", 1)[1]):
+            proc.stdin.write(lines_of(initialize(1, client), rpc(None, "notifications/initialized"), rpc(2, "tools/list")))
+            proc.stdin.flush()
+            self.read(proc, 1)
+            tools = self.read(proc, 2)["result"]["tools"]
+            deadline = time.monotonic() + 240
+            while time.monotonic() < deadline and not (self.box.home / "client" / "current.txt").exists():
+                time.sleep(0.2)
+            time.sleep(1)
+            self.assertFalse(self.complete(), "the first part is there, the last held")
+            proc.stdin.write(lines_of(rpc(3, "tools/call", call)))
+            proc.stdin.flush()
+            time.sleep(2)               # the call is in the responder's wait when the last part comes
+        answer = self.read(proc, 3)
+        proc.stdin.write(lines_of(rpc(4, "ping")))
+        proc.stdin.flush()
+        self.assertEqual(self.read(proc, 4)["result"], {}, "the client reads on from the same input")
+        proc.stdin.close()
+        proc.stdout.read()
+        proc.wait(timeout=60)
+        self.assertIn("hand-over to the client", (self.box.home / "logs" / "first-start.log").read_text())
+        self.box.wait_jobs()
+        return answer, tools
+
+    def test_a_call_in_flight_at_the_hand_over_is_answered_by_the_client(self):
+        """L1 (8 Dec): the pending call was dropped at the hand-over. It is the client's first message, answered."""
+        answer, _ = self.in_flight("claude-code", {"name": "theodore", "arguments": {"args": ["version"]}})
+        text = "".join(block.get("text", "") for block in answer["result"]["content"])
+        self.assertNotIn("SETUP_IN_PROGRESS", text, "the client's own answer")
+        self.assertIn("theodore client", text)
+
+    def test_the_app_chat_keeps_its_one_tool_after_the_hand_over(self):
+        """L1 (8 Dec): after the hand-over an app chat (client "claude-ai") was served as Claude Code. The client takes
+        the session's host from the initialize the responder passed on."""
+        answer, tools = self.in_flight("claude-ai", {"name": "theodore", "arguments": {"action": "list", "path": "."}})
+        self.assertEqual([t["name"] for t in tools], ["theodore"], "the chat's one tool")
+        text = "".join(block.get("text", "") for block in answer["result"]["content"])
+        self.assertNotIn("args is a list of strings", text, "served as the chat, not as Claude Code")
+        self.assertNotIn("SETUP_IN_PROGRESS", text)
+
     def test_the_rigs_probe_passes_here_with_the_fake_service(self):
         """ci/first-start-probe.sh (proof A's harness, sh variant) against this sandbox's plugin: every check passes."""
         base = self.box.tmp / "probe homes"
+        # The first exec of a freshly copied script is checked by macOS first (2-3 s under load, 8 Dec): once here, in
+        # a home of its own, so A1 times the launcher, as on a user's computer, where the plugin has long been there.
+        subprocess.run([str(self.box.plugin / "scripts" / "theodore"), "mcp"], input=b"", capture_output=True, timeout=60,
+                       env={**self.box.env, "THEODORE_HOME": str(self.box.tmp / "warm-up home")})
         done = subprocess.run(["/bin/sh", str(ROOT / "ci" / "first-start-probe.sh"), str(self.box.plugin), "code", "1"],
                               env={**self.box.env, "PROBE_HOME_BASE": str(base), "PROBE_LOG": str(self.box.tmp / "probe.log"),
                                    "PROBE_READY_TIMEOUT": "240"},

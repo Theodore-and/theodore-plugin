@@ -827,6 +827,7 @@ def first_start_instructions() -> None:
 #   listed 0|1              the responder answered tools/list (a later names list is then announced as changed)
 #   init <message>          the initialize it answered: replayed with nothing written
 #   msg <message>           a message it did not answer (the pending call): handled as if it had come on the input
+# The responders hand a session only to a client with this exact line (first-start.sh and .ps1.txt look for it).
 ADOPT_ENV = "THEODORE_MCP_ADOPT"
 ADOPT_MAX_BYTES = 4 * 1024 * 1024
 _ADOPT_NAME = re.compile(r"mcp-adopt-[0-9]{1,12}\.txt")

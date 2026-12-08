@@ -141,6 +141,20 @@ function Test-FsReady {
                (Test-Path -LiteralPath (Join-Path $fsHome "client\$cv\__main__.py"))
     } catch { return $false }
 }
+$script:fsCanAdopt = $null
+function Test-FsCanHandOver { # the runtime is complete and the installed client takes a session over (first-start.sh)
+    if (-not (Test-FsReady)) { return $false }
+    try {
+        $rt = ([IO.File]::ReadAllText((Join-Path $fsHome 'runtime\current.txt'))).Trim()
+        $cv = ([IO.File]::ReadAllText((Join-Path $fsHome 'client\current.txt'))).Trim()
+        if (-not (Test-Path -LiteralPath (Join-Path $fsHome "runtime\$rt\.ready"))) { return $false }
+        if ($script:fsCanAdopt -ceq $cv) { return $true }
+        $source = [IO.File]::ReadAllText((Join-Path $fsHome "client\$cv\theodore_client\mcp.py"))
+        if (-not [regex]::IsMatch($source, '(?m)^ADOPT_ENV = "THEODORE_MCP_ADOPT"')) { return $false }
+        $script:fsCanAdopt = $cv
+        return $true
+    } catch { return $false }
+}
 function Test-FsJobAlive { # the job keeps job.lock open, so a second writer is refused (theodore.cmd's :job_alive)
     $lock = Join-Path $fsHome 'state\bootstrap\job.lock'
     if (-not (Test-Path -LiteralPath $lock)) { return $false }
@@ -202,27 +216,38 @@ function Get-FsSetupStatus { # the launcher's three-line status of the set-up, a
         $process.StandardInput.Close()
         $out = $process.StandardOutput.ReadToEndAsync()
         $err = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(20000)) { $process.Kill(); return '' }
+        if (-not $process.WaitForExit(8000)) { try { $process.Kill() } catch { }; return '' }      # at most 8 s
         return ($out.Result + $err.Result)
     } finally { $process.Dispose() }
 }
 
 $script:fsLastStatus = [DateTime]::MinValue
 function Invoke-FsToolCall($idText, [string]$tool) {
-    $budget = 25; $queued = 5
+    $budget = 18; $queued = 5
     if ($env:THEODORE_FIRST_START_WAIT -match '^[0-9]{1,3}$') { $budget = [int]$env:THEODORE_FIRST_START_WAIT; $queued = 1 }   # tests
     if (([DateTime]::Now - $script:fsLastStatus).TotalSeconds -le 1.5) { $budget = $queued }     # queued behind a call just answered
     Start-FsSetup
     $waited = 0
-    while (-not (Test-FsReady) -and $waited -lt $budget) {
+    while (-not (Test-FsCanHandOver) -and $waited -lt $budget) {
         if ((Test-Path -LiteralPath (Join-Path $fsHome 'state\bootstrap\failed')) -and -not (Test-FsJobAlive)) { break }
         Start-Sleep -Seconds 1
         $waited++
     }
-    if (Test-FsReady) { Exit-FsAdopt 10 }
+    if (Test-FsCanHandOver) { Exit-FsAdopt 10 }
     $status = ''
-    try { $status = Get-FsSetupStatus } catch { $status = '' }
-    if (Test-FsReady) { Exit-FsAdopt 10 }
+    $complete = $false
+    try {
+        $rt = ([IO.File]::ReadAllText((Join-Path $fsHome 'runtime\current.txt'))).Trim()
+        $complete = (Test-FsReady) -and (Test-Path -LiteralPath (Join-Path $fsHome "runtime\$rt\.ready"))
+    } catch { }
+    if ($complete) {
+        # Set up, but the client (before 0.5.33) cannot take this session over: only a new session reaches it.
+        $status = "THEODORE UPDATE_REQUIRED: Theodore is set up on this computer, but this conversation's Theodore server started before it was and its client cannot take the conversation over.`nNEXT: do not retry in this conversation. Tell the user the message below.`nTELL THE USER: Theodore is now set up. Start a new conversation (or reload the app) to use it."
+        Write-FsLog 'the client cannot take the session over: a new session is needed'
+    } else {
+        try { $status = Get-FsSetupStatus } catch { $status = '' }
+    }
+    if (Test-FsCanHandOver) { Exit-FsAdopt 10 }
     $status = $status.Replace("`r`n", "`n").Trim().Replace('run the same command again', 'call the same Theodore tool again')
     if (-not $status) {
         # Only when the launcher said nothing: its own status at the set-up's start, word for word (theodore.cmd).
@@ -261,6 +286,11 @@ try {
         }
         if (-not $message.ContainsKey('method') -or $null -eq $message['method']) { continue }    # not a request
         $method = [string]$message['method']
+        # Once the client can take the session over, it does at the next message, which it then answers itself.
+        if ($null -ne $script:fsInit -and $method -ne 'initialize' -and (Test-FsCanHandOver)) {
+            $script:fsPending = $bytes
+            Exit-FsAdopt 10
+        }
         $hasId = $message.ContainsKey('id')
         $idText = 'null'
         if ($hasId) { $idText = ConvertTo-FsJson $message['id'] }
