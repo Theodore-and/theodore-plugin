@@ -195,7 +195,13 @@ class Platform(PlatformCase):
             self.assertTrue(successor["endpoint"]["address"].startswith(r"\\.\pipe\theodore-"))
         after = json.loads(Collector.stdout(self.call(client, got, "after", ["echo", "new"])).splitlines()[0])
         self.assertEqual(after["argv"], ["echo", "new"])
-        self.assertTrue(self.gone(record["pid"], 15), "the old service left")
+        self.assertTrue(self.gone(record["pid"], 15), f"the old service left; its log:\n{self.log_of(record['pid'])}")
+
+    def log_of(self, pid: int) -> str:
+        """The service log's lines of one service (its pid in them) and of its workers, for a failure's message."""
+        log = self.home / "logs" / "service.log"
+        text = log.read_text(errors="replace") if log.exists() else "(no service.log)"
+        return "\n".join(text.splitlines()[-200:])
 
     def test_a_session_that_ends_during_a_hand_over_does_not_cancel_its_call(self):
         client, got = self.client()
