@@ -1,5 +1,12 @@
 # Changes
 
+## 0.5.35
+
+- In the Claude app's chats and Cowork, a command no longer fails now and then with "not signed in" while another
+  command is running.
+- After a slow first start, Theodore's background service starts again at once instead of after ten minutes, and an
+  update waits long enough for the new service to start.
+
 ## 0.5.34
 
 - Plugin added alone: the line in Claude Code's instructions is written when the server first starts, once.
