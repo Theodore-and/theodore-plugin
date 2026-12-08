@@ -14,12 +14,16 @@ on:
         description: "check the plugin folder of this branch or commit with this commit's harness (empty: this commit's own)"
         required: false
         default: ""
+      hosts:
+        description: "the hosts L1 plays (code, codex, chat)"
+        required: false
+        default: "code,codex,chat"
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-check-${{ github.ref }}
+  group: release-check-${{ github.ref }}-${{ github.event_name }}-${{ inputs.plugin_ref }}-${{ inputs.hosts }}
   cancel-in-progress: true
 
 jobs:
@@ -50,7 +54,9 @@ jobs:
             echo "PLUGIN_DIR=$GITHUB_WORKSPACE/plugins/theodore" >> "$GITHUB_ENV"
           fi
       - name: L1 host simulation
-        run: python ci/release_check.py l1 --plugin "${{ env.PLUGIN_DIR }}" --out "${{ runner.temp }}/release-check/l1"
+        env:
+          HOSTS: ${{ inputs.hosts || 'code,codex,chat' }}
+        run: python ci/release_check.py l1 --plugin "${{ env.PLUGIN_DIR }}" --hosts "${{ env.HOSTS }}" --out "${{ runner.temp }}/release-check/l1"
       - name: L1 positive controls (planted faults)
         if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: python ci/release_check.py l1 --control --plugin "${{ env.PLUGIN_DIR }}" --out "${{ runner.temp }}/release-check/l1-control"

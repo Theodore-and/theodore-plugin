@@ -67,10 +67,11 @@ each probe's decision, its first decisive action, the time and the cost: Claude'
 event, or from each message's usage at Opus 5.5's prices when stopped early); Codex's tokens as it reports them. A
 probe stops at `--budget-usd` (default 1). One Claude probe cost $0.09 on 8 Dec 2026.
 
-The account is a parameter, so probes need not spend a person's own plan: `--claude-auth api-key` (ANTHROPIC_API_KEY)
-or a profile folder holding `.credentials.json`; `--codex-auth api-key` (OPENAI_API_KEY) or a CODEX_HOME holding
-`auth.json`. `login` uses this machine's own sign-ins and is for a one-off check only. Tokens are passed in the
-environment of the probe alone and never printed.
+The probes sign in with this machine's own Claude Code and Codex logins by default (`--claude-auth login`,
+`--codex-auth login`; the owner's decision, 8 Dec 2026). The account stays a parameter: `api-key` (ANTHROPIC_API_KEY or
+OPENAI_API_KEY) or a profile folder (`.credentials.json` for Claude, a CODEX_HOME with `auth.json` for Codex). The
+cost is printed for every run whatever the account. Tokens go into the environment of the probe alone and are never
+printed or saved; each probe's copy of a sign-in is removed with its home.
 
 Every L2 run first runs the stop rule on the saved real transcripts in `ci/release-check-fixtures/` (the Code tab that
 built an artifact, the claude.ai chat that loaded the artifact builder first, the Codex run that built without waiting

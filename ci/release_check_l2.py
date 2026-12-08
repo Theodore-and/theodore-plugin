@@ -413,9 +413,10 @@ def add_l2_arguments(p):
                                     "Codex marketplace source)")
     p.add_argument("--hosts", default="claude,codex")
     p.add_argument("--n", type=int, default=5, help="probes per host, in parallel (requests taken in order from the fixed set)")
-    p.add_argument("--claude-auth", default="api-key", help="api-key (ANTHROPIC_API_KEY), login (this machine's Claude Code "
-                                                            "sign-in), or a profile folder holding .credentials.json")
-    p.add_argument("--codex-auth", default="api-key", help="api-key (OPENAI_API_KEY), login (~/.codex/auth.json), or a CODEX_HOME")
+    p.add_argument("--claude-auth", default="login", help="login (this machine's Claude Code sign-in, the default), api-key "
+                                                          "(ANTHROPIC_API_KEY), or a profile folder holding .credentials.json")
+    p.add_argument("--codex-auth", default="login", help="login (~/.codex/auth.json, the default), api-key (OPENAI_API_KEY), "
+                                                         "or a CODEX_HOME")
     p.add_argument("--model", default="claude-opus-5-5")
     p.add_argument("--codex-model", default=None)
     p.add_argument("--claude-bin", default=shutil.which("claude") or "claude")
