@@ -6,6 +6,8 @@
   command is running.
 - After a slow first start, Theodore's background service starts again at once instead of after ten minutes, and an
   update waits long enough for the new service to start.
+- On Windows without Git, a plugin added first now fetches the Git Bash that Claude Code needs, so Claude Code no
+  longer blocks Theodore's skills in every session.
 
 ## 0.5.34
 
