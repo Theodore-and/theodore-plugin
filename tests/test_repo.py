@@ -521,6 +521,103 @@ class Workflows(unittest.TestCase):
             self.assertTrue(got["linux-arm64"].endswith("bundle-linux-arm64-a1"), "never an attempt after this one")
             self.assertTrue(got["darwin-arm64"].endswith("bundle-macos-arm64-a1"), got)
 
+    @unittest.skipIf(os.name == "nt", "the index step runs on a Linux machine (bash, python3)")
+    def test_the_index_needs_the_pools_bundles_and_the_macos_ones_only_when_the_mac_jobs_ran(self):
+        """The macOS jobs are skipped while the release Mac is not the gate's runner (GATE_MACOS off): its bundles are the
+        Mac rows' own, never artifacts of the run, and the index of the others passes. A bundle the run should have built
+        (the pool's, or a macOS one when the macOS jobs ran) missing fails it."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        script = self._step_script(jobs_text, "tools/runtime_index.py over the bundles")
+        self.assertIn("MACOS_JOB: ${{ needs.macos.result }}", jobs_text.split("\n  index:\n", 1)[1].split("\n  status:\n", 1)[0])
+        names = {"macos-arm64": "darwin-arm64", "macos-x64": "darwin-x64", "windows-x64": "win32-x64", "linux-x64": "linux-x64", "linux-arm64": "linux-arm64"}
+
+        def run(built, macos_job):
+            with tempfile.TemporaryDirectory() as tmp:
+                t = Path(tmp)
+                (t / "tools").mkdir()
+                (t / "tools" / "runtime_index.py").write_text("import os, sys\nprint(sorted(os.listdir(sys.argv[1])))\n")
+                for name in built:
+                    d = t / ".bundles" / f"bundle-{name}-a1"
+                    d.mkdir(parents=True)
+                    (d / f"runtime-{names[name]}.manifest.json").write_text("{}")
+                env = dict(os.environ, GITHUB_RUN_ATTEMPT="1", RUNNER_TEMP=str(t / "rt"), MACOS_JOB=macos_job)
+                # GitHub Actions runs a step's bash with -e
+                return subprocess.run(["bash", "-e", "-c", script], cwd=t, capture_output=True, text=True, env=env)
+
+        pool = ["windows-x64", "linux-x64", "linux-arm64"]
+        done = run(pool, "skipped")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("['linux-arm64', 'linux-x64', 'win32-x64']", done.stdout)
+        self.assertIn("index: darwin-arm64,darwin-x64 from the Mac rows", done.stdout)
+        done = run(["windows-x64", "linux-arm64"], "skipped")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("no bundle for linux-x64", done.stdout)
+        for macos_job in ("success", "failure", ""):
+            with self.subTest(macos_job=macos_job):
+                done = run(pool, macos_job)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("no bundle for darwin-arm64,darwin-x64", done.stdout)
+        done = run(list(names), "success")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("from the Mac rows", done.stdout)
+
+    @unittest.skipIf(os.name == "nt", "the status job's lines run on a POSIX controller (bash, jq: a missing jq fails here)")
+    def test_a_run_without_the_macos_jobs_waits_for_the_mac_rows_without_failing(self):
+        """Every row but the macOS ones green, the macOS jobs skipped (GATE_MACOS off): the stamp is pending (the release
+        Mac's rows complete it through ci/run.sh require), not a failure of the run. Any other row missing still fails."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        script = self._step_script(jobs_text, "Each row from its job's conclusion")
+        block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).strip()
+        rows = [l.strip().split("|") for l in block("JOB_ROWS").splitlines()]
+        sha, slug = "b" * 40, "o/r"
+
+        def run(conclusion_of, macos_job):
+            with tempfile.TemporaryDirectory() as tmp:
+                t = Path(tmp)
+                api = t / "api"
+                def put(endpoint, body):
+                    f = api / (re.sub(r"[^A-Za-z0-9._/-]", "_", endpoint) + ".json")
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_text(body if isinstance(body, str) else json.dumps(body))
+                (t / "bin").mkdir()
+                shutil.copy(ROOT / ".github" / "ci" / "gh-standin.sh", t / "bin" / "gh")
+                (t / "bin" / "gh").chmod(0o755)
+                put(f"repos/{slug}/actions/runs?head_sha={sha}&per_page=100", {"workflow_runs": [{"id": 7, "path": ".github/workflows/gate.yml"}]})
+                put(f"repos/{slug}/actions/runs/7", {"path": ".github/workflows/gate.yml", "head_sha": sha, "event": "push",
+                    "referenced_workflows": [{"path": f"{slug}/.github/workflows/gate-jobs.yml@main", "ref": "refs/heads/main", "sha": "j1"}]})
+                put(f"repos/{slug}/commits?sha=main&path=.github/workflows/gate.yml&per_page=100", [{"sha": "m1"}])
+                put(f"repos/{slug}/contents/.github/workflows/gate.yml?ref=m1", {"sha": "b1"})
+                put(f"repos/{slug}/contents/.github/workflows/gate.yml?ref={sha}", {"sha": "b1"})
+                put(f"repos/{slug}/contents/.github/workflows/gate-jobs.yml?ref=j1", jobs_text)
+                put(f"repos/{slug}/contents/.github/workflows/gate-jobs.yml?ref=main", jobs_text)
+                jobs = [{"name": "gate / " + n, "run_attempt": 1, "conclusion": conclusion_of(n)} for n, _ in rows]
+                put(f"repos/{slug}/actions/runs/7/jobs?filter=all&per_page=100", {"jobs": [j for j in jobs if j["conclusion"]]})
+                put(f"repos/{slug}/commits/{sha}/statuses?per_page=100", [])
+                (t / "temp" / "gate-results").mkdir(parents=True)
+                env = dict(os.environ, PATH=f"{t / 'bin'}{os.pathsep}{os.environ['PATH']}", GH_STANDIN=str(api),
+                           GITHUB_REPOSITORY=slug, GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=sha,
+                           GITHUB_SERVER_URL="https://github.com", RUNNER_TEMP=str(t / "temp"), GATE_REPO="plugin",
+                           JOB_ROWS=block("JOB_ROWS"), REQUIRED_PARTS=block("REQUIRED_PARTS"), MACOS_JOB=macos_job)
+                done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+                stamp = [l for l in (api / "posted").read_text().splitlines() if "context=gate/plugin " in l + " "]
+                return done, stamp
+
+        no_mac = lambda n: None if n.startswith("macos-") else "success"
+        done, stamp = run(no_mac, "skipped")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(stamp), 1, stamp)
+        self.assertIn("state=pending", stamp[0])
+        done, stamp = run(no_mac, "success")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("state=failure", stamp[0])
+        done, stamp = run(lambda n: None if n.startswith("macos-") or n == "index" else "success", "skipped")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("state=failure", stamp[0])
+        self.assertIn("index-build", stamp[0])
+        done, stamp = run(lambda n: "success", "success")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("state=success", stamp[0])
+
     def test_the_windows_suites_fail_when_they_list_no_test(self):
         """Review 2: a listing that came back empty ran the suite whole, with no count to check; now the part fails."""
         text = (ROOT / "ci" / "windows-run.ps1").read_text()

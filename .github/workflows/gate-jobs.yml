@@ -334,22 +334,31 @@ jobs:
           pattern: bundle-*
           path: .bundles
       - name: tools/runtime_index.py over the bundles built in this run
+        env:
+          # skipped while the release Mac is not the gate's runner (vars.GATE_MACOS off): the two macOS bundles are then
+          # built by the Mac rows on that Mac (ci/run.sh macos-arm64, macos-x64), never as artifacts of this run
+          MACOS_JOB: ${{ needs.macos.result }}
         run: |
           # Each platform's bundle from its newest attempt in this run (a rerun of only the failed jobs leaves the other
-          # platforms' bundles in an earlier attempt), never from an attempt after this one.
-          mkdir -p ci/out/index/bundles; have=
+          # platforms' bundles in an earlier attempt), never from an attempt after this one. Every bundle the pool builds is
+          # required; the macOS ones too when the macos jobs ran in this run.
+          mkdir -p ci/out/index/bundles; have= missing= elsewhere=
           for pair in macos-arm64:darwin-arm64 macos-x64:darwin-x64 windows-x64:win32-x64 linux-x64:linux-x64 linux-arm64:linux-arm64; do
-            name=${pair%%:*} key=${pair#*:}
+            name=${pair%%:*} key=${pair#*:} found=
             for a in $(seq "$GITHUB_RUN_ATTEMPT" -1 1); do
               b=".bundles/bundle-$name-a$a"
               if ls "$b/"*"$key.manifest.json" >/dev/null 2>&1; then
-                ln -s "$PWD/$b" "ci/out/index/bundles/$key"; have="$have,$key"; echo "index: $key from attempt $a"; break
+                ln -s "$PWD/$b" "ci/out/index/bundles/$key"; have="$have,$key" found=1; echo "index: $key from attempt $a"; break
               fi
             done
+            [ -n "$found" ] && continue
+            case "$name" in macos-*) [ "${MACOS_JOB:-}" = skipped ] && { elsewhere="$elsewhere,$key"; continue; } ;; esac
+            missing="$missing,$key"
           done
           if [ -z "$have" ]; then rc=1; echo "index: no bundle" > ci/out/index/build.log; else
             if python3 tools/runtime_index.py ci/out/index/bundles --out ci/out/index --platforms "${have#,}" > ci/out/index/build.log 2>&1; then rc=0; else rc=1; fi
-            case "$have" in *darwin-arm64*darwin-x64*win32-x64*linux-x64*linux-arm64*) ;; *) echo "index: only ${have#,}: not all five platforms" >> ci/out/index/build.log; rc=1 ;; esac
+            [ -z "$elsewhere" ] || echo "index: ${elsewhere#,} from the Mac rows (ci/run.sh macos-arm64, macos-x64 on the release Mac), not this run" >> ci/out/index/build.log
+            [ -z "$missing" ] || { echo "index: no bundle for ${missing#,} in this run (only ${have#,})" >> ci/out/index/build.log; rc=1; }
           fi
           cat ci/out/index/build.log
           R="$RUNNER_TEMP/gate-results"; mkdir -p "$R"
@@ -383,6 +392,8 @@ jobs:
       - name: Each row from its job's conclusion, as commit statuses, then the stamp
         env:
           GH_TOKEN: ${{ github.token }}
+          # skipped while the release Mac is not the gate's runner (vars.GATE_MACOS off): its rows are run there
+          MACOS_JOB: ${{ needs.macos.result }}
         run: |
           # Only this job posts statuses, on the controller, and it runs no code of the commit (no checkout). A row's
           # result is its job's conclusion in this run (the job's newest attempt), as GitHub Actions records it, through
@@ -505,6 +516,12 @@ jobs:
               [ "$(printf '%s\n' "$all" | awk -F'\t' -v p="$part" '$1 == p { print $2 }')" = success ] || missing="$missing $part"
             done
             if [ -n "$marks" ]; then post "gate/$GATE_REPO" failure "NOT green: test failures at ${GITHUB_SHA:0:12} (${marks% }): fix them in a new commit"
+            elif [ "${MACOS_JOB:-}" = skipped ] && [ -n "$missing" ] && [ -z "$(printf '%s\n' $missing | grep -v '^macos-')" ]; then
+              # Only the macOS rows are missing, and this run had no macOS jobs: they are the release Mac's own rows
+              # (ci/run.sh macos-arm64, macos-x64 there; ci/run.sh require stamps the commit from both). Not a failure of
+              # this run: the stamp waits for them.
+              post "gate/$GATE_REPO" pending "every row but the macOS ones green at ${GITHUB_SHA:0:12}: the macOS rows run on the release Mac"
+              exit $unposted
             else post "gate/$GATE_REPO" failure "NOT green at ${GITHUB_SHA:0:12}: no successful job for${missing:- a part (the run is not the gate at main)}"; fi
             exit 1
           fi
