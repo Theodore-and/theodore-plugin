@@ -176,31 +176,36 @@ if errorlevel 1 goto :connector_required
 :start_job
 if not exist "%HOME_DIR%\logs" mkdir "%HOME_DIR%\logs" 2>nul
 rem The job must not inherit this command's output: a caller that reads to the end of our output (every assistant
-rem does) would otherwise wait for the whole download. "start /b" passes every inheritable handle on. PowerShell's
-rem Start-Process goes through ShellExecute, which passes none; where PowerShell is missing or blocked, WMI creates
-rem the process (it inherits nothing either, and not our environment, so the home goes as an argument, by its short
-rem name). Where neither works, setup runs in the foreground of this call, said in one line first: never "start /b",
-rem whose job would inherit our output and hold the caller until the download ends without saying so.
+rem does) would otherwise wait for the whole download. "start /b" passes every inheritable handle on, and so does any
+rem CreateProcess .NET makes (UseShellExecute false, CreateNoWindow included); ShellExecute passes none. And it must
+rem open no window: a console program started by ShellExecute, even Hidden, is shown by Windows Terminal where it is the
+rem default terminal (rig, 8 Dec). So the job is conhost.exe --headless (no window, no console of its own to hand to a
+rem terminal) running cmd, started by ShellExecute (.NET's, not the Start-Process cmdlet: a module's cmdlet in a new
+rem profile first scans every installed module, 25 s on GitHub's hosted Windows). cmd reads the command from
+rem THEODORE_JOB_RUN, so no path passes through conhost's or cmd's quoting. Where PowerShell is missing or blocked,
+rem WMI creates the same conhost (it inherits nothing either, and not our environment, so the home goes as an
+rem argument, by its short name). Where neither works, setup runs in the foreground of this call, said in one line
+rem first: never "start /b", whose job would inherit our output and hold the caller until the download ends.
 rem THEODORE_TEST_STARTER=wmic skips PowerShell and =none skips both, for the tests.
 set "THEODORE_JOB_LAUNCHER=%LAUNCHER%"
 set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if /i "%THEODORE_TEST_STARTER%"=="wmic" goto :start_wmic
 if /i "%THEODORE_TEST_STARTER%"=="none" goto :start_foreground
 if not exist "%PWSH%" goto :start_wmic
-rem .NET's ShellExecute (what Start-Process calls), not the cmdlet: a module's cmdlet in a profile whose PowerShell module
-rem cache is empty (a new Windows profile) first scans every installed module, 25 s on GitHub's hosted Windows (8 Dec).
-"%PWSH%" -NoProfile -NonInteractive -Command "$s = [Diagnostics.ProcessStartInfo]::new($env:THEODORE_JOB_LAUNCHER, '__bootstrap'); $s.UseShellExecute = $true; $s.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden; $null = [Diagnostics.Process]::Start($s)" <nul >nul 2>&1
+if not exist "%SYS32%\conhost.exe" goto :start_foreground
+"%PWSH%" -NoProfile -NonInteractive -Command "$d = [Environment]::SystemDirectory; [Environment]::SetEnvironmentVariable('THEODORE_JOB_RUN', [string][char]34 + $env:THEODORE_JOB_LAUNCHER + [string][char]34 + ' __bootstrap'); $s = [Diagnostics.ProcessStartInfo]::new([IO.Path]::Combine($d, 'conhost.exe'), ('--headless ' + [IO.Path]::Combine($d, 'cmd.exe') + ' /d /c %%THEODORE_JOB_RUN%%')); $s.UseShellExecute = $true; $null = [Diagnostics.Process]::Start($s)" <nul >nul 2>&1
 if not errorlevel 1 goto :started
 :start_wmic
 set "WMIC=%SYS32%\wbem\WMIC.exe"
 if not exist "%WMIC%" goto :start_foreground
+if not exist "%SYS32%\conhost.exe" goto :start_foreground
 set "SHORT_L="
 set "SHORT_H="
 for %%I in ("%LAUNCHER%") do set "SHORT_L=%%~sI"
 for %%I in ("%HOME_DIR%") do set "SHORT_H=%%~sI"
 if not "%SHORT_L: =%"=="%SHORT_L%" goto :start_foreground
 if not "%SHORT_H: =%"=="%SHORT_H%" goto :start_foreground
-"%WMIC%" process call create "cmd.exe /d /c %SHORT_L% __bootstrap %SHORT_H%" 2>nul | "%SYS32%\findstr.exe" /c:"ReturnValue = 0" >nul 2>&1 || goto :start_foreground
+"%WMIC%" process call create "conhost.exe --headless cmd.exe /d /c %SHORT_L% __bootstrap %SHORT_H%" 2>nul | "%SYS32%\findstr.exe" /c:"ReturnValue = 0" >nul 2>&1 || goto :start_foreground
 rem Proof that the job really started (it holds job.lock open); otherwise the plain start below.
 set /a WMI_WAIT=0
 :wmic_wait
@@ -553,7 +558,7 @@ rem A fixed command dot-sources the helper in memory, including on Windows with 
 set "PX_RUNNER=$ErrorActionPreference='Stop'; $lines=[IO.File]::ReadAllLines($env:SELF); $name=$env:PX_HELPER+'.ps1';"
 set "PX_RUNNER=%PX_RUNNER% $first=[Array]::IndexOf($lines,('rem --- begin '+$name+' ---')); $last=[Array]::IndexOf($lines,('rem --- end '+$name+' ---')); if($first -lt 0 -or $last -le ($first+1)){throw 'Missing proxy helper'};"
 set "PX_RUNNER=%PX_RUNNER% $ms=if($env:PX_HELPER -eq 'proxy-resolve'){8500}else{[int]$env:PX_LIMIT*1000+1000}; $q=[char]34;"
-set "PX_RUNNER=%PX_RUNNER% $i=[Diagnostics.ProcessStartInfo]::new($env:PWSH,('-NoLogo -NoProfile -NonInteractive -Command '+$q+'. ([ScriptBlock]::Create($env:PX_CODE))'+$q)); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true;"
+set "PX_RUNNER=%PX_RUNNER% $i=[Diagnostics.ProcessStartInfo]::new($env:PWSH,('-NoLogo -NoProfile -NonInteractive -Command '+$q+'. ([ScriptBlock]::Create($env:PX_CODE))'+$q)); $i.UseShellExecute=$false; $i.CreateNoWindow=$true; $i.RedirectStandardOutput=$true;"
 set "PX_RUNNER=%PX_RUNNER% $env:PX_CODE=[string]::Join([string][char]10,[string[]]$lines[($first+1)..($last-1)])+[char]10;"
 set "PX_RUNNER=%PX_RUNNER% $p=[Diagnostics.Process]::Start($i); $out=$p.StandardOutput.ReadToEndAsync(); $rc=28; try { if($p.WaitForExit($ms)){ $rc=$p.ExitCode; [Console]::Write($out.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $rc"
 exit /b 0

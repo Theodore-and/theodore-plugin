@@ -194,39 +194,45 @@ function Exit-FsAdopt([int]$code) { # write the hand-over file (the messages rea
     exit $code
 }
 
+# Every program this text starts is cmd running the launcher inside conhost.exe --headless, started by ShellExecute:
+# ShellExecute passes on no handle of this session (the host's input and output; any CreateProcess .NET makes,
+# CreateNoWindow included, passes every inheritable handle on), and a headless conhost opens no window and has no
+# console of its own to hand to Windows Terminal (a console program started by ShellExecute, even Hidden, is shown by
+# Windows Terminal where it is the default terminal: rig, 8 Dec). cmd reads its command from THEODORE_FS_RUN, so no
+# path passes through conhost's or cmd's quoting; the environment is this session's, which ShellExecute passes on.
+function Start-FsHeadless([string]$run) { # the started conhost (a Process), or $null where there is none
+    $conhost = Get-FsPath ([Environment]::SystemDirectory) 'conhost.exe'
+    if (-not [IO.File]::Exists($conhost)) { return $null }
+    [Environment]::SetEnvironmentVariable('THEODORE_BOOTSTRAP_WAIT', '0')
+    [Environment]::SetEnvironmentVariable('THEODORE_FS_RUN', $run)
+    $start = [Diagnostics.ProcessStartInfo]::new($conhost, ('--headless ' + (Get-FsPath ([Environment]::SystemDirectory) 'cmd.exe') + ' /d /c %THEODORE_FS_RUN%'))
+    $start.UseShellExecute = $true
+    return [Diagnostics.Process]::Start($start)
+}
+
 $script:fsSetupStarted = $false
-function Start-FsSetup { # the launcher's own set-up, detached: ShellExecute passes on no handle of this session
+function Start-FsSetup { # the launcher's own set-up, detached
     if ($script:fsSetupStarted) { return }
     $script:fsSetupStarted = $true
     try {
-        [Environment]::SetEnvironmentVariable('THEODORE_BOOTSTRAP_WAIT', '0')
-        $start = [Diagnostics.ProcessStartInfo]::new($fsLauncher, 'setup --wait 1')
-        $start.UseShellExecute = $true          # as Start-Process does: ShellExecute, no handle inherited
-        $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
-        $null = [Diagnostics.Process]::Start($start)
+        $process = Start-FsHeadless ('"' + $fsLauncher + '" setup --wait 1 <nul >nul 2>&1')
+        if ($null -eq $process) { Write-FsLog 'set-up not started here: no conhost.exe (the status call starts it)' } else { $process.Dispose() }
     } catch { Write-FsLog "set-up not started: $($_.Exception.GetType().Name)" }
 }
 
 function Get-FsSetupStatus { # the launcher's three-line status of the set-up, at once (its job is already running)
-    $env:THEODORE_BOOTSTRAP_WAIT = '0'
-    $info = [System.Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = Get-FsPath $env:SystemRoot 'System32\cmd.exe'
-    $info.Arguments = '/d /c ""' + $fsLauncher + '" setup --wait 1"'
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardInput = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $info.StandardOutputEncoding = $utf8
-    $info.StandardErrorEncoding = $utf8
-    $process = [Diagnostics.Process]::Start($info)
+    $file = $fsAdopt + '.status'
+    try { [IO.File]::Delete($file) } catch { }
+    $process = Start-FsHeadless ('"' + $fsLauncher + '" setup --wait 1 <nul >"' + $file + '" 2>&1')
+    if ($null -eq $process) { return '' }
     try {
-        $process.StandardInput.Close()
-        $out = $process.StandardOutput.ReadToEndAsync()
-        $err = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit(8000)) { try { $process.Kill() } catch { }; return '' }      # at most 8 s
-        return ($out.Result + $err.Result)
-    } finally { $process.Dispose() }
+        if (-not [IO.File]::Exists($file)) { return '' }
+        return [IO.File]::ReadAllText($file)
+    } finally {
+        $process.Dispose()
+        try { [IO.File]::Delete($file) } catch { }
+    }
 }
 
 $script:fsLastStatus = [DateTime]::MinValue
