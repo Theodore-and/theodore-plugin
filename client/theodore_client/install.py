@@ -1287,11 +1287,32 @@ def start_plugin_update() -> bool:
         return False
 
 
+# A copy claude.ai synced into Claude Code from the person's Claude account follows claude.ai's copy of Theodore's
+# marketplace, which claude.ai refreshes only when that marketplace syncs: "Check for updates" (or "Sync automatically")
+# for a marketplace the person added, "Re-sync" by an admin for one their organisation added (code.claude.com/docs/en/
+# plugins/loading.md "Synced plugins"; claude.com/docs/plugins/overview.md "Get updates"; claude.com/docs/plugins/
+# admin.md). `claude plugin update` cannot reach it, so no command is named for it.
+ACCOUNT_MARKETPLACE_UPDATE = "Customize > Plugins > Add plugin > Manage marketplaces > theodore-plugin > ... > Check for updates"
+ORG_MARKETPLACE_UPDATE = ("ask your Claude organisation's admin to re-sync Theodore's marketplace (Organization settings > "
+                          "Plugins & skills > Marketplaces > theodore-plugin > ... > Re-sync)")
+
+
+def synced_update_action(row: dict | None, then: str = "then start a new session") -> str:
+    """The step that brings a copy synced from claude.ai up to date, by who added its marketplace (the bucket's row:
+    marketplaceKind "account_marketplace" for the person's own; any other kind is their organisation's)."""
+    kind = str((row or {}).get("marketplaceKind") or "account_marketplace")
+    if kind != "account_marketplace":
+        return f"{ORG_MARKETPLACE_UPDATE}, {then}"
+    return f"in Claude (claude.ai or the Claude app): {ACCOUNT_MARKETPLACE_UPDATE}, {then}"
+
+
 def plugin_update_action(host: str | None = None) -> str:
     host = host or core.host_name()
     if host == "claude-web":
-        return ("in Claude: Customize > Plugins > Add plugin > Manage marketplaces > theodore-plugin > ... > Check for updates, "
-                "then start a new chat")
+        return f"in Claude: {ACCOUNT_MARKETPLACE_UPDATE}, then start a new chat"
+    synced = core.synced_copy()
+    if synced is not None:              # Claude Code (or any assistant) running the account's copy: no command reaches it
+        return synced_update_action(synced)
     if host == "claude-code":
         return "in Claude Code: run `claude plugin update theodore@theodore` (or /plugin > Marketplaces > theodore > Update), then start a new session"
     if host in ("codex", "chatgpt"):
@@ -1343,6 +1364,13 @@ def plugin_too_old(shim_min) -> Status:
                       "a new session once Claude has updated the plugin.",
                       "Theodore's plugin needs an update, which Claude installs by itself. Please try again in a new session a "
                       "little later.")
+    synced = core.synced_copy()
+    if synced is not None:              # `claude plugin update` cannot reach a copy synced from claude.ai
+        return Status("UPDATE_REQUIRED", f"the Theodore plugin {shim} is older than the minimum {shim_min}; this copy is synced "
+                                         "from the user's Claude account, which only claude.ai updates.",
+                      f"do not run claude plugin update. Tell the user the one step: {synced_update_action(synced)}; "
+                      "then run the same command again.",
+                      f"Theodore's plugin needs an update: {synced_update_action(synced)}.")
     return Status("UPDATE_REQUIRED", f"the Theodore plugin {shim} is older than the minimum {shim_min}.",
                   "update the plugin in the assistant (Claude Code: claude plugin update theodore@theodore; Codex: codex plugin marketplace upgrade theodore), start a new session, then run the same command again.",
                   "The Theodore plugin needs an update. I am updating it; a new session may be needed.")
