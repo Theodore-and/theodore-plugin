@@ -1,12 +1,10 @@
 # Changes
 
-## 0.5.36
+## 0.5.37
 
 - In the Claude app's chats and Cowork, a command no longer fails now and then with "not signed in" while another
   command is running.
 - After a slow first start, Theodore's background service starts again at once instead of after ten minutes.
-- On Windows without Git, a plugin added first now fetches the Git Bash that Claude Code needs, so Claude Code no
-  longer blocks Theodore's skills in every session.
 - Set-up inside a conversation (the Code tab, Claude Code, Codex) gives the link to add Theodore in Claude instead of
   opening Claude's add window over the session.
 - The link to add Theodore in Claude now says to quit and reopen the Claude app if it is open, so new Cowork sessions
