@@ -185,7 +185,7 @@ jobs:
         if: startsWith(github.ref, 'refs/heads/release/') && vars.GATE_FREEZE != 'off'
         env:
           GH_TOKEN: ${{ github.token }}
-          GR_MAIN_REF: gate/ci-fast/plugin-1
+          GR_MAIN_REF: gate/ci-fast/plugin-2
           GR_REUSE_RUNS: "30"
           BRANCH: ${{ github.ref_name }}
         run: |
@@ -206,7 +206,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          GR_MAIN_REF: gate/ci-fast/plugin-1
+          GR_MAIN_REF: gate/ci-fast/plugin-2
           GR_REUSE_RUNS: "30"
           # "off": no row is reused, every job runs
           GATE_REUSE: ${{ vars.GATE_REUSE }}
@@ -826,7 +826,7 @@ jobs:
       - name: Each row from its job's conclusion, as commit statuses, then the stamp
         env:
           GH_TOKEN: ${{ github.token }}
-          GR_MAIN_REF: gate/ci-fast/plugin-1
+          GR_MAIN_REF: gate/ci-fast/plugin-2
           GR_REUSE_RUNS: "30"
           # "off": no row is reused (gate_reused)
           GATE_REUSE: ${{ vars.GATE_REUSE }}
@@ -1126,7 +1126,7 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-          GR_MAIN_REF: gate/ci-fast/plugin-1
+          GR_MAIN_REF: gate/ci-fast/plugin-2
           GR_REUSE_RUNS: "30"
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
