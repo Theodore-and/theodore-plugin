@@ -1243,6 +1243,11 @@ def setup_job() -> int:
     try:
         install.install_runtime(job)
         install.compile_client()        # the service's modules too, before the first command ever loads them
+        # The runtime is ready: begin what set-up needs beside it, PortableGit where Claude Code finds no Git Bash
+        # (resume_background). Not before: begun at set-up's start, its 60 MB download ran beside the runtime's and the
+        # sign-in link came ~49 s later (Windows rig 3, 0.5.36). The install page's installer also starts it; a
+        # plugin-first set-up has only this, and the service's guide as the fallback.
+        resume_background()
         account.import_pending_activation()
         if credentials.load():
             try:
@@ -2138,8 +2143,9 @@ def tools(name: str, background: bool, as_job: bool, if_needed: bool = False) ->
         raise core.usage(f"unknown tool '{name}'. The tool is: git.")
     if background and not as_job and (not if_needed or needs_git_bash()):
         job = Job("git")
-        if not job.alive():
-            job.spawn(["tools", "install", "git", *(["--if-needed"] if if_needed else []), "--job"])
+        with core.lock("job-git"):          # decided and spawned as one step: two callers at once begin one job
+            if not job.alive():
+                job.spawn(["tools", "install", "git", *(["--if-needed"] if if_needed else []), "--job"])
         return core.emit(Status("OK", "Git Bash is downloading in the background.", "continue.", "Git Bash is downloading."))
     return _tools_git(if_needed, as_job)
 
@@ -2240,8 +2246,13 @@ def ensure_hosts() -> None:
 # Downloads in the background that stopped before they finished (the computer slept, the user signed out, the process
 # was killed) are started again by the next guide, skill or doctor, as the asset packs are (0.3.3): PortableGit
 # here; the runtime and the first engine by the setup job, which every command restarts when it is not
-# running. Only a fetch that was started and did not finish: one that never started is not begun here. A failure that
-# needs the user (a proxy sign-in, TLS inspection, a full disk, a refusal) is not retried; doctor names it.
+# running. PortableGit is also begun here when it never started (no record at all) and Claude Code still finds no Git
+# Bash: only the install page's installer starts it, and a plugin-first set-up never runs that (Windows rig 3, 8 Dec
+# 2026: no Git, plugin added first, Claude Code's hooks failed in every session and blocked the Skill call). A failure
+# that needs the user (a proxy sign-in, TLS inspection, a full disk, a refusal) is not retried; doctor names it. A
+# record that is there but cannot be read (Windows: held by its writer or a scan) is left alone: read as "never
+# started", it began a second extractor 14 s after the first had failed (rig 3, 0.5.36). Each row is decided and
+# spawned under the job's lock, so two callers at once begin one job.
 def resume_background() -> list[str]:
     """Restart each unfinished background fetch (see above). Returns what was started. Never fails the command."""
     started: list[str] = []
@@ -2250,21 +2261,38 @@ def resume_background() -> list[str]:
                 ("git", ["tools", "install", "git", "--if-needed", "--job"],
                  lambda: install.theodore_git_bash() or not needs_git_bash()),):     # the comma: a tuple of rows
             job = Job(name)
-            state = job.read()
-            if not state or state.get("done") or job.alive():
-                continue
-            if present():
-                job.clear()
-                continue
-            if state.get("failed") and not install.resumable_failure(state):
-                continue
-            job.spawn(argv)
-            core.log(f"resumed the {name} download that had not finished")
-            started.append(name)
+            try:
+                with core.lock(f"job-{name}", timeout=5.0):
+                    if _resume_row(job, argv, present):
+                        started.append(name)
+            except Status as status_:
+                if not core.lock_busy(status_):     # another process is deciding it now
+                    raise
     except Exception as exc:  # a convenience: never the reason a guide or doctor fails
         core.log(f"resume: not started ({exc.__class__.__name__}: {exc})")
         faults.job_failed("resume", exc)
     return started
+
+
+def _resume_row(job: Job, argv: list[str], present) -> bool:
+    """Begin or restart one background fetch when it needs it (resume_background, under the job's lock)."""
+    if not job.path.exists():
+        if present():
+            return False
+        job.spawn(argv)
+        core.log(f"started the {job.name} download, which had never started")
+        return True
+    state = job._state()
+    if not state or state.get("done") or job.alive():       # held, unreadable, finished or running: left alone
+        return False
+    if present():
+        job.clear()
+        return False
+    if state.get("failed") and not install.resumable_failure(state):
+        return False
+    job.spawn(argv)
+    core.log(f"resumed the {job.name} download that had not finished")
+    return True
 
 
 # --- the installer's plugin step ----------------------------------------------------------------------------------------

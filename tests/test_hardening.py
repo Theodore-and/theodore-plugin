@@ -810,72 +810,288 @@ class ResumeGitDownload(unittest.TestCase):
             log = (core.home().logs / "client.log").read_text(encoding="utf-8") if (core.home().logs / "client.log").exists() else ""
             self.assertNotIn("resume: not started", log)
 
+    def test_a_git_download_that_never_started_is_begun_when_claude_code_needs_it(self):
+        """Windows rig 3, 8 Dec 2026: no Git, the plugin added first (no install page, so nothing started the fetch):
+        Claude Code's hooks failed in every session and blocked the Skill call. The next guide, skill or doctor begins it."""
+        from theodore_client import commands, install
+        with client_home(), mock.patch.object(commands, "needs_git_bash", return_value=True), \
+                mock.patch.object(install, "theodore_git_bash", return_value=None), \
+                mock.patch.object(install.Job, "spawn") as spawn, mock.patch.object(install.Job, "alive", return_value=False):
+            self.assertEqual(commands.resume_background(), ["git"])
+            spawn.assert_called_once_with(["tools", "install", "git", "--if-needed", "--job"])
 
-class PortableGitOpensNoWindow(unittest.TestCase):
-    """PortableGit's self-extractor runs its RunProgram after unpacking: git-bash.exe --needs-console --hide
-    post-install.bat, a new console (CREATE_NEW_CONSOLE) asked to hide, which Windows Terminal shows where it is the
-    default terminal, and the extractor's own progress dialog besides (a Windows 11 install, 8 Dec 2026: terminals
-    opened one after another during set-up). The extractor is told to unpack only (-nr), silently (-gm2), and Theodore
-    runs post-install.bat itself in cmd, in the job's hidden console (CREATE_NO_WINDOW)."""
+    def test_a_plugin_first_set_up_begins_it_once_the_runtime_is_ready(self):
+        """Windows rig 3, 0.5.36 (8 Dec 2026): begun at the start of set-up, the 60 MB download ran beside the runtime's
+        and the sign-in link came ~49 s later. It is begun once the runtime is installed and compiled."""
+        from theodore_client import commands, credentials, install
+        order = []
+        with client_home(), mock.patch.object(commands, "needs_git_bash", return_value=True), \
+                mock.patch.object(install, "theodore_git_bash", return_value=None), \
+                mock.patch.object(install.Job, "spawn", side_effect=lambda argv, **k: order.append(argv[:3])), \
+                mock.patch.object(install, "install_runtime", side_effect=lambda job: order.append("runtime")), \
+                mock.patch.object(install, "compile_client", side_effect=lambda: order.append("compiled")), \
+                mock.patch.object(credentials, "load", return_value=None):
+            self.assertEqual(commands.setup_job(), 0)
+        self.assertEqual(order, ["runtime", "compiled", ["tools", "install", "git"]])
 
-    def test_the_self_extractor_only_unpacks_and_post_install_runs_windowless(self):
+    def test_the_services_guide_begins_it_at_most_once_in_ten_minutes(self):
+        from theodore_client import commands
+        from theodore_client.service import texts
+        with mock.patch.object(commands, "resume_background") as resume, mock.patch.object(texts, "_RESUMED_AT", [0.0]):
+            texts._resume_background()
+            texts._resume_background()
+            self.assertEqual(resume.call_count, 1)
+            with mock.patch.object(texts.time, "monotonic", return_value=texts.time.monotonic() + texts.RESUME_EVERY_S + 1):
+                texts._resume_background()
+            self.assertEqual(resume.call_count, 2)
+        with mock.patch.object(commands, "resume_background", side_effect=RuntimeError("boom")), \
+                mock.patch.object(texts, "_RESUMED_AT", [0.0]):
+            texts._resume_background()          # never fails the guide
+        self.assertIn("_resume_background()", Path(texts.__file__).read_text(encoding="utf-8").split("def guide(", 1)[1][:800])
+
+    def test_nothing_is_begun_on_a_windows_computer_that_has_git_bash_or_no_claude_code(self):
+        from theodore_client import commands, install
+        for case, claude, bash in (("Claude Code finds a Git Bash", r"C:\claude.exe", r"C:\Git\bin\bash.exe"),
+                                   ("no Claude Code here", None, None)):
+            with self.subTest(case), client_home(), mock.patch.object(core, "IS_WINDOWS", True), \
+                    mock.patch.object(core, "host_executable", return_value=claude), \
+                    mock.patch.object(commands, "claude_git_bash", return_value=bash), \
+                    mock.patch.object(install, "theodore_git_bash", return_value=None), \
+                    mock.patch.object(install.Job, "spawn", side_effect=AssertionError("nothing to begin")):
+                self.assertFalse(commands.needs_git_bash())
+                self.assertEqual(commands.resume_background(), [])
+                self.assertEqual(install.Job("git").read(), {})
+
+    def test_a_failed_or_unreadable_job_is_not_begun_again_behind_the_users_back(self):
+        """Windows rig 3, 0.5.36 (8 Dec 2026): a second extractor, its dialog showing, started 14 s after the git job had
+        failed. A failure that needs the user (here DISK) is left for doctor to name; a record that is there but cannot be
+        read (Windows: held by its writer or a scan) is a job, not one that never started. Neither the set-up job nor the
+        service's guide begins another."""
+        from theodore_client import commands, credentials, install
+        from theodore_client.service import texts
+        cases = (("failed DISK", lambda job: job.update(pid=0, started=1, failed={"cause": "DISK", "detail": "x"})),
+                 ("failed NETWORK a moment ago", lambda job: job.update(pid=0, failed={"cause": "NETWORK", "detail": "x"})),
+                 ("a record that is not JSON", lambda job: (job.path.parent.mkdir(parents=True, exist_ok=True),
+                                                            job.path.write_text("{", encoding="utf-8"))),
+                 ("a record held by another process", lambda job: job.update(pid=0, phase="downloading")))
+        for case, make in cases:
+            with self.subTest(case), client_home(), mock.patch.object(commands, "needs_git_bash", return_value=True), \
+                    mock.patch.object(install, "theodore_git_bash", return_value=None), \
+                    mock.patch.object(install.Job, "spawn") as spawn, \
+                    mock.patch.object(install, "install_runtime"), mock.patch.object(install, "compile_client"), \
+                    mock.patch.object(credentials, "load", return_value=None), mock.patch.object(texts, "_RESUMED_AT", [0.0]):
+                make(install.Job("git"))
+                held = mock.patch.object(core, "read_json", return_value={}) if "held" in case else contextlib.nullcontext()
+                held_state = mock.patch.object(install.Job, "_state", return_value=None) if "held" in case else contextlib.nullcontext()
+                with held, held_state, mock.patch.object(install.Job, "alive", return_value=False):
+                    self.assertEqual(commands.resume_background(), [])
+                    self.assertEqual(commands.setup_job(), 0)
+                    texts._resume_background()
+                spawn.assert_not_called()
+
+
+def _sfx_argv(command) -> list[str]:
+    """The arguments PortableGit's self-extractor sees: a list is joined as Windows joins it (list2cmdline), then split
+    as its command line is (quotes group and are dropped; enough for these paths, none ends in a backslash)."""
+    line = command if isinstance(command, str) else subprocess.list2cmdline([str(c) for c in command])
+    args, current, quoted, started = [], "", False, False
+    for ch in line:
+        if ch == '"':
+            quoted, started = not quoted, True
+        elif ch in " \t" and not quoted:
+            if current or started:
+                args.append(current)
+            current, started = "", False
+        else:
+            current += ch
+    if current or started:
+        args.append(current)
+    return args
+
+
+def portable_git_sfx(command) -> Path:
+    """A stand-in for PortableGit's self-extractor as it was measured on a real Windows (windows-latest, 8 Dec 2026,
+    the pinned 2.56.0.4): a "7z Setup SFX" (7zS.sfx) that reads -y and -o<folder> in order and stops at the first
+    switch it does not know (-gm2, -nr, -InstallPath=...): with no -o read, it unpacks to its config's InstallPath,
+    %%S\\PortableGit, beside the archive. Then its RunProgram runs post-install.bat, which deletes itself. Returns the
+    folder it unpacked to."""
+    argv = _sfx_argv(command)
+    archive = Path(argv[0])
+    target = archive.parent / "PortableGit"
+    for arg in argv[1:]:
+        if arg == "-y":
+            continue
+        if arg.startswith("-o") and len(arg) > 2:
+            target = Path(arg[2:])
+            continue
+        break
+    (target / "bin").mkdir(parents=True, exist_ok=True)
+    (target / "bin" / "bash.exe").write_bytes(b"bash")
+    return target
+
+
+class _StartupInfo:
+    """subprocess.STARTUPINFO's shape, for a test run on a computer other than Windows."""
+
+    def __init__(self):
+        self.dwFlags, self.wShowWindow = 0, 0
+
+
+@contextlib.contextmanager
+def portable_git_install(run):
+    """install.install_git on a stand-in Windows: the pinned file "downloads", and every process goes to `run`."""
+    from theodore_client import install
+    pin = {"version": "2.56.0.windows.4", "url": "https://github.example.test/PortableGit-2.56.0.4-64-bit.7z.exe",
+           "sha256": "0" * 64, "size": 10}
+
+    def download(url, path, **kwargs):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_bytes(b"sfx")
+
+    with client_home() as home, mock.patch.object(install, "IS_WINDOWS", True), \
+            mock.patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}), \
+            mock.patch.object(install, "git_pin", return_value=pin), \
+            mock.patch.object(install.api, "download", side_effect=download), \
+            mock.patch.object(install.subprocess, "STARTUPINFO", _StartupInfo, create=True), \
+            mock.patch.object(install.subprocess, "run", side_effect=run):
+        yield home
+
+
+class PortableGitUnpack(unittest.TestCase):
+    """PortableGit's self-extractor, as a real Windows runs it (portable_git_sfx). Windows rig 3, 0.5.36 (8 Dec 2026):
+    `-y -gm2 -nr -o<folder>` stopped reading at -gm2, so it unpacked beside the archive (staging\PortableGit), the job
+    failed "unpacked but bin\bash.exe is missing" and tools\ stayed empty; and its "N% Please, wait..." dialog showed,
+    -gm2 hiding nothing. It is now given only the switches it reads, and started hidden (SW_HIDE)."""
+
+    def test_the_unpack_lands_in_theodores_tools_folder(self):
         from theodore_client import install
-        pin = {"version": "2.56.0.windows.4", "url": "https://github.example.test/PortableGit-2.56.0.4-64-bit.7z.exe",
-               "sha256": "0" * 64, "size": 10}
+        unpacked = []
+
+        def run(command, **kwargs):
+            if _sfx_argv(command)[0].endswith(".7z.exe"):
+                unpacked.append(portable_git_sfx(command))
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with portable_git_install(run) as home:
+            bash = install.install_git()
+            self.assertEqual(bash, home / "tools" / "git" / "bin" / "bash.exe")
+            self.assertTrue(bash.is_file())
+            self.assertEqual(install.core.read_text(home / "tools" / "git" / ".version"), "2.56.0.windows.4")
+            self.assertEqual(unpacked, [home / "tools" / "git.partial"], "the extractor was given the folder it reads")
+            self.assertFalse((home / "staging" / "PortableGit").exists(), "nothing unpacked beside the archive")
+
+    def test_the_extractor_reads_every_switch_it_is_given(self):
+        """Only -y and -o: a switch it does not know ends its reading, and every one after it is lost."""
+        from theodore_client import install
+        seen = []
+
+        def run(command, **kwargs):
+            argv = _sfx_argv(command)
+            if argv[0].endswith(".7z.exe"):
+                seen.append(argv[1:])
+                portable_git_sfx(command)
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with portable_git_install(run) as home:
+            install.install_git()
+        self.assertEqual(len(seen), 1, seen)
+        for arg in seen[0]:
+            self.assertTrue(arg == "-y" or arg.startswith("-o"), f"{arg!r}: the extractor stops reading there")
+        self.assertEqual(seen[0][0], f"-o{home / 'tools' / 'git.partial'}",
+                         "the folder first: the extractor stops reading switches at the first it does not know (-gm2)")
+
+    def test_a_folder_with_a_space_is_one_argument(self):
+        from theodore_client import install
+
+        def run(command, **kwargs):
+            if _sfx_argv(command)[0].endswith(".7z.exe"):
+                portable_git_sfx(command)
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with portable_git_install(run) as home:
+            spaced = home / "First Last"
+            shutil.copytree(home / "bin", spaced / "bin")
+            with mock.patch.object(install.core, "home", return_value=install.core.Home(spaced)):
+                self.assertEqual(install.install_git(), spaced / "tools" / "git" / "bin" / "bash.exe")
+
+    def test_the_extractor_is_started_hidden(self):
+        """CREATE_NO_WINDOW hides a console only: the extractor is a windowed program, and its progress dialog showed
+        until it was started with SW_HIDE (measured: no visible window at all then)."""
+        from theodore_client import install
+        started = []
+
+        def run(command, **kwargs):
+            if _sfx_argv(command)[0].endswith(".7z.exe"):
+                started.append(kwargs)
+                portable_git_sfx(command)
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with portable_git_install(run):
+            install.install_git()
+        self.assertEqual(len(started), 1)
+        kwargs = started[0]
+        self.assertEqual(kwargs.get("creationflags", 0) & 0x08000000, 0x08000000)
+        info = kwargs.get("startupinfo")
+        self.assertIsNotNone(info, "started with a STARTUPINFO")
+        self.assertEqual(info.dwFlags & 0x1, 0x1, "STARTF_USESHOWWINDOW")
+        self.assertEqual(info.wShowWindow, 0, "SW_HIDE")
+        self.assertIs(kwargs.get("stdin"), subprocess.DEVNULL)
+
+    def test_one_unpack_at_a_time_and_a_second_run_uses_the_first(self):
+        """Two runs at once (a background job and a `tools install git`, or two jobs): one unpacks, the other waits for
+        it and returns its Git Bash; never two extractors side by side."""
+        import threading
+        import time as time_
+        from theodore_client import install
+        calls, running, most, results = [], [0], [0], []
+        guard = threading.Lock()
+
+        def run(command, **kwargs):
+            if _sfx_argv(command)[0].endswith(".7z.exe"):
+                with guard:
+                    calls.append(1)
+                    running[0] += 1
+                    most[0] = max(most[0], running[0])
+                time_.sleep(0.3)
+                portable_git_sfx(command)
+                with guard:
+                    running[0] -= 1
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        def install_once():
+            try:
+                results.append(install.install_git())
+            except BaseException as exc:      # recorded, so the test names it
+                results.append(exc)
+
+        with portable_git_install(run) as home:
+            threads = [threading.Thread(target=install_once) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual(results, [home / "tools" / "git" / "bin" / "bash.exe"] * 2)
+        self.assertEqual((len(calls), most[0]), (1, 1))
+
+    def test_post_install_left_behind_runs_windowless_and_a_failure_keeps_git_bash(self):
+        """The extractor's RunProgram runs post-install.bat (which deletes itself). Were it left behind, cmd runs it in a
+        hidden console; a failure there is logged and Git Bash is kept."""
+        from theodore_client import install
         calls = []
 
         def run(command, **kwargs):
-            calls.append((list(command), kwargs))
-            if command[0].endswith(".7z.exe"):
-                target = Path(next(a for a in command if a.startswith("-o"))[2:])
-                (target / "bin").mkdir(parents=True)
-                (target / "bin" / "bash.exe").write_bytes(b"bash")
-                (target / "post-install.bat").write_text("@exit /b 0\r\n")
-            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
-
-        with client_home() as home, mock.patch.object(install, "IS_WINDOWS", True), \
-                mock.patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}), \
-                mock.patch.object(install, "git_pin", return_value=pin), \
-                mock.patch.object(install.api, "download", side_effect=lambda url, path, **k: (Path(path).parent.mkdir(parents=True, exist_ok=True), Path(path).write_bytes(b"sfx"))), \
-                mock.patch.object(install.subprocess, "run", side_effect=run):
-            bash = install.install_git()
-        self.assertEqual(bash, home / "tools" / "git" / "bin" / "bash.exe")
-        self.assertEqual(len(calls), 2, calls)
-        sfx, sfx_kwargs = calls[0]
-        self.assertIn("-nr", sfx, "RunProgram (git-bash.exe in a new console) is not run by the extractor")
-        self.assertIn("-gm2", sfx, "no extraction dialog")
-        self.assertIn("-y", sfx)
-        self.assertEqual(sfx[1], f"-o{home / 'tools' / 'git.partial'}",
-                         "the folder first: the extractor stops reading switches at the first it does not know (-gm2)")
-        self.assertEqual(sfx_kwargs.get("creationflags"), 0x08000000)
-        post, post_kwargs = calls[1]
-        self.assertEqual(post[0].lower(), r"c:\windows\system32\cmd.exe")
-        self.assertEqual(post[1:3], ["/d", "/c"])
-        self.assertTrue(post[-1].endswith("post-install.bat"), post)
-        self.assertEqual(post_kwargs.get("creationflags"), 0x08000000, "the post-install step shares a hidden console")
-        self.assertIs(post_kwargs.get("stdin"), subprocess.DEVNULL)
-        self.assertTrue(post_kwargs.get("capture_output"))
-        self.assertTrue(str(post_kwargs.get("cwd", "")).endswith("git.partial"), post_kwargs)
-
-    def test_a_failed_post_install_step_keeps_git_bash(self):
-        from theodore_client import install
-        pin = {"version": "2.56.0.windows.4", "url": "https://github.example.test/PortableGit-2.56.0.4-64-bit.7z.exe",
-               "sha256": "0" * 64, "size": 10}
-
-        def run(command, **kwargs):
-            if command[0].endswith(".7z.exe"):
-                target = Path(next(a for a in command if a.startswith("-o"))[2:])
-                (target / "bin").mkdir(parents=True)
-                (target / "bin" / "bash.exe").write_bytes(b"bash")
-                (target / "post-install.bat").write_text("@exit /b 1\r\n")
+            calls.append((command, kwargs))
+            if _sfx_argv(command)[0].endswith(".7z.exe"):
+                (portable_git_sfx(command) / "post-install.bat").write_text("@exit /b 1\r\n")
                 return mock.Mock(returncode=0, stdout=b"", stderr=b"")
             raise subprocess.TimeoutExpired(command, 300)
 
-        with client_home() as home, mock.patch.object(install, "IS_WINDOWS", True), \
-                mock.patch.object(install, "git_pin", return_value=pin), \
-                mock.patch.object(install.api, "download", side_effect=lambda url, path, **k: (Path(path).parent.mkdir(parents=True, exist_ok=True), Path(path).write_bytes(b"sfx"))), \
-                mock.patch.object(install.subprocess, "run", side_effect=run):
+        with portable_git_install(run) as home:
             self.assertEqual(install.install_git(), home / "tools" / "git" / "bin" / "bash.exe")
+        post, post_kwargs = calls[1]
+        self.assertEqual(post[0].lower(), r"c:\windows\system32\cmd.exe")
+        self.assertEqual(post[1:3], ["/d", "/c"])
+        self.assertEqual(post_kwargs.get("creationflags"), 0x08000000)
 
 
 class ClaudeGitBash(unittest.TestCase):
