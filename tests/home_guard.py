@@ -49,6 +49,12 @@ def _stat(path: Path):
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
+# The suite's homes and guard, made once per process (tests/support.py): support imported both as `support` and as
+# `tests.support` ran twice and made two homes; the later one moved HOME, the earlier module kept its own (0.5.35's
+# Windows gate, run 48096057955). This module has one name, so what it holds is the process's.
+SUITE: dict = {}
+
+
 def snapshot(roots: list[Path]) -> dict[str, object]:
     seen: dict[str, object] = {}
     for root in roots:

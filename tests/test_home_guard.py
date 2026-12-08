@@ -44,6 +44,20 @@ class HomeGuard(unittest.TestCase):
         for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
             self.assertTrue(Path(os.environ[name]).resolve().is_relative_to(support.USER_HOME), name)
 
+    def test_support_imported_under_both_names_makes_one_home(self):
+        """0.5.35's Windows gate (run 48096057955): `support` and `tests.support` in one process made two homes."""
+        code = ("import os, sys, pathlib; sys.path[:0] = [os.path.join(os.getcwd(), \"tests\"), os.getcwd()]; import support; import tests.support as other; "
+                "assert other is not support; "
+                "print(support.USER_HOME, other.USER_HOME, pathlib.Path.home().resolve(), "
+                "support.HOME_GUARD is other.HOME_GUARD, support.HOME_GUARD.roots == other.HOME_GUARD.roots)")
+        out = subprocess.run([sys.executable, "-c", code], cwd=str(support.ROOT), env=dict(os.environ),
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        first, second, home, same_guard, same_roots = out.stdout.split()
+        self.assertEqual(first, second)
+        self.assertEqual(first, home)
+        self.assertEqual((same_guard, same_roots), ("True", "True"))
+
     def test_a_child_without_the_assistants_folders_writes_in_the_tests_home(self):
         """What the relay test did: a child started with the assistants' variables dropped. Its routing targets are in the
         tests' home, never the user's."""

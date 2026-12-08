@@ -46,18 +46,23 @@ for _name in [n for n in os.environ if n in HOST_MARKERS or n.startswith(HOST_MA
 # Nor its Theodore home: outside a test's own box the client finds an empty home, no account and no service address,
 # so nothing a test leaves running (a background report, a late thread) can reach the real service (26 Nov: a report
 # outlived its test and reached production as TR-BBR7DB). A test that needs a home sets THEODORE_HOME itself.
-os.environ["THEODORE_HOME"] = tempfile.mkdtemp(prefix="theodore-tests-no-home-")
-# Nor the user's own home (tests/home_guard.py): a test after which Theodore's entries there changed fails.
+# Made once per process, however this module is imported (home_guard.SUITE).
 import home_guard  # noqa: E402
-HOME_GUARD = home_guard.Guard()
-HOME_GUARD.install()
+if "no_home" not in home_guard.SUITE:
+    home_guard.SUITE["no_home"] = tempfile.mkdtemp(prefix="theodore-tests-no-home-")
+    # Nor the user's own home (tests/home_guard.py): a test after which Theodore's entries there changed fails. Made
+    # before HOME moves below: it watches the home this process was started with.
+    home_guard.SUITE["guard"] = home_guard.Guard()
+    home_guard.SUITE["guard"].install()
+os.environ["THEODORE_HOME"] = home_guard.SUITE["no_home"]
+HOME_GUARD = home_guard.SUITE["guard"]
 # And every test, and every process a test starts from this environment, finds a home of its own: HOME (USERPROFILE on
 # Windows), CLAUDE_CONFIG_DIR and CODEX_HOME point into one temporary folder (a test of a host sets its own). Cargo and
 # rustup stay where they are installed (test_front builds the front with them).
 for _tool, _folder in (("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
     if not os.environ.get(_tool) and (Path.home() / _folder).is_dir():
         os.environ[_tool] = str(Path.home() / _folder)
-USER_HOME = Path(tempfile.mkdtemp(prefix="theodore-tests-user-home-")).resolve()
+USER_HOME = home_guard.SUITE.setdefault("user_home", Path(tempfile.mkdtemp(prefix="theodore-tests-user-home-")).resolve())
 os.environ.update({"HOME": str(USER_HOME), "CLAUDE_CONFIG_DIR": str(USER_HOME / ".claude"),
                    "CODEX_HOME": str(USER_HOME / ".codex")})
 if IS_WINDOWS:
