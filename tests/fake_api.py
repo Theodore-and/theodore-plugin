@@ -175,6 +175,7 @@ class FakeApi:
         self._held_downloads: dict[str, threading.Event] = {}
         self.activation_codes: dict[str, dict] = {}   # code -> {used: bool, expired: bool}
         self.devices: dict[str, dict] = {}            # device_code -> {user_code, status}
+        self.device_code_delay = 0.0                  # seconds each POST /v1/device/code waits before it is answered
         self.installations: dict[str, dict] = {}      # id -> {secret, revoked, gen}
         self.released: list[str] = []                 # installations that released themselves (logout, uninstall)
         self.release_route = True                     # False: a service from before POST /v1/installation/release
@@ -842,6 +843,8 @@ class FakeApi:
             if problem:
                 return self._send(h, 400, {"error": "invalid_request", "error_description": problem})
         if route == ["device", "code"] and method == "POST":
+            if self.device_code_delay:
+                time.sleep(self.device_code_delay)
             device_code = "dc-" + uuid.uuid4().hex
             user_code = "WXYZ-" + "".join(CODE_ALPHABET[b % 32] for b in os.urandom(4))
             self.devices[device_code] = {"user_code": user_code, "status": "pending", "meta": body}
