@@ -91,6 +91,21 @@ def issuer_cn(error: Exception) -> str:
     return ""
 
 
+# A company filter that blocks Theodore's sites on this computer does not block claude.ai: the connector runs from
+# Claude's servers, so the person adds it once from their phone at /connect (its log-in is on Theodore's site) and asks
+# for decks in claude.ai here. That page carries the rest (the full engine's Allowed websites, if their plan lets them).
+def filter_fallback(site: str = "") -> str:
+    page = site.split("//", 1)[-1] + "/connect" if site else "Theodore's site"
+    return (f"You can still use it in Claude: 1. On your phone, open {page} and tap Connect Theodore to Claude. "
+            "2. Then, on this computer, open claude.ai and ask for your deck.")
+
+
+def filter_next(page: str = "") -> str:
+    tail = f" Only if they ask how their IT could allow Theodore on this computer, the steps are at {page}." if page else ""
+    return ("tell the user the message below, word for word, as two numbered steps; do not send them to an install page or ask them to contact "
+            "IT." + tail)
+
+
 def user_message(cause: str, host: str, issuer: str = "", page: str = "", *, evidence: str = "") -> str:
     """`page`: the stamped site's page for administrators of a network that allows only listed sites (the client holds
     no address of its own; api._diagnosis_status builds it from launcher.json's site_base). Without one, no pointer."""
@@ -114,9 +129,7 @@ def user_message(cause: str, host: str, issuer: str = "", page: str = "", *, evi
     if cause == "TLS_INTERCEPT" and server:
         return f"This computer could not verify the certificate for {host} through {server}. Theodore stopped the request."
     if cause == "WEB_FILTER":
-        text = (f"Your company's network is blocking Theodore's service: {host} answered with the network's own page "
-                "instead of Theodore's.")
-        return f"{text} If your company allows only listed sites, the steps for its administrators are at {page}." if page else text
+        return "Your company's network blocks Theodore on this computer."
     issued = f", issued by '{issuer}'" if issuer else ""
     text = (f"Your company's network inspects secure connections to {host} with a certificate this computer "
             f"does not trust{issued}, so Theodore stopped rather than connect insecurely.")

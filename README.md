@@ -147,6 +147,11 @@ cache is cleared. The plugin has four hooks (`hooks/hooks.json`). The fourth run
 server's guide, specimen, search, list, pptx and theodore, and no other tool) and answers that the call is allowed:
 Claude Code keeps a skill's permission only for the turn that loaded it, so in a later turn these tools would ask again.
 It runs no program, and a rule you wrote that denies or asks for one of them still applies.
+The plugin also has one drawing module (`hooks/register.tsx`, named in `hooks/hooks.json` under `modules`; Claude Code
+2.1.287 and later, and only where your organisation allows plugin modules). When the assistant asks one of Theodore's
+three style questions (once, at a new user's first deck, each question marked by its source `theodore-style-<key>`),
+it draws two example slides side by side above the question, from the pictures in `assets/style`. It draws above no
+other question, reads only those pictures, runs no program and sends nothing.
 
 The plugin also has a `Skill` hook that runs in Bash and allows Theodore skill names. Claude Code follows its normal
 permission flow in other shells, for input larger than 2,048 bytes, for bytes outside printable ASCII and JSON

@@ -1,5 +1,25 @@
 # Changes
 
+## 0.5.32
+
+- Codex: the welcome and the set-up questions come in one message, and Codex waits for the answers before it builds.
+- A connection to Theodore's background service is no longer dropped when the service is slow to read its first message.
+
+## 0.5.31
+
+- Theodore's server tells Claude Code and the app's chats that Theodore is the user's choice for decks, before set-up
+  writes its line.
+- Set-up asks once whether to work with Studio; the style questions come once, at the first deck.
+- Where an organisation's Claude Code settings refuse plugin marketplaces, set-up installs Theodore's two skills as
+  personal skills instead; uninstall removes exactly those.
+- Where a company's web filter blocks Theodore on a computer, set-up says how to use Theodore in Claude instead, in
+  two plain steps.
+- An update that arrives while Theodore is running a command no longer interrupts that command.
+- In Codex and the app's chats, a sign-in finished on the first request still gives the welcome and the set-up
+  questions at the next one.
+
+(0.5.30 was a staging-only build and never released.)
+
 ## 0.5.29
 
 - Windows: no console window from any child the client starts; a background plugin update no longer opens Windows Terminal windows for each `codex` step.

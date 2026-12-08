@@ -361,6 +361,19 @@ class TcpListener:
             self._sock.close()
 
 
+def bytes_waiting(stream) -> bool:
+    """Bytes from the peer are there to be read on this accepted stream (a pipe: PeekNamedPipe; a socket: readable, its
+    end included), without reading them. False when it cannot be told."""
+    waiting = getattr(stream, "waiting", None)
+    if waiting is not None:
+        return bool(waiting())
+    try:
+        import select
+        return bool(select.select([stream], [], [], 0)[0])
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def listen(home: Path, kind: str | None = None):
     """The listener for this platform (or `kind`); a Windows pipe that cannot be made falls back to TCP."""
     kind = kind or endpoint_kind()
@@ -689,6 +702,16 @@ class PipeConn:
             if err != 0 or written <= 0:
                 raise BrokenPipeError("pipe write failed")
             view = view[written:]
+
+    def waiting(self) -> bool:
+        """Bytes from the other end are in the pipe, unread."""
+        import _winapi
+        if self._closed:
+            return False
+        try:
+            return _winapi.PeekNamedPipe(self._handle)[0] > 0
+        except OSError:
+            return False
 
     def shutdown(self, _how=None) -> None:
         reading = self._reading

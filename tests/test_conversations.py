@@ -429,6 +429,58 @@ class SharingOn(Home):
         self.assertLessEqual(len(body["messages"]), 100)
 
 
+def run_counting_cpu(args, payload: bytes, env, cwd, timeout):
+    """subprocess.run of a hook (bytes in and out), and the CPU seconds (user and system) its processes used: on POSIX
+    the children this process reaped while it ran; on Windows a job object's account, which also counts the processes
+    Git's bin\\bash.exe starts (the process starts suspended, so none runs outside the job)."""
+    if not IS_WINDOWS:
+        import resource
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        done = subprocess.run(args, input=payload, env=env, cwd=cwd, capture_output=True, timeout=timeout)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return done, (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+    import ctypes
+    from ctypes import wintypes
+
+    class Account(ctypes.Structure):            # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+                    ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                    ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+                    ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
+    kernel32, ntdll = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("ntdll")
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                   ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                   cwd=cwd, creationflags=0x00000004)          # CREATE_SUSPENDED
+        handle = wintypes.HANDLE(int(process._handle))
+        if not kernel32.AssignProcessToJobObject(job, handle):
+            process.kill()
+            raise ctypes.WinError(ctypes.get_last_error())
+        ntdll.NtResumeProcess(handle)
+        try:
+            out, err = process.communicate(payload, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        account = Account()
+        if not kernel32.QueryInformationJobObject(job, 1, ctypes.byref(account), ctypes.sizeof(account), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return (subprocess.CompletedProcess(args, process.returncode, out, err),
+                (account.TotalUserTime + account.TotalKernelTime) / 1e7)
+    finally:
+        kernel32.CloseHandle(job)
+
+
 class TheHookLine(unittest.TestCase):
     """The line in hooks/hooks.json, as Claude Code runs it (sh -c; Git Bash's bash -c on Windows), with
     CLAUDE_PLUGIN_ROOT in its environment as Claude Code gives it. Off, it starts no program and searches no PATH: the
@@ -457,16 +509,25 @@ class TheHookLine(unittest.TestCase):
         self.workspace_hook = self.hooks["PreToolUse"][2]["hooks"][0]["command"]
         self.work = self.home / ".theodore" / "work"
 
-    def run_hook(self, command=None, *, payload=None, shell=None, timeout=60, cwd=None, **env):
+    def run_hook(self, command=None, *, payload=None, shell=None, timeout=60, cwd=None, cpu=None, **env):
         base = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": self.root.as_posix()}
         if IS_WINDOWS:
             base.update(USERPROFILE=str(self.home), SYSTEMROOT=os.environ.get("SYSTEMROOT", ""))
+            # Git Bash mounts /tmp on the user's temp folder; without TEMP and TMP (which Claude Code always passes) it
+            # falls back to one under the fake USERPROFILE, which does not exist, and warns "could not find /tmp" on
+            # standard error (0.5.30 gate, windows-x64 shim 2/3, 7 Dec 2026).
+            base.update({k: os.environ[k] for k in ("TEMP", "TMP") if os.environ.get(k)})
         base.update(env)
         if shell is None:
             shell = [self.bash()] if IS_WINDOWS else ["/bin/sh"]
         if payload is None:
             payload = json.dumps({"session_id": SESSION, "prompt": "hello"})
-        return subprocess.run([*shell, "-c", command or self.command], input=payload, env=base, cwd=cwd,
+        args = [*shell, "-c", command or self.command]
+        if cpu is not None:                         # the CPU seconds the hook's processes used, appended to cpu
+            done, seconds = run_counting_cpu(args, payload, base, cwd, timeout)
+            cpu.append(seconds)
+            return done
+        return subprocess.run(args, input=payload, env=base, cwd=cwd,
                               capture_output=True, text=not isinstance(payload, bytes), timeout=timeout)
 
     def bash(self):
@@ -616,11 +677,11 @@ class TheHookLine(unittest.TestCase):
         content[next(iter(content))] += " " * padding
         return self.workspace_payload(tool, **content)
 
-    def assert_workspace_decision(self, payload, allow, shell=None, reason="a file in Theodore work", **env):
+    def assert_workspace_decision(self, payload, allow, shell=None, reason="a file in Theodore work", cpu=None, **env):
         if isinstance(payload, str):
             payload = payload.encode("utf-8")
         done = self.run_hook(self.workspace_hook, payload=payload, shell=shell or [self.bash()],
-                             PATH=str(self.tmp / "no-programs"), timeout=5, **env)
+                             PATH=str(self.tmp / "no-programs"), timeout=5, cpu=cpu, **env)
         self.assertEqual((done.returncode, done.stderr), (0, b""))
         if allow:
             self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {
@@ -644,19 +705,24 @@ class TheHookLine(unittest.TestCase):
 
     def assert_workspace_timing(self, label, payload, allow, baseline, multiple, allowance):
         shell = self.bash() if IS_WINDOWS else "/bin/bash"
-        small_times, large_times = [], []
-        # Interleave both inputs so the baseline sees the same shell startup and concurrent CI load.
+        small_times, large_times, small_cpu, large_cpu = [], [], [], []
+        # Interleave both inputs so the baseline sees the same shell startup.
         for _ in range(11):
             begun = time.perf_counter()
-            self.assert_workspace_decision(baseline, True, shell=[shell])
+            self.assert_workspace_decision(baseline, True, shell=[shell], cpu=small_cpu)
             small_times.append(time.perf_counter() - begun)
             begun = time.perf_counter()
-            self.assert_workspace_decision(payload, allow, shell=[shell])
+            self.assert_workspace_decision(payload, allow, shell=[shell], cpu=large_cpu)
             large_times.append(time.perf_counter() - begun)
-        small, large = statistics.median(small_times), statistics.median(large_times)
+        # The bound is on the hook's own CPU time (its processes', shell start included), not the wall clock: what a
+        # dense payload must not cost is work (a scan that goes quadratic), and the wall clock also counts the time a
+        # loaded machine gives to other processes. 7 Dec 2026, with nothing of the hook's changed: Windows 827 ms of
+        # wall clock against 773 ms, Linux arm64 in Docker on a loaded Mac 417 ms against 360 ms.
+        small, large = statistics.median(small_cpu), statistics.median(large_cpu)
         bound = min(3.0, multiple * small + allowance)
-        timings = (f"workspace {label}, {shell}: median {large * 1000:.1f} ms ({len(payload)} bytes), "
-                   f"baseline {small * 1000:.1f} ms ({len(baseline)} bytes), bound {bound * 1000:.1f} ms "
+        timings = (f"workspace {label}, {shell}: median {large * 1000:.1f} ms of CPU ({len(payload)} bytes), "
+                   f"baseline {small * 1000:.1f} ms of CPU ({len(baseline)} bytes), bound {bound * 1000:.1f} ms; "
+                   f"wall clock {statistics.median(large_times) * 1000:.1f} ms and {statistics.median(small_times) * 1000:.1f} ms "
                    "(11 pairs, shell start included)")
         print(f"\n{timings}", file=sys.stderr)
         self.assertLess(large, bound, timings)

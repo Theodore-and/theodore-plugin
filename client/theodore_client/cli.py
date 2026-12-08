@@ -38,6 +38,7 @@ HELP = """Theodore client commands (run through the launcher):
   hosts register | unregister | settings [--apply | --remove]          activate --grant - | --grant-file F          uninstall
   usage [--show]                 where the usage counts stand; --show prints the next batch exactly as it would be sent
   studio [on|off]                whether Studio is on for the account; on or off changes it (only when the user asks)
+  style [save <corners> <fills> <pictures>]   the person's style questions, asked once; save keeps their answer as one preference
 """
 
 
@@ -153,6 +154,9 @@ def _parser():
     us.add_argument("--reports", action="store_true", help=argparse.SUPPRESS)
     so = sub.add_parser("studio", add_help=False)
     so.add_argument("action", nargs="?", choices=("on", "off"))
+    st = sub.add_parser("style", add_help=False)
+    st.add_argument("action", nargs="?")
+    st.add_argument("values", nargs="*")
     we = sub.add_parser("welcome", add_help=False)              # the installers' last status: not for assistants
     we.add_argument("--downloading", action="store_true")
     return parser
@@ -271,6 +275,9 @@ def _dispatch(argv: list[str]) -> int:
     if cmd == "studio":
         from . import welcome
         return welcome.studio(args.action)
+    if cmd == "style":
+        from . import style
+        return style.command(args.action, args.values)
     if cmd == "welcome":
         from . import welcome
         return welcome.welcome(args.downloading)

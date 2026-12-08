@@ -32,6 +32,7 @@ class IdleClosingServer:
         self.connections = 0
         self.requests: list[tuple[int, str]] = []
         self.lock = threading.Lock()
+        self.together: threading.Barrier | None = None     # set: each answer waits until that many requests are in
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -49,6 +50,9 @@ class IdleClosingServer:
                     self.rfile.read(length)
                 with owner.lock:
                     owner.requests.append((self.number, self.command))
+                together = owner.together
+                if together is not None:
+                    together.wait(10)
                 body = b'{"ok": true, "keys": []}'
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -87,7 +91,12 @@ class IdleTimeout(unittest.TestCase):
         self.url = self.server.base + "/v1/keys"
 
     def fill(self, count: int) -> None:
+        """`count` requests at once, each on a connection of its own: the server answers none until all are in, so no
+        request can finish and give its connection back before another takes one (CI linux-x64 7 Dec: a request that
+        came after the first had finished reused its connection, and one connection was kept where 2 were meant)."""
         start, done = threading.Barrier(count), []
+        self.server.together = threading.Barrier(count)
+        self.addCleanup(setattr, self.server, "together", None)
 
         def one():
             start.wait()
@@ -97,7 +106,9 @@ class IdleTimeout(unittest.TestCase):
             thread.start()
         for thread in threads:
             thread.join(30)
+        self.server.together = None
         self.assertEqual(done, [200] * count)
+        self.assertEqual(self.server.connections, count, "a connection each")
 
     def test_every_method_after_the_idle_timeout_goes_on_a_new_connection(self):
         self.fill(1)

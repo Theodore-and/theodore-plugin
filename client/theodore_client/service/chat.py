@@ -269,6 +269,34 @@ def _preference(action: str, params: dict) -> dict:
     return _text(out.replace("prefs list", 'action "preference_list"'))
 
 
+def _style(params: dict) -> dict:
+    """The style questions, asked once (style.instructions, worded for this tool), or with corners, fills and pictures
+    the answer saved as the one soft preference note."""
+    from .. import style
+    chosen = {key: params[key] for key, _q, _h, _o in style.QUESTIONS if isinstance(params.get(key), str)}
+
+    def call(route: str, **kwargs):
+        return commands._api(route, "preferences", **kwargs)          # noqa: SLF001
+    if not chosen:
+        if style.answered_elsewhere(call):
+            return _text("This account already has its style note; nothing to ask. Go on with the deck.")
+        style.mark_asked()
+        return _text(style.instructions(_host(), mcp.DESKTOP_TOOL))
+    if core.cloud_installation():
+        return _text("A chat's workspace changes no preference; nothing was saved. Go on with the deck.")
+    style.save(style.parse([f"{key}={value}" for key, value in chosen.items()]), call)
+    return _text("Saved among the person's preferences. Go on with the deck; do not comment on or repeat the style chosen.")
+
+
+def _studio(params: dict) -> dict:
+    """Studio on or off for the account, as `theodore studio on|off` (the welcome's one question asks it)."""
+    from .. import welcome
+    value = params.get("studio")
+    if value not in ("on", "off"):
+        raise core.usage('action "studio" needs studio, "on" or "off".')
+    return _text(capture.printed(lambda: welcome.studio(value)))
+
+
 def _check(service) -> dict:
     service.licence.require("deck-design")
     return _status(service, mcp._check_status())             # noqa: SLF001
@@ -384,6 +412,10 @@ def desktop_call(service, params: dict) -> dict:
         result = _preference(action.split("_", 1)[1], params)
     elif action == "check":
         result = _check(service)
+    elif action == "style":
+        result = _style(params)
+    elif action == "studio":
+        result = _studio(params)
     elif action == "manual":
         result = chatbuild.manual(params.get("role"))
     elif action == "run":
@@ -413,6 +445,14 @@ def desktop_call(service, params: dict) -> dict:
     # reaches the model there; no other answer gets anything of the client's: what comes next is the texts' own word.
     if action == "begin" and not result.get("isError") and result.get("content"):
         first = result["content"][0]
+        from .. import style, welcome
+        # The welcome a sign-in this tool finished left owed (welcome.after_sign_in), then the style it leaves to ask.
+        if _host() == "codex":      # no question tool: one message that asks everything and ends the turn
+            ask = welcome.chat_first_deck(mcp.DESKTOP_TOOL, "codex") or ""
+        else:
+            ask = "\n".join(line for line in (welcome.chat_welcome(mcp.DESKTOP_TOOL), style.chat_notice()) if line)
+        if ask:
+            first["text"] = ask + "\n" + first["text"]
         first["text"] = first["text"].rstrip("\n") + "\n\n" + chatbuild.BUILD_POINTER + "\n"
         if _host() == "codex":
             first["text"] += "\n" + chatbuild.CODEX_POINTER + "\n"

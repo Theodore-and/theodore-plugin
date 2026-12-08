@@ -932,7 +932,9 @@ class Texts:
         if name not in SKILLS:
             raise core.usage(f"unknown skill '{name}'. The skills are: {', '.join(SKILLS)}.")
         body, _version = commands.skill_text(name, self, host=host, check=check, bindings=bindings)
-        notices = [line for line in (install.take_announcement(), install.plugin_notice(daily=True)) if line]
+        from .. import style
+        notices = [line for line in (install.take_announcement(), install.plugin_notice(daily=True),
+                                     style.notice() if name == "deck-design" else None) if line]
         if notices:
             body = "\n".join(notices) + "\n" + body
         return body if body.endswith("\n") else body + "\n"

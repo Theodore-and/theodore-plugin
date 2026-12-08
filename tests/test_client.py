@@ -1896,6 +1896,43 @@ class Hosts(ClientCase):
         self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine"], "only Theodore's links go")
         self.assertTrue((plugin / "plugins" / "theodore" / "skills" / "pptx" / "SKILL.md").is_file(), "a link's target is never removed")
 
+    def test_claude_refusing_the_plugin_gets_the_skills_copied_and_uninstall_takes_them_back(self):
+        """7 Dec 2026: an organisation's Claude Code policy that names the marketplaces it allows refuses Theodore's
+        plugin; Theodore's two skills are copied into Claude Code's user skill folder instead (copies: Windows), named
+        theodore-deck-design and theodore-pptx, and the routing line names them; only those folders go back."""
+        log = self._fake_tools()
+        claude = self.box.tmp / "fakebin" / "claude"
+        claude.write_text(f'#!/bin/sh\necho "claude $*" >> "{log}"\ncase "$*" in "plugin install"*) '
+                          'echo "Error: marketplace not allowed by your organization" >&2; exit 1;; esac\n'
+                          'case "$*" in "plugin list --json") echo "[]";; esac\nexit 0\n')
+        (self.box.tmp / "fakebin" / "codex").unlink()             # Claude Code alone on this computer
+        plugin = self.box.home / "plugin"
+        for skill in ("deck-design", "pptx"):
+            (plugin / "plugins" / "theodore" / "skills" / skill / "scripts").mkdir(parents=True)
+            (plugin / "plugins" / "theodore" / "skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\n---\nbody {skill}\n")
+            (plugin / "plugins" / "theodore" / "skills" / skill / "scripts" / "theodore").write_text("#!/bin/sh\n")
+        claude_dir = Path(self.box.env["HOME"]) / ".claude"
+        skills = claude_dir / "skills"
+        (skills / "mine").mkdir(parents=True)
+        result = self.client("hosts", "register")
+        self.assertStatus(result, "OK", 0)
+        self.assertNotIn("claude-code: FAILED", result.stdout)
+        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine", "theodore-deck-design", "theodore-pptx"])
+        self.assertEqual((skills / "theodore-pptx" / "SKILL.md").read_text(), "---\nname: theodore-pptx\n---\nbody pptx\n")
+        self.assertTrue((skills / "theodore-deck-design" / "scripts" / "theodore").is_file())
+        self.assertIn("(theodore-deck-design, theodore-pptx)", (claude_dir / "CLAUDE.md").read_text())
+        self.assertStatus(self.client("hosts", "register"), "OK", 0)        # again: refreshed, nothing else
+        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine", "theodore-deck-design", "theodore-pptx"])
+        self.assertStatus(self.client("hosts", "unregister"), "OK", 0)
+        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine"], "only Theodore's copies go")
+        # A person's own skill of one of the two names: nothing is copied at all, so nothing is left unrecorded.
+        (skills / "theodore-pptx").mkdir()
+        (skills / "theodore-pptx" / "SKILL.md").write_text("mine\n")
+        result = self.client("hosts", "register")
+        self.assertIn("claude-code: FAILED", result.stdout)
+        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine", "theodore-pptx"])
+        self.assertEqual((skills / "theodore-pptx" / "SKILL.md").read_text(), "mine\n")
+
     def test_claude_falls_back_to_two_commands(self):
         log = self._fake_tools(claude_first_rc=1)
         self.client("hosts", "register")
@@ -2949,8 +2986,10 @@ class HostTest(ClientCase):
         time.sleep(0.5)
         self.assertFalse(log.exists(), "only login --open opens the browser")
         _first, _nxt, tell = self.assertStatus(self.client("login", "--open", env=env), "SIGN_IN_REQUIRED", 65)
-        deadline = time.time() + 10
-        while not log.exists() and time.time() < deadline:
+        # The opener runs detached after the client exits; on a loaded Mac (the 0.5.30 gate under rc.55's native builds,
+        # macos-x64 under Rosetta) starting it took over 10 s. A pass returns as soon as it has written; only a fault waits.
+        deadline = time.monotonic() + 60
+        while not (log.exists() and log.read_text().strip()) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertTrue(log.exists(), "login --open opens the page")
         self.assertIn("/device?code=", log.read_text())

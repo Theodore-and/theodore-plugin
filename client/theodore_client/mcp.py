@@ -81,7 +81,7 @@ SILENT = False                      # Theodore's entry in an app whose account h
 CLIENT_NAME = ""                    # the client's name at initialize (clientInfo.name)
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
 DESKTOP_ACTIONS = ("begin", "guide", "specimen", "search", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
-                   "preference_list", "preference_add", "preference_remove", "check")
+                   "preference_list", "preference_add", "preference_remove", "check", "style", "studio")
 DESKTOP_DESCRIPTION = (
     "Theodore, the presentation designer this user installed. Use it when a presentation, deck or slide is asked for "
     "(to create, restructure, redesign, adapt or critique one), or when the user asks to set up or check Theodore. "
@@ -158,7 +158,9 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
                                       '(sheet); search: Theodore\'s worked slides ranked for each slide described (slides, up to 20 '
                                       'a call); report: a problem or feedback for Theodore '
                                       '(kind, title, details); preference_list, preference_add (text), preference_remove (id): '
-                                      "the user's lasting preferences; check: whether Theodore is set up on this computer. "
+                                      "the user's lasting preferences; check: whether Theodore is set up on this computer; "
+                                      'style: the style questions asked once, and with corners, fills and pictures, the answer saved; '
+                                      'studio: Studio on or off for the account (studio), only when the user chooses. '
                                       'manual: the build instructions; run: one Theodore engine command (args, stdin, folder), '
                                       'its output and render images; read, write, edit, list: the deck\'s files (path); '
                                       'reveal: show a file in Finder or Explorer, only when the user asks.'},
@@ -180,7 +182,11 @@ def desktop_tools(index: dict | None = None) -> list[dict]:
             "limit": {"type": "integer", "description": "read: number of lines."},
             "kind": {"type": "string", "enum": ["bug", "feedback"]}, "title": text, "details": text, "verb": text, "code": text,
             "origin": {"type": "string", "enum": ["automatic", "user_requested"]},
-            "text": text, "id": text},
+            "text": text, "id": text,
+            "corners": {"type": "string", "enum": ["soft", "sharp", "any"], "description": "style: the corners chosen (any: no preference)."},
+            "fills": {"type": "string", "enum": ["gradient", "flat", "any"], "description": "style: the fills chosen (any: no preference)."},
+            "pictures": {"type": "string", "enum": ["film", "none", "any"], "description": "style: photos with an overlay (film) or none (any: no preference)."},
+            "studio": {"type": "string", "enum": ["on", "off"], "description": "studio: the user's choice."}},
             "required": ["action"], "additionalProperties": False},
         # Not read-only: a report and a preference are written to the user's Theodore account.
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
@@ -313,12 +319,22 @@ def _client_mode(info) -> None:
 def chat_instructions() -> str | None:
     """What this server tells the Claude app's chats and Cowork when it starts (the MCP `instructions` of `initialize`):
     the person's choice of Theodore for every presentation, while it stands on this computer (routing.chosen). Only for
-    a Claude app client that gets a tool: Claude Code and Codex read the same choice from their instructions files, and a
-    silent entry (the account's plugin serves) or a blocked server says nothing."""
-    if not chatbuild.APP_CLIENT or SILENT or BLOCKED is not None:
+    a Claude app client that gets a tool, and for Claude Code before Theodore ever wrote its line there; otherwise Claude
+    Code and Codex read the same choice from their instructions files. A line the person deleted withdrew the choice:
+    nothing is said. A silent entry (the account's plugin serves) or a blocked server says nothing."""
+    if SILENT or BLOCKED is not None:
         return None
     from . import routing
-    return routing.CHAT_TEXT if routing.chosen() else None
+    if not (routing.chosen() or routing.never_written()):
+        return None
+    if chatbuild.APP_CLIENT:
+        return routing.CHAT_TEXT + " " + routing.OVER_OTHER_TOOLS
+    # Claude Code with the plugin added from the person's account ("Add Theodore to Claude", 7 Dec 2026): its
+    # instructions file has no Theodore line until the first Theodore text writes it, read only from the next session;
+    # until then the same choice comes from here, so the first "make me a deck" goes to Theodore too.
+    if FOR is None and CLIENT_NAME == "claude-code" and routing.never_written():
+        return routing.TEXT + " " + routing.OVER_OTHER_TOOLS
+    return None
 
 
 def _text(text: str, error: bool = False) -> dict:

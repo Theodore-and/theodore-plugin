@@ -1,9 +1,11 @@
 """The first words after set-up, and the Studio setting (lanes ONBOARD and L3).
 
-`welcome` is the installers' last status: a short welcome the assistant gives in the same conversation. Every welcome
-says Studio's state (on, off, or not in the plan: a sentence, never a question) and the asset packs' state (ready, or
-finishing by themselves with about how much is left), so nobody has to ask (the set-up of 24 November 2026: three
-questions in thirteen minutes). An installer run by a person, not by an assistant, ends with plain words for that
+`welcome` is the installers' last status: a short welcome the assistant gives in the same conversation, after one
+question it asks with its own question tool, unless it already asked it while the installer ran: Studio is on by
+default, keep it on? (Carl, 6 Dec 2026; a plan without Studio gets a sentence instead). The welcome says the asset
+packs' state (ready, or finishing by themselves with about how much is left), so nobody has to ask (the set-up of
+24 November 2026: three questions in thirteen minutes), and never names the person's style: a computer's first welcome
+leaves the style to be asked once at the first deck (style.mark_pending). An installer run by a person, not by an assistant, ends with plain words for that
 person and leaves the welcome owed: the first `status` or `doctor` that says OK, or the first instructions an assistant
 loads (`guide`, a skill), gives it once (`owed`, `owed_notice`). `studio [on|off]` reads or changes the account's
 Studio setting, the same one the portal's Settings switch changes (GET/PUT /v1/studio, this installation's own account
@@ -103,6 +105,16 @@ def studio_sentence(state: str | None) -> str | None:
     if state == "not_included":
         return "Studio, a deeper design pass for each slide, is not part of your Theodore plan."
     return None
+
+
+def studio_question(state: str) -> str:
+    """The one Studio question of the set-up, as the assistant asks it (header "Studio"; two options; no preference
+    needed: Studio has a default)."""
+    if state == "on":
+        return (f'header "Studio", question "Studio is on by default. Keep it on?", options "Keep it on" ({STUDIO_ON_MEANS}) '
+                f'and "Turn it off" ({STUDIO_OFF_MEANS})')
+    return (f'header "Studio", question "Studio is off for your account. Turn it on?", options "Turn it on" '
+            f'({STUDIO_ON_MEANS}) and "Keep it off" ({STUDIO_OFF_MEANS})')
 
 
 PACKS = "Its icon, flag, map and background libraries"
@@ -232,7 +244,9 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     opened = desktop.open_add_window(host, _in_code_tab())
     chats = desktop.chats_sentence(opened=opened, card=card)
 
-    lines = [WELCOME] + [line for line in (studio_sentence(studio_), packs_sentence()) if line] + [TO_START]
+    # Studio on or off is the person's own answer to one question (STUDIO_QUESTION), not a sentence of the welcome.
+    said_studio = studio_sentence(studio_) if studio_ not in ("on", "off") else None
+    lines = [WELCOME] + [line for line in (said_studio, packs_sentence()) if line] + [TO_START]
     last = []
     if not download_done and (engine_downloading or _downloading()):
         last.append("A last download finishes by itself in the next few minutes.")
@@ -245,6 +259,7 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     if chats:
         lines.append(chats)
 
+    first_set_up = not _remembered().get("given")
     give = ("give the user this welcome now, in this conversation, in at most five short lines, as written or in your "
             "own words without adding to it")
     if desktop.add_window_link() in (chats or ""):
@@ -253,8 +268,12 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
         give += ("; then, if SearchPlugins and SuggestPluginInstall are among your tools, call SearchPlugins with the "
                  "keyword Theodore and show Theodore's card with SuggestPluginInstall")
     give += "; ask nothing else"
-    studio_next = (f"; if they say they want Studio off, run {launcher} studio off ({launcher} studio on turns it back "
-                   "on); otherwise do nothing about it") if studio_ in ("on", "off") else ""
+    if studio_ in ("on", "off"):
+        give = (f"unless you already asked it in this conversation, first ask the user one question with your question tool "
+                f"where you have one (else one short message): {studio_question(studio_)}; if they choose "
+                f"{'to turn it off' if studio_ == 'on' else 'to turn it on'}, run {launcher} studio "
+                f"{'off' if studio_ == 'on' else 'on'}. Then " + give)
+    studio_next = ""
     after = (". Apart from that, run no Theodore command in this session: Codex loads Theodore's tool and permissions "
              "only when a session starts, so here each Theodore command would ask for approval; if they ask for a deck "
              "here, ask them to start a new session first") if host == "codex" else (
@@ -262,6 +281,9 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
         "/reload-plugins first, then make the deck here with Theodore's skills: Claude Code loads a plugin added during a "
         "conversation when the person types that command (where their Claude Code does not know it, a new session does "
         "the same)") if reload_ else ""
+    if first_set_up:
+        from . import style
+        style.mark_pending()        # a computer's first welcome: the style is asked once, at its first deck
     _remember({"owed": False, "given": True})
     return Status(name, summary, give + studio_next + after + ". " + CLOSING, " ".join(lines))
 
@@ -305,7 +327,7 @@ def _owe() -> Status:
                   "Theodore is installed and is finishing a download in the background; this takes a few minutes.")
 
 
-def after_sign_in(signed: Status) -> Status:
+def after_sign_in(signed: Status, chat: bool = False) -> Status:
     """`login --finish`'s answer. A set-up whose one-time code was old or missing ends with a sign-in link instead of
     the welcome: on a computer that never had it, the sign-in that link completes gives it, by the installer's rules.
     A computer that had its welcome gets `signed` unchanged. No engine and no set-up job (it ended before this sign-in):
@@ -314,6 +336,13 @@ def after_sign_in(signed: Status) -> Status:
         return signed
     from . import account
     engine_downloading = account.set_up_after_sign_in("welcome")
+    if chat:
+        # A chat tool finished this sign-in inside another action (account.finish_pending) and answers with that
+        # action: a welcome made here was dropped, and with it the first-welcome marks. Codex, 7 Dec 2026 (staging
+        # 0.5.30, plugin added alone): the first begin answered sign-in required, the next one built the deck, and the
+        # person was never welcomed nor asked Studio or the style. Owed, the chat's next begin gives it (chat_welcome).
+        _remember({"owed": True})
+        return signed
     if engine_downloading and _host() != "codex":
         return _owe()
     return _welcome_status("OK", signed.summary, engine_downloading)
@@ -326,6 +355,81 @@ def owed(summary: str) -> Status | None:
     return _welcome_status("OK", summary + " Set-up is finished.", engine_downloading=False, download_done=True)
 
 
+def chat_welcome(tool: str) -> str | None:
+    """The welcome owed to a chat's one tool (a sign-in that tool finished, or an installer run by a person), as one
+    notice at the head of its next begin, once, also while a download goes on (a chat has no `status --wait` to give it
+    later). Its Studio question is answered with the tool's own action, as a chat has no shell; a first welcome leaves
+    the style asked once, as the installer's does, and the same begin then asks it (style.chat_notice). Never raises."""
+    try:
+        if not _remembered().get("owed"):
+            return None
+        state = studio_state()
+        said = " ".join(line for line in (WELCOME, None if state in ("on", "off") else studio_sentence(state),
+                                          packs_sentence()) if line)
+        ask = ""
+        if state in ("on", "off"):
+            ask = (f" Then, unless you already asked it in this conversation, ask the user one question with your question "
+                   f"tool where you have one (else one short message): {studio_question(state)}; if they choose "
+                   f"{'to turn it off' if state == 'on' else 'to turn it on'}, call {tool} with action \"studio\" and "
+                   f"studio \"{'off' if state == 'on' else 'on'}\".")
+        if not _remembered().get("given"):
+            from . import style
+            style.mark_pending()        # a computer's first welcome: the style is asked once, at its first deck
+        _remember({"owed": False, "given": True})
+        return (f"THEODORE NOTICE: {said} Tell the user this once, in one or two lines, before you go on; it does not stop "
+                f"this task.{ask}")
+    except Exception as exc:  # noqa: BLE001  a notice is never the reason instructions fail to load
+        core.log(f"welcome: chat notice not given ({exc.__class__.__name__})")
+        return None
+
+
+def chat_first_deck(tool: str, host: str | None) -> str | None:
+    """For an assistant with no question tool that holds its turn (Codex): the owed welcome, the Studio question and
+    the style questions as ONE notice, asked in ONE message that ends the turn before anything is built. Codex, staging
+    0.5.31 (8 Dec 2026): told to ask with a question tool it does not have, it put the questions in a progress line,
+    never ended its turn and built the whole deck without an answer, and never relayed the welcome. None when nothing
+    is owed or pending. Never raises."""
+    try:
+        from . import style
+        owed_ = bool(_remembered().get("owed"))
+        if owed_ and not _remembered().get("given"):
+            style.mark_pending()        # a computer's first welcome: the style is asked once, at its first deck
+        state = studio_state() if owed_ else None
+        questions: list[str] = []
+        if state in ("on", "off"):
+            questions.append(f"1. {studio_question(state)}.")
+        styled = style.first_deck_questions(host, tool, len(questions) + 1)
+        if styled:
+            questions += styled[0]
+        if owed_:
+            _remember({"owed": False, "given": True})
+        if not owed_ and not questions:
+            return None
+        parts = ["THEODORE NOTICE: before you plan or build anything, send the user ONE message"]
+        if owed_:
+            said = " ".join(line for line in (WELCOME, None if state in ("on", "off") else studio_sentence(state),
+                                              packs_sentence()) if line)
+            parts.append(f" that starts with this welcome, as written: \"{said}\"")
+        if questions:
+            parts.append((" and then" if owed_ else " that") + " asks these questions together, numbered, each with its "
+                         "options as a short list, saying they can answer with the options' words or \"no preference\": "
+                         + " ".join(questions)
+                         + " Then END YOUR TURN and wait for their answer: do not plan, write or build any slide until they "
+                         "reply. When they reply:")
+            if state in ("on", "off"):
+                parts.append(f" if they chose {'to turn Studio off' if state == 'on' else 'to turn Studio on'}, call {tool} "
+                             f"with action \"studio\" and studio \"{'off' if state == 'on' else 'on'}\";")
+            if styled:
+                parts.append(" " + styled[1])
+            parts.append(" Do not comment on or repeat what they chose; then go on with this task from here (no new begin).")
+        else:
+            parts.append(". Then go on with this task.")
+        return "".join(parts)
+    except Exception as exc:  # noqa: BLE001  a notice is never the reason instructions fail to load
+        core.log(f"welcome: first-deck notice not given ({exc.__class__.__name__})")
+        return None
+
+
 def owed_notice() -> str | None:
     """The welcome an installer run by a person left owed, as one notice line at the head of the first instructions an
     assistant loads (`guide`, a skill), once; None when nothing is owed or the engine is still downloading (then the
@@ -333,10 +437,20 @@ def owed_notice() -> str | None:
     try:
         if not _remembered().get("owed") or _downloading():
             return None
-        said = " ".join(line for line in ("Theodore is set up and signed in on this computer.", studio_sentence(studio_state()),
-                                          packs_sentence()) if line)
+        state = studio_state()
+        said = " ".join(line for line in ("Theodore is set up and signed in on this computer.",
+                                          None if state in ("on", "off") else studio_sentence(state), packs_sentence()) if line)
+        ask = ""
+        if state in ("on", "off"):     # the set-up's one Studio question, as the welcome asks it (_welcome_status)
+            ask = (f" Then, unless you already asked it in this conversation, ask the user one question with your question "
+                   f"tool where you have one (else one short message): {studio_question(state)}; if they choose "
+                   f"{'to turn it off' if state == 'on' else 'to turn it on'}, run {quoted_launcher()} studio "
+                   f"{'off' if state == 'on' else 'on'}.")
+        if not _remembered().get("given"):
+            from . import style
+            style.mark_pending()        # a computer's first welcome: the style is asked once, at its first deck
         _remember({"owed": False, "given": True})
-        return f"THEODORE NOTICE: {said} Tell the user once, in one or two lines; it does not stop this task."
+        return f"THEODORE NOTICE: {said} Tell the user once, in one or two lines; it does not stop this task.{ask}"
     except Exception as exc:  # noqa: BLE001  a notice is never the reason instructions fail to load
         core.log(f"welcome: notice not given ({exc.__class__.__name__})")
         return None

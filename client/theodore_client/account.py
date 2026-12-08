@@ -782,10 +782,12 @@ def finish_pending(wait_seconds: float) -> bool:
         return False
     if credentials.load():
         return False
-    return login_finish(wait_seconds).name == "OK"
+    return login_finish(wait_seconds, chat=True).name == "OK"
 
 
-def login_finish(wait_seconds: float) -> Status:
+def login_finish(wait_seconds: float, chat: bool = False) -> Status:
+    """`login --finish`, or (`chat`) a chat tool's call finishing the sign-in it started (finish_pending): that call
+    answers with its own action, so the welcome is left owed for the chat's next begin (welcome.chat_welcome)."""
     pending_path = core.home().state / "device.json"
     pending = core.read_json(pending_path)
     core.register_secret(str(pending.get("device_code") or ""))
@@ -802,7 +804,7 @@ def login_finish(wait_seconds: float) -> Status:
             bundle = api.call_json("device_token", body={"device_code": pending["device_code"]})
             _adopt(bundle)
             from . import welcome       # a set-up that ended with this link: its welcome, once per computer
-            return welcome.after_sign_in(signed_in_status(stored_token()[1]))
+            return welcome.after_sign_in(signed_in_status(stored_token()[1]), chat=chat)
         except api.NetworkError as error:
             return api.offline(error, "sign-in could not finish")
         except api.ApiError as error:

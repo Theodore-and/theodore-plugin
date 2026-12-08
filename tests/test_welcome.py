@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -67,6 +69,8 @@ WELCOME = ("Welcome to Theodore: it is set up and signed in on this computer, an
            "with it, as PowerPoint files.")
 STUDIO_ON = "Studio is on: each slide gets a deeper design pass, which uses more of your AI plan."
 STUDIO_OFF = "Studio is off: slides get a simpler design pass that uses less of your AI plan."
+STUDIO_ASK = ('NEXT: unless you already asked it in this conversation, first ask the user one question with your question '
+              'tool where you have one (else one short message): header "Studio", question "Studio is on by default. Keep it on?"')
 PACKS_READY = "Its icon, flag, map and background libraries are ready."
 # An assistant runs the installer (Claude Code sets these for the commands it runs); a person's terminal has neither.
 ASSISTANT = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-loaded"}
@@ -88,9 +92,9 @@ class Welcome(ClientCase):
         _f, nxt, tell = self.assertStatus(self.welcome(), "OK", 0)
         text = tell.removeprefix("TELL THE USER: ")
         self.assertTrue(text.startswith(WELCOME), text)
-        self.assertIn(STUDIO_ON, text)
+        self.assertNotIn("Studio", text, "Studio is the person's own answer to one question, not a sentence (Carl, 6 Dec)")
         self.assertIn(PACKS_READY, text)
-        self.assertNotIn("?", text, "a state, never a question (24 Nov: he asked 'can you turn studio on?' 10 s later)")
+        self.assertNotIn("?", text, "the welcome itself asks nothing")
         self.assertTrue(text.endswith("To use it in this session, type /reload-plugins first: it loads Theodore here."),
                         "Claude Code: the first deck in the same session, once /reload-plugins has loaded the plugin")
         self.assertNotIn("quit the app", text, "the app's chats only when the user asks")
@@ -98,15 +102,17 @@ class Welcome(ClientCase):
         self.assertNotRegex(text, NO_TIME_CLAIM)
         self.assertLessEqual(len(text), 600)
         self.assertIn("at most five short lines", nxt)
-        self.assertIn("if they say they want Studio off, run", nxt)
-        self.assertIn("studio off", nxt)
+        self.assertTrue(nxt.startswith(STUDIO_ASK), nxt)
+        self.assertIn('if they choose to turn it off, run', nxt)
+        self.assertIn("studio off. Then give the user this welcome now", nxt)
+        self.assertTrue(self.state("state/style.json")["pending"], "a first welcome leaves the style to the first deck")
         self.assertTrue(nxt.endswith(". This welcome is your whole closing message: say nothing about permissions, settings or "
                                      "uninstalling unless the user asks."), nxt)
-        _f, _n, again = self.assertStatus(self.welcome(), "OK", 0)       # set up again: the state is said again
-        self.assertIn(STUDIO_ON, again)
+        _f, again, _t = self.assertStatus(self.welcome(), "OK", 0)       # set up again: the question is asked again
+        self.assertTrue(again.startswith(STUDIO_ASK), again)
 
     def test_studio_off_not_in_the_plan_or_not_readable(self):
-        for answer, said in (({"studio_enabled": False, "included": True, "available": True}, STUDIO_OFF),
+        for answer, said in (({"studio_enabled": False, "included": True, "available": True}, None),
                              ({"studio_enabled": True, "included": False, "available": True},
                               "Studio, a deeper design pass for each slide, is not part of your Theodore plan."),
                              ({"studio_enabled": True, "included": True, "available": False}, None),
@@ -117,7 +123,11 @@ class Welcome(ClientCase):
                 self.assertIn(said, tell, answer)
             else:
                 self.assertNotIn("Studio", tell, answer)
-            self.assertEqual("studio off" in nxt, bool(answer and answer["included"] and answer["available"]), (answer, nxt))
+            asked = bool(answer and answer["included"] and answer["available"])
+            self.assertEqual(" studio o" in nxt, asked, (answer, nxt))
+            if asked and not answer["studio_enabled"]:
+                self.assertIn('question "Studio is off for your account. Turn it on?"', nxt)
+                self.assertIn("studio on. Then give", nxt)
             self.assertIn(PACKS_READY, tell)
 
     def test_packs_still_downloading_say_about_how_much_is_left(self):
@@ -148,7 +158,7 @@ class Welcome(ClientCase):
         first, nxt, tell = self.assertStatus(self.client("doctor", env=ASSISTANT), "OK", 0)
         self.assertIn("Set-up is finished.", first)
         self.assertTrue(tell.startswith("TELL THE USER: " + WELCOME), tell)
-        self.assertIn(STUDIO_ON, tell)
+        self.assertTrue(nxt.startswith(STUDIO_ASK), nxt)
         self.assertFalse(self.state("state/welcome.json")["owed"])
         _f, _n, tell = self.assertStatus(self.client("status", env=ASSISTANT), "OK", 0)
         self.assertEqual(tell, f"TELL THE USER: Theodore is ready. {STUDIO_ON} {PACKS_READY}")
@@ -156,11 +166,23 @@ class Welcome(ClientCase):
     def test_owed_to_an_assistant_that_never_checked_it_heads_its_first_instructions(self):
         self.assertEqual(self.welcome(env={}).returncode, 0)
         body = self.client("skill", "pptx", env=ASSISTANT).stdout
-        self.assertTrue(body.startswith(f"THEODORE NOTICE: Theodore is set up and signed in on this computer. {STUDIO_ON} "
-                                        f"{PACKS_READY} Tell the user once, in one or two lines; it does not stop this task.\n"),
-                        body[:400])
+        self.assertTrue(body.startswith(f"THEODORE NOTICE: Theodore is set up and signed in on this computer. "
+                                        f"{PACKS_READY} Tell the user once, in one or two lines; it does not stop this task. "
+                                        "Then, unless you already asked it in this conversation, ask the user one question "
+                                        'with your question tool where you have one (else one short message): header "Studio", '
+                                        'question "Studio is on by default. Keep it on?"'), body[:600])
+        self.assertNotIn(STUDIO_ON, body.split("\n", 1)[0], "asked, not stated")
         self.assertFalse(self.state("state/welcome.json")["owed"])
+        self.assertTrue(self.state("state/style.json").get("pending"), "the owed welcome is a first welcome: style asked once")
         self.assertNotIn("THEODORE NOTICE: Theodore is set up", self.client("skill", "pptx", env=ASSISTANT).stdout, "once")
+
+    def test_an_owed_welcome_asks_studio_then_the_first_deck_asks_the_style(self):
+        self.assertEqual(self.welcome(env={}).returncode, 0)
+        lines = self.client("skill", "deck-design", env=ASSISTANT).stdout.splitlines()
+        notices = [line for line in lines if line.startswith("THEODORE NOTICE:")]
+        self.assertEqual(len(notices), 2, notices)
+        self.assertIn('"Studio is on by default. Keep it on?"', notices[0])
+        self.assertIn(" style and follow its answer", notices[1])
 
     def test_codex_needs_a_new_session_and_runs_nothing_else(self):
         _f, nxt, tell = self.assertStatus(self.welcome(env={"CODEX_THREAD_ID": "t-1"}), "OK", 0)
@@ -264,9 +286,10 @@ class WelcomeAfterSignInByLink(ClientCase):
                          "the engine is installed: no set-up job is started")
         self.assertIn("this computer is signed in to Theodore", first)
         self.assertTrue(tell.startswith("TELL THE USER: " + WELCOME), tell)
-        self.assertIn(STUDIO_ON, tell)
+        self.assertNotIn("Studio", tell)
         self.assertNotIn("A last download", tell)
-        self.assertTrue(nxt.startswith("NEXT: give the user this welcome now, in this conversation, in at most five short lines"), nxt)
+        self.assertTrue(nxt.startswith(STUDIO_ASK), nxt)
+        self.assertIn("Then give the user this welcome now, in this conversation, in at most five short lines", nxt)
         self.assertTrue(nxt.endswith("This welcome is your whole closing message: say nothing about permissions, settings or "
                                      "uninstalling unless the user asks."), nxt)
         state = self.state("state/welcome.json")
@@ -287,7 +310,7 @@ class WelcomeAfterSignInByLink(ClientCase):
         self.assertIn("Set-up is finished.", first)
         self.assertTrue(tell.startswith("TELL THE USER: " + WELCOME), tell)
         self.assertNotIn("A last download", tell)
-        self.assertTrue(nxt.startswith("NEXT: give the user this welcome now"), nxt)
+        self.assertTrue(nxt.startswith(STUDIO_ASK), nxt)
         state = self.state("state/welcome.json")
         self.assertTrue(state["given"])
         self.assertFalse(state["owed"])
@@ -348,6 +371,143 @@ class WelcomeAfterSignInByLink(ClientCase):
         state = self.state("state/welcome.json")
         self.assertTrue(state["given"])
         self.assertFalse(state["owed"])
+
+
+class ChatSignInFirst(ClientCase):
+    """Codex, 7 Dec 2026 (staging 0.5.30, the plugin added alone): the chat tool's first begin answered sign-in required,
+    the person approved, and the next begin finished the sign-in and built the deck; the welcome, the Studio question and
+    the style questions were never given. The sign-in's welcome was made inside that begin and dropped. In one process:
+    the chat tool's begin as Codex, the Claude app's Code tab (the account's plugin) and a chat call it."""
+
+    HOSTS = {"codex": {"CODEX_THREAD_ID": "t-1"},
+             "code tab": {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "claude-desktop", "CLAUDE_CODE_SESSION_ID": "s-1"},
+             "app chat": {"THEODORE_HOST": "claude-desktop"}}     # the relay names the host for a chat (mcp.Relay)
+
+    def setUp(self):
+        super().setUp()
+        self.ready()
+        self.assertStatus(self.client("logout"), "OK", 0)       # the plugin added alone: nothing signed in, nothing given
+        for name in ("welcome.json", "style.json"):
+            (self.box.home / "state" / name).unlink(missing_ok=True)
+
+    def in_process(self, host_env: dict):
+        from unittest import mock
+        from theodore_client import core
+        env = {k: v for k, v in self.box.env.items() if k not in ("CODEX_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+                                                                    "CLAUDE_CODE_SESSION_ID", "CODEX_HOME")}
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.dict(os.environ, {**env, **host_env}, clear=True))
+        stack.enter_context(mock.patch.object(core, "_HOME", None))
+        stack.enter_context(mock.patch.object(core, "_CONFIG", None))
+        return stack
+
+    def begin(self):
+        from types import SimpleNamespace
+        from theodore_client.service import chat
+        service = SimpleNamespace(texts=SimpleNamespace(guide=lambda *a, **k: ["ENTRY TEXT\n"]))
+        result = chat.desktop_call(service, {"action": "begin"})
+        self.assertFalse(result.get("isError"), result)
+        return result["content"][0]["text"]
+
+    def signed_in_by_the_first_begin(self):
+        from theodore_client import account
+        self.client("logout")
+        for name in ("welcome.json", "style.json"):
+            (self.box.home / "state" / name).unlink(missing_ok=True)
+        self.assertEqual(account.login_start(link=True).name, "SIGN_IN_REQUIRED")   # the first begin's answer
+        self.api.approve_device()                                                   # the person approves
+
+    def test_codex_asks_everything_in_one_message_that_ends_its_turn(self):
+        """Codex, staging 0.5.31 (8 Dec 2026): told to ask with a question tool it does not have, it put the Studio and
+        style questions in a progress line, never ended its turn, built the whole deck without an answer, and never
+        relayed the welcome. Codex gets one notice: the welcome to relay as written, every question numbered in one
+        message, and the turn ended before anything is built."""
+        with self.in_process(self.HOSTS["codex"]):
+            from theodore_client.service import chat
+            self.signed_in_by_the_first_begin()
+            text = self.begin()
+            notices = [line for line in text.splitlines() if line.startswith("THEODORE NOTICE:")]
+            self.assertEqual(len(notices), 1, text[:3000])
+            notice = notices[0]
+            self.assertIn("before you plan or build anything, send the user ONE message", notice)
+            self.assertIn(f'starts with this welcome, as written: "{WELCOME}', notice)
+            self.assertIn("END YOUR TURN and wait for their answer", notice)
+            self.assertNotIn("question tool", notice, "Codex has none here")
+            for number, words in ((1, '"Studio is on by default. Keep it on?"'), (2, '"Which corners'),
+                                  (3, '"Which fills'), (4, '"Do you like photos')):
+                self.assertRegex(notice, rf'{number}\. header "[A-Za-z]+", question {re.escape(words)}')
+            self.assertEqual(len(re.findall(r"!\[[^\]]+\]\(/[^)]+\.jpg\)", notice)), 6, "the pairs as pictures")
+            self.assertIn('with action "studio" and studio "off"', notice)
+            self.assertIn('with action "style" and corners, fills and pictures', notice)
+            self.assertNotIn('and follow its answer', notice, "no second round trip")
+            self.assertLess(notice.index("END YOUR TURN"), text.index("ENTRY TEXT"))
+            self.assertTrue(self.state("state/welcome.json")["given"])
+            self.assertNotIn("THEODORE NOTICE:", self.begin(), "asked once, answered or not")
+            self.assertIn("ENTRY TEXT", self.begin())
+            self.assertTrue(chat.desktop_call(None, {"action": "style", "corners": "sharp", "fills": "any",
+                                                     "pictures": "any"})["content"])
+
+    def test_the_first_begin_after_the_sign_in_gives_the_welcome_studio_and_the_style_once(self):
+        for host, host_env in self.HOSTS.items():
+            if host == "codex":
+                continue                # its own test: one message that ends the turn
+            with self.subTest(host=host), self.in_process(host_env):
+                from theodore_client.service import chat
+                self.signed_in_by_the_first_begin()
+
+                text = self.begin()                     # "Done": the next begin finishes the sign-in and starts the deck
+                notices = [line for line in text.splitlines() if line.startswith("THEODORE NOTICE:")]
+                self.assertEqual(len(notices), 2, text[:1500])
+                self.assertIn(WELCOME, notices[0])
+                self.assertIn('"Studio is on by default. Keep it on?"', notices[0])
+                self.assertIn('with action "studio" and studio "off"', notices[0], "a chat answers it with its tool")
+                self.assertNotIn("login", notices[0])
+                self.assertIn('with action "style" and follow its answer', notices[1])
+                self.assertIn("with your question tool where you have one", notices[0], "asked with the host's own tool")
+                self.assertNotIn("END YOUR TURN", text, "only Codex, which has no question tool, ends its turn")
+                self.assertNotIn("ONE message", text)
+                self.assertIn("ENTRY TEXT", text)
+                self.assertTrue(self.state("state/welcome.json")["given"])
+
+                chat.desktop_call(None, {"action": "style"})        # the style questions, asked once
+                again = self.begin()
+                self.assertNotIn("THEODORE NOTICE:", again, "each once")
+
+    def test_with_the_engine_still_downloading_the_chat_is_welcomed_at_once(self):
+        """A chat has no `status --wait` to give a welcome later. The Codex run's own case: Theodore's service answers the
+        tool, and its process carries none of Codex's variables (the host comes with each call), so the sign-in's welcome
+        was left owed for a `status` no chat runs, and the style was never marked to ask."""
+        shutil.rmtree(self.box.home / "engines")
+        with self.in_process({"THEODORE_HOST": "codex"}):      # the call's host, none of Codex's own variables
+            from theodore_client import account
+            self.assertEqual(account.login_start(link=True).name, "SIGN_IN_REQUIRED")
+            self.api.approve_device()
+            text = self.begin()
+            self.assertIn(f'starts with this welcome, as written: "{WELCOME}', text)
+            self.assertIn('question "Which corners', text)
+            self.assertIn("END YOUR TURN", text)
+        self.box.wait_jobs()
+
+    def test_claude_code_on_its_own_skills_keeps_its_question_tool(self):
+        """Claude Code through the plugin's skills and launcher: the welcome's Studio question and the style questions
+        go through AskUserQuestion, one at a time, and nothing tells it to end its turn."""
+        self.sign_in()
+        env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-1"}
+        _f, nxt, _t = self.assertStatus(self.client("welcome", env=env), "OK", 0)
+        self.assertIn("with your question tool where you have one", nxt)
+        body = self.client("skill", "deck-design", env=env).stdout
+        _f, style_next, _t = self.assertStatus(self.client("style", env=env), "OK", 0)
+        self.assertIn("AskUserQuestion", style_next)
+        for said in (nxt, body, style_next):
+            self.assertNotIn("END YOUR TURN", said)
+            self.assertNotIn("ONE message", said)
+
+    def test_the_chat_switches_studio_with_its_own_tool(self):
+        self.sign_in()
+        with self.in_process(self.HOSTS["codex"]):
+            from theodore_client.service import chat
+            out = chat.desktop_call(None, {"action": "studio", "studio": "off"})["content"][0]["text"]
+            self.assertIn("Studio is off for this account", out)
 
 
 if __name__ == "__main__":

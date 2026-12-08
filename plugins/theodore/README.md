@@ -32,7 +32,7 @@ Questions and security reports: support@theodoreand.ai
 
 The plugin itself is small: two entries Claude can load (`theodore:pptx` for PowerPoint files, `theodore:deck-design`
 for deck design), a launcher beside each (`scripts/theodore`, and `theodore.cmd` for Windows), one helper definition
-(`agents/studio.md`), four hooks and the definition of a local tool server. It holds no engine and no design method.
+(`agents/studio.md`), four hooks, one drawing module with three pictures, and the definition of a local tool server. It holds no engine and no design method.
 The same disclosure, in full and meant to be checked against the code, is in `SECURITY.md` and `README.md` of this
 repository, with the source of the client the launcher installs.
 
@@ -61,6 +61,10 @@ High effort uses more of your AI plan than the default; the rest of your session
     the hook's own shell, which checks that the file `state/share-conversations` is absent from Theodore's folder and
     ends, starting nothing. The file is there only if you switched on sharing your requests in Theodore's Settings (off
     unless you do); see "Shared requests" below.
+- **One drawing module** (`hooks/register.tsx`, Claude Code 2.1.287 and later; your organisation may turn plugin
+  modules off): when the assistant asks you one of Theodore's three style questions (asked once, at your first deck),
+  it draws two example slides above that question, from the pictures in `assets/style`. It draws above no other
+  question, reads only those pictures, runs no program and sends nothing.
 - No service and no scheduled task. Downloads started during set-up, and the engine's helper process (up to 30 idle
   minutes), each end by themselves.
 - On a Mac, only when asked (`pptx doctor --powerpoint`): your own PowerPoint opens a copy of a deck to see whether it
