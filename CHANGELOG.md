@@ -8,6 +8,8 @@
   update waits long enough for the new service to start.
 - On Windows without Git, a plugin added first now fetches the Git Bash that Claude Code needs, so Claude Code no
   longer blocks Theodore's skills in every session.
+- Set-up inside a conversation (the Code tab, Claude Code, Codex) gives the link to add Theodore in Claude instead of
+  opening Claude's add window over the session.
 
 ## 0.5.34
 
