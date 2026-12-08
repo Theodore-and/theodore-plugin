@@ -463,6 +463,9 @@ class ChatSignInFirst(ClientCase):
                 self.assertIn('with action "studio" and studio "off"', notices[0], "a chat answers it with its tool")
                 self.assertNotIn("login", notices[0])
                 self.assertIn('with action "style" and follow its answer', notices[1])
+                self.assertIn("with your question tool where you have one", notices[0], "asked with the host's own tool")
+                self.assertNotIn("END YOUR TURN", text, "only Codex, which has no question tool, ends its turn")
+                self.assertNotIn("ONE message", text)
                 self.assertIn("ENTRY TEXT", text)
                 self.assertTrue(self.state("state/welcome.json")["given"])
 
@@ -484,6 +487,20 @@ class ChatSignInFirst(ClientCase):
             self.assertIn('question "Which corners', text)
             self.assertIn("END YOUR TURN", text)
         self.box.wait_jobs()
+
+    def test_claude_code_on_its_own_skills_keeps_its_question_tool(self):
+        """Claude Code through the plugin's skills and launcher: the welcome's Studio question and the style questions
+        go through AskUserQuestion, one at a time, and nothing tells it to end its turn."""
+        self.sign_in()
+        env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-1"}
+        _f, nxt, _t = self.assertStatus(self.client("welcome", env=env), "OK", 0)
+        self.assertIn("with your question tool where you have one", nxt)
+        body = self.client("skill", "deck-design", env=env).stdout
+        _f, style_next, _t = self.assertStatus(self.client("style", env=env), "OK", 0)
+        self.assertIn("AskUserQuestion", style_next)
+        for said in (nxt, body, style_next):
+            self.assertNotIn("END YOUR TURN", said)
+            self.assertNotIn("ONE message", said)
 
     def test_the_chat_switches_studio_with_its_own_tool(self):
         self.sign_in()
