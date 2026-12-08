@@ -355,6 +355,8 @@ class Workflows(unittest.TestCase):
         for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
             if workflow.name in ("gate.yml", "gate-jobs.yml"):
                 continue  # the self-hosted gate: test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool
+            if workflow.name == "release-check.yml":
+                continue  # test_the_release_check_holds_nothing_on_its_push_runs
             text = workflow.read_text()
             on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
             self.assertTrue(all("self-hosted" not in r for r in re.findall(r"^\s+runs-on:\s*(.+)$", text, re.M)), workflow.name)
@@ -362,6 +364,23 @@ class Workflows(unittest.TestCase):
             self.assertNotIn("push", on, workflow.name)
             self.assertNotIn("pull_request", on, workflow.name)
             self.assertNotIn("schedule", on, workflow.name)
+
+    def test_the_release_check_holds_nothing_on_its_push_runs(self):
+        """L1 of the release check (ci/RELEASE-CHECK.md) runs for every push on GitHub-hosted runners only: no secret,
+        a read-only token that is not kept, no pull_request trigger, no self-hosted runner."""
+        text = (ROOT / ".github" / "workflows" / "release-check.yml").read_text()
+        on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"^  (\S+):", on, re.M), ["push", "workflow_dispatch"])
+        self.assertNotIn("pull_request", on)
+        self.assertIn("\npermissions:\n  contents: read\n", text)
+        self.assertNotIn("secrets.", text)
+        self.assertIn("persist-credentials: false", text)
+        self.assertTrue(all("self-hosted" not in r and "theodore" not in r for r in re.findall(r"^\s+runs-on:\s*(.+)$", text, re.M)))
+        uses = re.findall(r"^\s*(?:-\s+)?uses:\s*(\S+)", text, re.M)
+        self.assertGreaterEqual(len(uses), 3)
+        for action in uses:
+            with self.subTest(action):
+                self.assertRegex(action, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 
     def test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool(self):
         """This repository is public. The gate (gate.yml) starts on a push or by hand and only calls gate-jobs.yml at

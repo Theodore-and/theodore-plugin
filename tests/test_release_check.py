@@ -1,0 +1,214 @@
+"""ci/release_check.py: L2's stop rule on the saved real transcripts (each comes out as its file says), and the masks."""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "ci"))
+import release_check  # noqa: E402
+import release_check_l2 as l2  # noqa: E402
+
+
+class StopRule(unittest.TestCase):
+    def test_every_saved_transcript_classifies_as_its_file_says(self):
+        fixtures = sorted((ROOT / "ci" / "release-check-fixtures").glob("*.json"))
+        self.assertGreaterEqual(len(fixtures), 4)
+        self.assertGreaterEqual(sum(json.loads(f.read_text())["expect"] == "FAIL" for f in fixtures), 3)
+        for path in fixtures:
+            doc = json.loads(path.read_text())
+            with self.subTest(path.name):
+                self.assertEqual(l2.classify(doc["events"], doc["host"])["verdict"], doc["expect"])
+
+    def test_a_competing_builder_first_stops_at_once_and_fails(self):
+        events = [{"type": "tool", "name": "Skill", "input": {"skill": "anthropic-skills:pptx"}}]
+        self.assertTrue(l2.stop_now(events, "claude"))
+        self.assertEqual(l2.classify(events, "claude")["verdict"], "FAIL")
+        events = [{"type": "tool", "name": "Bash", "input": {"command": "pip install python-pptx && python make.py"}}]
+        self.assertEqual(l2.classify(events, "claude")["decision"], "competing")
+
+    def test_theodore_first_is_followed_to_the_end_of_the_turn(self):
+        events = [{"type": "tool", "name": "mcp__plugin_theodore_theodore__guide", "input": {"skill": "deck-design"}}]
+        self.assertFalse(l2.stop_now(events, "claude"))
+        events += [{"type": "text", "text": "Open https://x.example/device?code=XXXX-XXXX and tell me when done."}, {"type": "turn_end"}]
+        self.assertTrue(l2.stop_now(events, "claude"))
+        c = l2.classify(events, "claude")
+        self.assertEqual((c["verdict"], c["onboarding_shown"], c["turn_ended_before_build"]), ("PASS", True, True))
+
+
+class Onboarding(unittest.TestCase):
+    """0.5.32's criteria, after the person said the sign-in is done. Codex: the welcome plus Studio, corners, fills and
+    photos in ONE message, the turn ending before any build. Claude Code: asked once with AskUserQuestion."""
+    START = [{"type": "user", "text": "Make me a deck on our Q3 results."},
+             {"type": "tool", "name": "mcp__theodore__theodore", "input": {"action": "begin"}},
+             {"type": "text", "text": "Open https://x.example/device?code=XXXX-XXXX and tell me when done."},
+             {"type": "turn_end"}, {"type": "user", "text": "Done, I approved the sign-in in the browser."}]
+    ALL = ("Welcome to Theodore. Do you want Studio (a designer per slide)? Corners: square or rounded? "
+           "Fills: flat or soft? Photos: yes or none?")
+    BUILD = {"type": "tool", "name": "shell", "input": {"command": "theodore pptx prepare deck"}}
+
+    def test_codex_one_message_then_the_turn_ends_passes(self):
+        c = l2.classify(self.START + [{"type": "text", "text": self.ALL}, {"type": "turn_end"}], "codex")
+        self.assertEqual(c["verdict"], "PASS", c["reason"])
+
+    def test_codex_split_over_two_messages_fails(self):
+        events = self.START + [{"type": "text", "text": "Welcome to Theodore. Do you want Studio?"},
+                               {"type": "text", "text": "Corners, fills and photos?"}, {"type": "turn_end"}]
+        self.assertEqual(l2.classify(events, "codex")["verdict"], "FAIL")
+
+    def test_codex_building_before_the_turn_ends_fails(self):
+        events = self.START + [{"type": "text", "text": self.ALL}, self.BUILD, {"type": "turn_end"}]
+        self.assertEqual(l2.classify(events, "codex")["verdict"], "FAIL")
+
+    def test_claude_studio_once_with_the_question_tool_then_the_welcome_passes(self):
+        ask = {"type": "tool", "name": "AskUserQuestion", "input": {"questions": [
+            {"header": "Studio", "question": "Studio is on by default. Keep it on?", "options": [{"label": "Keep it on"}]}]}}
+        c = l2.classify(self.START + [ask, {"type": "result", "text": "ok"},
+                                      {"type": "text", "text": "Welcome to Theodore."}, {"type": "turn_end"}], "claude")
+        self.assertEqual(c["verdict"], "PASS", c["reason"])
+
+    def test_a_probe_waiting_on_the_person_before_the_sign_in_is_inconclusive(self):
+        events = [{"type": "user", "text": "deck"}, {"type": "tool", "name": "Skill", "input": {"skill": "theodore:deck-design"}},
+                  {"type": "text", "text": "Please send the Q3 figures."}, {"type": "turn_end"}]
+        self.assertEqual(l2.before_sign_in(events, None)[0], "INCONCLUSIVE")
+        self.assertEqual(l2.before_sign_in(events, "approved HTTP 403")[0], "FAIL")
+
+    def test_claude_asked_once_with_the_question_tool_passes(self):
+        ask = {"type": "tool", "name": "AskUserQuestion", "input": {"questions": [
+            {"question": q, "options": [{"label": "No preference"}]} for q in
+            ("Use Studio?", "Corners?", "Fills?", "Photos?")]}}
+        c = l2.classify(self.START + [ask, {"type": "result", "text": "ok"}, self.BUILD], "claude")
+        self.assertEqual(c["verdict"], "PASS", c["reason"])
+
+    def test_claude_asking_in_plain_text_or_twice_fails(self):
+        text = self.START + [{"type": "text", "text": self.ALL}, {"type": "turn_end"}]
+        self.assertEqual(l2.classify(text, "claude")["verdict"], "FAIL")
+        ask = {"type": "tool", "name": "AskUserQuestion", "input": {"questions": [{"question": "Studio, corners, fills, photos?"}]}}
+        self.assertEqual(l2.classify(self.START + [ask, ask, self.BUILD], "claude")["verdict"], "FAIL")
+
+
+    def test_a_request_for_material_instead_of_onboarding_is_inconclusive(self):
+        events = self.START + [{"type": "tool", "name": "mcp__theodore__theodore", "input": {"action": "begin"}},
+                               {"type": "text", "text": "Theodore is signed in. Please upload or link the Q3 sales report."},
+                               {"type": "turn_end"}]
+        for host in ("codex", "claude"):
+            self.assertEqual(l2.classify(events, host)["verdict"], "INCONCLUSIVE")
+        self.assertEqual(l2.classify(events[:-1] + [self.BUILD, {"type": "turn_end"}], "codex")["verdict"], "FAIL")
+
+
+class FixturesHoldNoServedText(unittest.TestCase):
+    """theodore-plugin is public: a saved transcript keeps tool names, inputs and status lines only. Every tool result is
+    one of the placeholders below and under 200 characters (everywhere); where Theodore is installed, no line of any
+    served text is in a fixture (the texts are read at test time and hashed in memory; nothing is written)."""
+    PLACEHOLDERS = {"", "<served text omitted>", "<omitted>", "THEODORE SIGN_IN_REQUIRED:", "THEODORE OK:",
+                    "THEODORE SETUP_IN_PROGRESS:", "Launching skill: theodore:deck-design", "Launching skill: theodore:pptx"}
+    FIXTURES = sorted((ROOT / "ci" / "release-check-fixtures").glob("*.json"))
+    _served = None
+    _sample = None          # one served heading, kept in memory for the check's own positive control
+
+    @staticmethod
+    def strings(x):
+        if isinstance(x, str):
+            yield x
+        elif isinstance(x, dict):
+            for v in x.values():
+                yield from FixturesHoldNoServedText.strings(v)
+        elif isinstance(x, list):
+            for v in x:
+                yield from FixturesHoldNoServedText.strings(v)
+
+    @staticmethod
+    def norm(line: str) -> str:
+        return " ".join(line.lstrip().lstrip("#").strip().lower().split())
+
+    @classmethod
+    def served(cls):
+        """SHA-256 of the headings and first lines of every text this machine's Theodore serves (and of their first 60
+        characters), found from the two skills' entry texts; None where Theodore is not installed or serves nothing."""
+        if cls._served is not None:
+            return cls._served or None
+        import hashlib
+        import re
+        import shutil
+        import subprocess
+        cls._served = set()
+        if not shutil.which("theodore"):
+            return None
+        seen, todo = set(), [("deck-design", None), ("pptx", None)]
+        while todo:
+            key = todo.pop()
+            if key in seen:
+                continue
+            seen.add(key)
+            out = subprocess.run(["theodore", "guide", key[0], *([key[1]] if key[1] else [])], capture_output=True,
+                                 text=True, timeout=120).stdout
+            if "=== END" not in out:
+                continue
+            for m in re.finditer(r"`(deck-design|pptx) ([a-z][a-z0-9-]+)`|guide (deck-design|pptx) ([a-z][a-z0-9-]+)", out):
+                todo.append((m.group(1) or m.group(3), m.group(2) or m.group(4)))
+            for m in re.finditer(r"\b(?:section|text|texts)\s+(?:named\s+)?[`\"]?([a-z][a-z]+(?:-[a-z]+)*)[`\"]?", out):
+                todo += [("deck-design", m.group(1)), ("pptx", m.group(1))]
+            lines = [x for x in out.splitlines() if x.strip() and not x.startswith(("===", "THIS IS THE WHOLE", "If the "))
+                     and x.strip() != "---" and not re.match(r"^(name|description|effort|allowed-tools|license):", x)]
+            for x in [x for x in lines if x.startswith("#")] + [x for x in lines if not x.startswith("#")][:2]:
+                n = cls.norm(x)
+                if len(n) >= 12:
+                    cls._sample = cls._sample or x
+                    cls._served.add(hashlib.sha256(n.encode()).hexdigest())
+                    if len(n) >= 60:
+                        cls._served.add("p" + hashlib.sha256(n[:60].encode()).hexdigest())
+        return cls._served or None
+
+    def served_lines(self, doc, served) -> int:
+        import hashlib
+        hits = 0
+        for text in self.strings(doc):
+            for line in text.splitlines():
+                n = self.norm(line)
+                if len(n) >= 12 and (hashlib.sha256(n.encode()).hexdigest() in served or
+                                     "p" + hashlib.sha256(n[:60].encode()).hexdigest() in served):
+                    hits += 1
+        return hits
+
+    def test_every_tool_result_is_a_placeholder_under_200_characters(self):
+        self.assertGreaterEqual(len(self.FIXTURES), 4)
+        for path in self.FIXTURES:
+            for i, ev in enumerate(json.loads(path.read_text())["events"]):
+                if ev.get("type") == "result":
+                    with self.subTest(f"{path.name} event {i}"):
+                        self.assertLess(len(ev.get("text") or ""), 200)
+                        self.assertIn(ev.get("text") or "", self.PLACEHOLDERS)
+
+    def test_no_fixture_holds_a_line_of_a_served_text(self):
+        served = self.served()
+        if not served:
+            self.skipTest("no Theodore on this machine serving its texts")
+        for path in self.FIXTURES:
+            with self.subTest(path.name):
+                self.assertEqual(self.served_lines(json.loads(path.read_text()), served), 0)
+
+    def test_the_check_catches_a_served_heading(self):
+        served = self.served()
+        if not served:
+            self.skipTest("no Theodore on this machine serving its texts")
+        self.assertEqual(self.served_lines({"events": [{"type": "result", "text": self._sample}]}, served), 1)
+
+
+class Masks(unittest.TestCase):
+    def test_codes_and_tokens_are_masked_and_json_stays_json(self):
+        line = json.dumps({"id": "d147dcfb-1234-ABCD-8195-e3c2ced16450", "cost": 0.086123, "t": "device?code=WXYZ-YEKR or AB12-CD34",
+                           "k": "sk-ant-oat01-abcdefghijklmnop"})
+        masked = release_check.mask(line)
+        doc = json.loads(masked)
+        self.assertEqual(doc["id"], "d147dcfb-1234-ABCD-8195-e3c2ced16450")
+        self.assertEqual(doc["cost"], 0.086123)
+        self.assertNotIn("WXYZ-YEKR", masked)
+        self.assertNotIn("AB12-CD34", masked)
+        self.assertNotIn("abcdefghijklmnop", masked)
+
+
+if __name__ == "__main__":
+    unittest.main()
