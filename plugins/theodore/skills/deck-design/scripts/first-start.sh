@@ -16,9 +16,13 @@
 #     after the last line read is consumed, so the client reads on from there.
 # Exit: 0 the input ended; 10 hand over; 11 nothing read, nothing served (the launcher's own path then, as before);
 # 12 hand over an initialize not yet answered (a case this file does not serve).
+# Before it reads its first byte it makes <adopt-file>.read: the launcher then never takes its own path (which would
+# wait for an initialize the host already sent) unless the hand-over file is there; without it, it exits 1. So a
+# responder that dies or is killed after reading ends the session instead of leaving it connected but dead.
 #
 # Trust: it reads only its standard input and the files named above; nothing it reads is evaluated or used as a command
-# or a path. A line over 1 MiB is refused unread (beyond the cap), and a line that is not JSON gets JSON-RPC's parse error.
+# or a path. A line over 1 MiB is read whole by `read` but nothing in it is parsed or used: it is answered with
+# -32600 (message too long). A line that is not JSON gets JSON-RPC's parse error.
 # Values taken from a message (the id, the method, the client's name, the protocol version) are checked by a streaming
 # parser in awk (one byte a record, so its time grows with the line, never with its square) before any is used, and
 # only the id is ever written back: as the exact JSON token the host sent.
@@ -257,7 +261,8 @@ fs_tool_call() { # id: wait (bounded) for the runtime's first part; then hand ov
       *) fs_status=$fs_status$fs_rest; break ;;
     esac
   done
-  [ -n "$fs_status" ] || fs_status="THEODORE SETUP_IN_PROGRESS: Theodore is setting itself up on this computer.
+  # Only when the launcher said nothing: its own status at the set-up's start, word for word (theodore, progress_status).
+  [ -n "$fs_status" ] || fs_status="THEODORE SETUP_IN_PROGRESS: Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at 0% (starting).
 NEXT: call the same Theodore tool again in 20 seconds. Do not use another slide tool meanwhile.
 TELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
   fs_put "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"$(fs_json_text "$fs_status")\"}]}}"
@@ -268,6 +273,7 @@ TELL THE USER: Theodore is setting itself up for the first time. This takes a fe
 FS_INIT= FS_PENDING= FS_LISTED=0 FS_TOOLS=$T_TOOLS_PLUGIN
 FS_CR=$(printf '\r')
 fs_log "started (for ${FS_FOR:-plugin})"
+: > "$FS_ADOPT.read" 2>/dev/null || exit 11       # before the first byte read (see Exit above)
 while :; do
   fs_line=
   if ! IFS= read -r fs_line; then
@@ -305,7 +311,8 @@ while :; do
       fs_protocol=${T_PROTOCOLS%% *}
       for fs_p in $T_PROTOCOLS; do [ "$P_PROTOCOL" = "$fs_p" ] && fs_protocol=$fs_p; done
       [ "$P_HASID" = 1 ] || P_ID=null
-      fs_sub "$fs_t" @ID@ "$P_ID"; fs_sub "$FS_OUT" @PROTOCOL@ "$fs_protocol"; fs_sub "$FS_OUT" @VERSION@ "$FS_VERSION"
+      # The id last: a string id may itself hold @PROTOCOL@ or @VERSION@, which no later replacement may reach.
+      fs_sub "$fs_t" @PROTOCOL@ "$fs_protocol"; fs_sub "$FS_OUT" @VERSION@ "$FS_VERSION"; fs_sub "$FS_OUT" @ID@ "$P_ID"
       fs_put "$FS_OUT"
       fs_log "initialize answered in $(( $(fs_ms) - FS_T0 )) ms after the responder started (client $(printf '%s' "$P_CLIENT" | cut -c1-60 | tr -cd 'A-Za-z0-9._:/ -'), for ${FS_FOR:-plugin})"
       fs_start_setup ;;

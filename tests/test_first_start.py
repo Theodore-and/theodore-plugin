@@ -33,7 +33,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from support import (CLIENT_DIR, ENGINE_DEPENDENCY, FAKE_PPTX, IS_WINDOWS, LAUNCHER_DIR, ROOT, RUNTIME_ID, ClientCase,  # noqa: E402
-                     FakeApi, Sandbox, engine_zip, fake_runtime_parts, sandbox_processes, zip_bytes)
+                     FakeApi, Sandbox, cmd_command, engine_zip, fake_runtime_parts, sandbox_processes, zip_bytes)
 
 from theodore_client import commands, core, install, routing  # noqa: E402
 
@@ -332,7 +332,9 @@ VARIANTS = (((), "claude-code"),                                        # Claude
             ((), "test"),                                               # anything else
             (("--for", "codex"), "codex-mcp-client"))                   # Codex (its mcp.json)
 # (id, protocol version asked): integer and string ids, each version the server takes, and one it does not.
-ASKED = ((0, "2025-06-18"), (7, "2025-03-26"), ("req-1", "2024-11-05"), (12, "2099-01-01"))
+# The last: a string id holding the data's own marks, which no replacement after the id's may reach.
+ASKED = ((0, "2025-06-18"), (7, "2025-03-26"), ("req-1", "2024-11-05"), (12, "2099-01-01"),
+         ('x"@PROTOCOL@ @VERSION@ @ID@*\\', "2025-03-26"))
 
 
 def rpc(ident, method: str, params: dict | None = None) -> dict:
@@ -694,6 +696,76 @@ class ThroughTheLauncher(unittest.TestCase):
         homes = [p for p in base.iterdir()]
         for home in homes:
             Sandbox.wait_jobs(SimpleHome(home))
+
+class KilledAfterReading(unittest.TestCase):
+    """A responder killed after it answered initialize: the launcher ends the session (exit 1). Its own path would
+    wait for an initialize the host already sent, and the session would look connected but be dead. On both launchers."""
+
+    def setUp(self):
+        self.api = FakeApi().start()
+        self.addCleanup(self.api.stop)
+        self.api.publish_runtime(RUNTIME_ID, fake_runtime_parts())
+        self.api.publish_engine("1.0.0-rc.3", engine_zip("1.0.0-rc.3"))
+        self.box = Sandbox(self.api)
+        self.addCleanup(self.box.close)
+
+    def responder_pid(self, proc) -> int | None:
+        if IS_WINDOWS:          # theodore.cmd runs in the cmd.exe the test started; the responder is its powershell.exe
+            found = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                    f"(Get-CimInstance Win32_Process -Filter \"ParentProcessId={proc.pid} AND Name='powershell.exe'\").ProcessId"],
+                                   capture_output=True, text=True, timeout=60).stdout.split()
+        else:
+            listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True, text=True, timeout=30).stdout
+            found = [line.split(None, 2)[0] for line in listed.splitlines()
+                     if len(line.split(None, 2)) == 3 and line.split(None, 2)[1] == str(proc.pid) and "first-start.sh" in line.split(None, 2)[2]]
+        return int(found[0]) if found else None
+
+    def test_a_kill_after_initialize_ends_the_session_instead_of_a_dead_one(self):
+        if IS_WINDOWS:
+            command = cmd_command(str(self.box.launcher.with_suffix("")), "mcp")
+        else:
+            command = ["/bin/sh", str(self.box.launcher), "mcp"]
+        env = {**self.box.env}
+        env.pop("CLAUDE_CODE_ENTRYPOINT", None)            # the launcher's own path would then wait 80 s for the runtime
+        python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
+        with self.api.hold_downloads(python["url"].split("/dl/", 1)[1]):
+            proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    cwd=str(self.box.tmp))
+            self.addCleanup(lambda: proc.poll() is None and proc.kill())
+            proc.stdin.write(lines_of(initialize(1, "claude-code")))
+            proc.stdin.flush()
+            self.assertEqual(json.loads(proc.stdout.readline())["id"], 1, "the responder answered")
+            pid = self.responder_pid(proc)
+            self.assertIsNotNone(pid, "the responder is the launcher's child")
+            if IS_WINDOWS:
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=60)
+            else:
+                os.kill(pid, 9)
+            started = time.monotonic()
+            proc.stdin.write(lines_of(rpc(2, "tools/list")))
+            proc.stdin.flush()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.fail("the session hangs after the responder was killed")
+            self.assertLess(time.monotonic() - started, 30)
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(proc.stdout.read(), b"", "nothing answers on a session whose initialize is lost")
+            self.assertNotIn(b"THEODORE ", proc.stderr.read(), "the launcher's own path did not run")
+        self.assertEqual(list((self.box.home / "state").glob("mcp-adopt-*")), [], "no hand-over or marker file is left")
+        self.box.wait_jobs()
+
+    def test_before_anything_is_read_its_own_path_still_serves(self):
+        """No marker: a responder that cannot start (here: none of its data) leaves the launcher's own path to serve."""
+        if IS_WINDOWS:
+            self.skipTest("PowerShell blocked is the rig's (proof A); here the file check")
+        (self.box.launcher.parent / "first-start.txt").unlink()
+        env = {**self.box.env, "CLAUDE_CODE_ENTRYPOINT": "cli"}
+        done = subprocess.run(["/bin/sh", str(self.box.launcher), "mcp"], env=env, input=b"", capture_output=True, timeout=120,
+                              cwd=str(self.box.tmp))
+        self.assertIn(b"THEODORE ", done.stderr, "the launcher's own path ran (its set-up reports on standard error)")
+        self.box.wait_jobs()
+
 
 class SimpleHome:
     """Enough of a Sandbox for its wait_jobs: a home of its own."""

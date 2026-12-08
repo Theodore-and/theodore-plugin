@@ -249,18 +249,32 @@ set "THEODORE_FS_DIR=%SELF_DIR%"
 set "THEODORE_FS_HOME=%HOME_DIR%"
 set "THEODORE_FS_LAUNCHER=%SELF%"
 set "THEODORE_FS_ADOPT=%HOME_DIR%\state\mcp-adopt-%RANDOM%%RANDOM%.txt"
+del /f /q "%THEODORE_FS_ADOPT%" "%THEODORE_FS_ADOPT%.read" >nul 2>&1
 set "THEODORE_FS_FOR="
 call :fs_for %*
 "%PWSH%" -NoLogo -NoProfile -NonInteractive -InputFormat None -Command "$ErrorActionPreference='Stop'; if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 11 }; . ([ScriptBlock]::Create([IO.File]::ReadAllText([IO.Path]::Combine($env:THEODORE_FS_DIR, 'first-start.ps1.txt'))))"
 set "FS_RC=%ERRORLEVEL%"
+rem The responder makes <adopt file>.read before it reads its first byte. Once it has read, the path below would wait
+rem for an initialize the host already sent (a session that looks connected but is dead): it is taken only with the
+rem hand-over file, and a responder that stopped without one (killed, or failed) ends the session instead.
+set "FS_READ="
+if exist "%THEODORE_FS_ADOPT%.read" set "FS_READ=1"
+del /f /q "%THEODORE_FS_ADOPT%.read" >nul 2>&1
 if "%FS_RC%"=="0" exit /b 0
+if not exist "%THEODORE_FS_ADOPT%" goto :mcp_no_adopt
 if "%FS_RC%"=="10" goto :mcp_adopt
-if "%FS_RC%"=="12" set "THEODORE_MCP_ADOPT=%THEODORE_FS_ADOPT%"
+if not "%FS_RC%"=="12" goto :mcp_no_adopt
+set "THEODORE_MCP_ADOPT=%THEODORE_FS_ADOPT%"
+goto :mcp_legacy
+:mcp_no_adopt
+del /f /q "%THEODORE_FS_ADOPT%" >nul 2>&1
+if defined FS_READ exit /b 1
 goto :mcp_legacy
 :mcp_adopt
 set "THEODORE_MCP_ADOPT=%THEODORE_FS_ADOPT%"
 call :check_ready
 if defined READY goto :run_client
+del /f /q "%THEODORE_FS_ADOPT%" >nul 2>&1
 exit /b 1
 rem The path before the responder: the MCP server's standard output carries only the protocol: setup reports to
 rem standard error, then the server starts once the client is there.

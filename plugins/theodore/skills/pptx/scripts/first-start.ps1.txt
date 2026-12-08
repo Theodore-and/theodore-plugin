@@ -11,6 +11,9 @@
 # Exit: 0 the input ended; 10 hand over (THEODORE_MCP_ADOPT); 11 nothing read, nothing served (theodore.cmd's own path,
 # as before: also a constrained language mode, which stops this text before it reads anything); 12 hand over a session
 # whose messages were read but whose answers this text could not finish (theodore.cmd's own path, then the client).
+# Before it reads its first byte it makes <adopt file>.read: theodore.cmd then never takes its own path (which would
+# wait for an initialize the host already sent) unless the hand-over file is there; without it, it exits 1. So a
+# responder that dies or is killed after reading ends the session instead of leaving it connected but dead.
 #
 # Trust: it reads only its standard input, one byte at a time (so the client reads on from where it stopped), and the
 # files above. Nothing it reads is evaluated or used as a command or a path: a message is parsed by .NET's
@@ -222,7 +225,8 @@ function Invoke-FsToolCall($idText, [string]$tool) {
     if (Test-FsReady) { Exit-FsAdopt 10 }
     $status = $status.Replace("`r`n", "`n").Trim().Replace('run the same command again', 'call the same Theodore tool again')
     if (-not $status) {
-        $status = "THEODORE SETUP_IN_PROGRESS: Theodore is setting itself up on this computer.`nNEXT: call the same Theodore tool again in 20 seconds. Do not use another slide tool meanwhile.`nTELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
+        # Only when the launcher said nothing: its own status at the set-up's start, word for word (theodore.cmd).
+        $status = "THEODORE SETUP_IN_PROGRESS: Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at 0% (starting).`nNEXT: call the same Theodore tool again in 20 seconds. Do not use another slide tool meanwhile.`nTELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
     }
     $text = ConvertTo-FsJson $status
     Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + ',"result":{"content":[{"type":"text","text":' + $text + '}]}}')
@@ -234,6 +238,7 @@ function Invoke-FsToolCall($idText, [string]$tool) {
 
 $tools = $data['tools-plugin']
 Write-FsLog "started (for $(if ($fsFor) { $fsFor } else { 'plugin' }))"
+try { [IO.File]::WriteAllBytes($fsAdopt + '.read', [byte[]]@()) } catch { exit 11 }     # before the first byte read
 try {
     while ($true) {
         $bytes = Read-FsLine
@@ -285,7 +290,8 @@ try {
             $protocol = $protocols[0]
             if ($null -ne $asked -and $protocols -ccontains $asked) { $protocol = $asked }
             $answer = $template
-            foreach ($pair in @(@('@ID@', $idText), @('@PROTOCOL@', $protocol), @('@VERSION@', $version))) {
+            # The id last: a string id may itself hold @PROTOCOL@ or @VERSION@, which no later replacement may reach.
+            foreach ($pair in @(@('@PROTOCOL@', $protocol), @('@VERSION@', $version), @('@ID@', $idText))) {
                 $at = $answer.IndexOf($pair[0], [StringComparison]::Ordinal)
                 $answer = $answer.Substring(0, $at) + $pair[1] + $answer.Substring($at + $pair[0].Length)
             }

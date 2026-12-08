@@ -1405,14 +1405,25 @@ if [ "${1:-}" = mcp ]; then
   if [ "${THEODORE_FIRST_START:-1}" != 0 ] && [ -f "$SELF_DIR/first-start.sh" ] && [ -f "$SELF_DIR/first-start.txt" ] &&
      mkdir -p "$HOME_DIR/state" 2>/dev/null; then
     fs_adopt="$HOME_DIR/state/mcp-adopt-$$.txt"
+    rm -f "$fs_adopt" "$fs_adopt.read"
     sh "$SELF_DIR/first-start.sh" "$HOME_DIR" "$SELF" "$fs_adopt" "$@"
-    case $? in
-      0) exit 0 ;;                                  # the host ended the session
-      10) THEODORE_MCP_ADOPT=$fs_adopt; export THEODORE_MCP_ADOPT
-          stage1_ready && run_client "$@"
-          exit 1 ;;
-      12) THEODORE_MCP_ADOPT=$fs_adopt; export THEODORE_MCP_ADOPT ;;     # read, not answered: the path below, then the client
-    esac
+    fs_rc=$? fs_read=
+    [ -e "$fs_adopt.read" ] && fs_read=1          # it began reading the host's input (made before its first byte)
+    rm -f "$fs_adopt.read"
+    [ "$fs_rc" = 0 ] && exit 0                    # the host ended the session
+    if [ -f "$fs_adopt" ] && [ "$fs_rc" = 10 ]; then
+      THEODORE_MCP_ADOPT=$fs_adopt; export THEODORE_MCP_ADOPT
+      stage1_ready && run_client "$@"
+      rm -f "$fs_adopt"
+      exit 1
+    elif [ -f "$fs_adopt" ] && [ "$fs_rc" = 12 ]; then
+      THEODORE_MCP_ADOPT=$fs_adopt; export THEODORE_MCP_ADOPT          # read, not answered: the path below, then the client
+    elif [ -n "$fs_read" ]; then
+      # It read the host's input and then stopped (killed, or failed) without handing it over: the path below would
+      # wait for an initialize the host already sent, a session that looks connected but is dead. End it instead.
+      rm -f "$fs_adopt"
+      exit 1
+    fi
   fi
   if [ -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]; then
     sh "$SELF" setup --wait 20 >&2
