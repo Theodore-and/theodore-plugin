@@ -94,6 +94,14 @@ PART_STUCK_NEXT = ("NEXT: do not run the same command again: undo your last edit
 
 
 ENGINE_STACK_PREFIX = "engine stack ("      # serve.STACK_PREFIX, as the engine's watchdog logs it
+# What a worker writes to its standard error as it dies: its own end ("engine worker <pid> ends (exit N)", serve's
+# `ending`), and faulthandler's stacks of a native crash (a "Fatal Python error" or "Windows fatal exception" line, then
+# `File "...", line N in f` rows). Kept, names only, for the answer and the report of a call it was running: a worker
+# gone with neither ended from outside (killed by another program, or out of memory; TR-KKC3RF, 8 Dec 2026: "ended
+# (exit 1) ... last stack: not known").
+_ENDS_LINE = re.compile(r"^engine worker \d+ ends \(exit (-?\d+)\)")
+_FATAL_LINE = re.compile(r"^(Fatal Python error|Windows fatal exception|Current thread|Thread)\b[^:]*:?\s*([A-Za-z _]{0,60})")
+_FATAL_ROW = re.compile(r'^\s*File "([^"]+)", line (\d+) in ([A-Za-z_<>][\w<>]*)')
 
 
 def stack_note(stack: str | None, limit: int = 1500) -> str:
@@ -351,6 +359,8 @@ class Worker:
         self.lost_next: str | None = None            # what to do next, where the reason has its own (a stuck part)
         self.engine_stack: str | None = None        # the engine's latest stack line for a call that ran long (serve's watchdog)
         self.lost: str | None = None                # why a call it held was lost (ended, stuck, past the ceiling)
+        self.said_end: int | None = None            # the exit code its own end line named (serve's `ending`)
+        self.crash_rows: list[str] = []             # a native crash's stack, as faulthandler wrote it (names only)
 
     @classmethod
     def _next_id(cls) -> str:
@@ -415,11 +425,48 @@ class Worker:
                 for raw in lines:
                     line = raw.decode("utf-8", "replace").rstrip()
                     if line:
+                        self._note_stderr(line)
                         self.pool.service.log(f"[worker {self.spec.version} {pid}] {line}")
         except (OSError, ValueError):
             pass
         if pending.strip():
             self.pool.service.log(f"[worker {self.spec.version} {pid}] {pending.decode('utf-8', 'replace').rstrip()}")
+
+    def _note_stderr(self, line: str) -> None:
+        """Its end line and a crash's stack, names only (_ENDS_LINE, _FATAL_LINE, _FATAL_ROW)."""
+        with contextlib.suppress(Exception):
+            ended = _ENDS_LINE.match(line)
+            if ended:
+                self.said_end = int(ended.group(1))
+                return
+            if line.startswith(ENGINE_STACK_PREFIX):        # serve's last words when its loop itself failed
+                self.engine_stack = line
+                return
+            head = _FATAL_LINE.match(line)
+            if head and head.group(1) in ("Fatal Python error", "Windows fatal exception"):
+                self.crash_rows = [f"{head.group(1)}: {head.group(2).strip()}"]
+                return
+            row = _FATAL_ROW.match(line)
+            if row and self.crash_rows and len(self.crash_rows) < 41:
+                self.crash_rows.append(f"{os.path.basename(row.group(1).replace(chr(92), '/'))}:{row.group(2)} {row.group(3)}")
+
+    def last_stack(self) -> str | None:
+        """What says where the worker was when it ended: the engine's latest stack line, else a native crash's rows."""
+        if self.engine_stack:
+            return self.engine_stack
+        if self.crash_rows:
+            return f"{ENGINE_STACK_PREFIX}crash): {self.crash_rows[0]}: " + " <- ".join(self.crash_rows[1:21])
+        return None
+
+    def end_note(self) -> str:
+        """For the report of a call it was running: whether the worker ended of its own accord."""
+        if self.lost:
+            return ""
+        if self.said_end is not None:
+            return f"the worker said its end (exit {self.said_end})"
+        if self.crash_rows:
+            return "the worker crashed (faulthandler)"
+        return "the worker said nothing of its end: ended from outside (another program, or out of memory)"
 
     def _read_loop(self) -> None:
         try:
@@ -532,6 +579,7 @@ class Worker:
         with self._lock:
             self._run_id = self._next_id()
             self._result, self._inputs, self._committed = None, None, False
+            self.engine_stack = None                # this call's own, not one an earlier call left
             self._result_ready.clear()
             self._call = call
         self._part_call = is_part_apply(argv)
@@ -1342,6 +1390,7 @@ class Pool:
             workers = [w for ws in self.workers.values() for w in ws]
             self.cond.notify_all()
         for worker in workers:
+            worker.lost = worker.lost or "was stopped: the Theodore service ended"         # said, not "ended (exit 1)"
             worker.retire(2000, final=True)     # the service ends: no office stays behind it
         end = time.monotonic() + 3.0
         for worker in workers:
@@ -1421,10 +1470,7 @@ class Pool:
                     how = lost or f"ended (exit {getattr(worker, 'exit_code', None)})"
                     self.service.log(f"worker {version} lost {argv[:2]} ({exc}); answered 78"
                                      f"{', part of it may be written' if committed else ''}")
-                    engine_stack = getattr(worker, "engine_stack", None)
-                    call.out(lost_text(how, committed, getattr(worker, "lost_next", None)) + stack_note(engine_stack))
-                    faults.call_lost(argv[0] if argv else call.tool, how, time.monotonic() - started, call.stack_lines(),
-                                     stack_note(engine_stack, 3000).removeprefix("Last engine stack: ").strip() or None)
+                    _answer_lost(call, worker, argv, how, committed, started)
                     return 78, []
                 self._release(worker)
                 with contextlib.suppress(Exception):
@@ -1453,18 +1499,29 @@ class Pool:
         if not spec.resident() or self._oneshot(version):
             return None
         group = f"{CHAT_GROUP}{version}:{folder}"
+        # A chat's folder has one worker: its calls run one at a time, in arrival order, and one behind a call that has
+        # run past what its kind takes is answered at once that the engine is busy (as on a deck's key, Pool.run). They
+        # queued for that one worker without a limit: behind a stuck render a chat's every call, zoom and apply too,
+        # timed out in the assistant for minutes (TR-1WFRKW, 8 Dec 2026).
+        verb = argv[0] if argv else "a command"
         try:
-            worker = self._acquire(spec, None, classify(argv), call, group=group, env=base_env, most=1)
-        except WorkerFailed:
-            return None
-        try:
-            result = worker.run(call, argv, env, stdin, None, classify(argv))
-        except WorkerFailed:
-            self._release(worker)
-            how = getattr(worker, "lost", None) or f"ended (exit {getattr(worker, 'exit_code', None)})"
-            call.out(lost_text(how, bool(getattr(worker, "_committed", False))))
-            faults.call_lost(argv[0] if argv else call.tool, how, time.monotonic() - call.started, call.stack_lines())
-            return 78, []
+            with self.keys.held(group, verb, expected_bound(argv, folder)):
+                try:
+                    worker = self._acquire(spec, None, classify(argv), call, group=group, env=base_env, most=1)
+                except WorkerFailed:
+                    return None
+                started = time.monotonic()
+                try:
+                    result = worker.run(call, argv, env, stdin, None, classify(argv))
+                except WorkerFailed:
+                    self._release(worker)
+                    how = getattr(worker, "lost", None) or f"ended (exit {getattr(worker, 'exit_code', None)})"
+                    _answer_lost(call, worker, argv, how, bool(getattr(worker, "_committed", False)), started)
+                    return 78, []
+        except KeyBusy as busy:
+            self.service.log(f"{argv[:2]} in a chat not run: {busy}; answered 75")
+            call.out(busy_text(busy.verb, busy.seconds, busy.bound))
+            return 75, []
         self._release(worker)
         return int(result.get("exit", 78)), list(result.get("pending") or [])
 
@@ -1559,10 +1616,21 @@ class Pool:
         with self.cond:
             workers = [w for group, ws in self.workers.items() if group.startswith(CHAT_GROUP) for w in ws]
         for worker in workers:
+            worker.lost = worker.lost or "was stopped: this chat's access was refused"     # said, not "ended (exit 1)"
             worker.kill()
 
 
 CHAT_GROUP = "chat:"
+
+
+def _answer_lost(call, worker, argv: list[str], how: str, committed: bool, started: float) -> None:
+    """A call whose worker ended or was stopped under it: its answer (78) and the automatic report, with where the
+    engine was (its watchdog's latest stack, or a crash's) and whether the worker ended of its own accord."""
+    stack = worker.last_stack() if hasattr(worker, "last_stack") else getattr(worker, "engine_stack", None)
+    call.out(lost_text(how, committed, getattr(worker, "lost_next", None)) + stack_note(stack))
+    end = worker.end_note() if hasattr(worker, "end_note") else ""
+    faults.call_lost(argv[0] if argv else call.tool, how, time.monotonic() - started, call.stack_lines(),
+                     stack_note(stack, 3000).removeprefix("Last engine stack: ").strip() or None, end or None)
 
 
 def _may_rerun(priority: str, inputs, committed: bool) -> bool:
