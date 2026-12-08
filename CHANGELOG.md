@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.33
+
+- On a new computer, Theodore answers Claude Code, Codex and the app at once while it sets itself up, so the first
+  request already sees it; a tool called before set-up is done gets a short status instead of waiting.
+
 ## Unreleased
 
 - A fresh computer's first deck request reaches Theodore: the plugin's server answers Claude Code, Codex and the app's
