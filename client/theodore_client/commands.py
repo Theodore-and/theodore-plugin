@@ -1240,9 +1240,6 @@ def setup_job() -> int:
     """Stage 2 of the bootstrap, run detached: the rest of the runtime, then the engine and packs when signed in."""
     job = Job("setup")
     job.begin("runtime")
-    # Every first set-up begins what it will need beside the runtime: PortableGit, where Claude Code finds no Git Bash
-    # (resume_background). The install page's installer also starts it; a plugin-first set-up has only this.
-    resume_background()
     try:
         install.install_runtime(job)
         install.compile_client()        # the service's modules too, before the first command ever loads them
@@ -2243,10 +2240,8 @@ def ensure_hosts() -> None:
 # Downloads in the background that stopped before they finished (the computer slept, the user signed out, the process
 # was killed) are started again by the next guide, skill or doctor, as the asset packs are (0.3.3): PortableGit
 # here; the runtime and the first engine by the setup job, which every command restarts when it is not
-# running. PortableGit is also begun here when it never started and Claude Code still finds no Git Bash: only the
-# install page's installer starts it, and a plugin-first set-up never runs that (Windows rig 3, 8 Dec 2026: no Git,
-# plugin added first, Claude Code's hooks failed in every session and blocked the Skill call). A failure that needs the
-# user (a proxy sign-in, TLS inspection, a full disk, a refusal) is not retried; doctor names it.
+# running. Only a fetch that was started and did not finish: one that never started is not begun here. A failure that
+# needs the user (a proxy sign-in, TLS inspection, a full disk, a refusal) is not retried; doctor names it.
 def resume_background() -> list[str]:
     """Restart each unfinished background fetch (see above). Returns what was started. Never fails the command."""
     started: list[str] = []
@@ -2256,13 +2251,7 @@ def resume_background() -> list[str]:
                  lambda: install.theodore_git_bash() or not needs_git_bash()),):     # the comma: a tuple of rows
             job = Job(name)
             state = job.read()
-            if state.get("done") or job.alive():
-                continue
-            if not state:
-                if not present():
-                    job.spawn(argv)
-                    core.log(f"started the {name} download, which had never started")
-                    started.append(name)
+            if not state or state.get("done") or job.alive():
                 continue
             if present():
                 job.clear()

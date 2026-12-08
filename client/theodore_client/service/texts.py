@@ -99,23 +99,6 @@ def _default_credential() -> str:
     return cred["installation_secret"]
 
 
-_RESUMED_AT = [0.0]
-RESUME_EVERY_S = 600.0
-
-
-def _resume_background() -> None:
-    """The background fetches the CLI's guide, skill and doctor restart or begin (commands.resume_background), from the
-    service's guide too: an assistant whose Skill call Claude Code blocks (no Git Bash on Windows) reaches Theodore only
-    through the tool's guide, so PortableGit was never begun there (Windows rig 3, 8 Dec 2026). At most once in ten
-    minutes; never fails the guide."""
-    now = time.monotonic()
-    if _RESUMED_AT[0] and now - _RESUMED_AT[0] < RESUME_EVERY_S:
-        return
-    _RESUMED_AT[0] = now
-    with contextlib.suppress(Exception):
-        commands.resume_background()
-
-
 def _names(items, key: str, pattern) -> list[str]:
     out = []
     for item in items if isinstance(items, list) else []:
@@ -632,7 +615,6 @@ class Texts:
         """Whole texts in the order asked, in one request: `sections` None (or empty) is the skill's entry text; for pptx
         that is the manual (as `guide pptx` prints it), which a section named like the manual also gives."""
         del session
-        _resume_background()
         if role is not None and not isinstance(role, str):
             raise core.usage("role is a string.")
         role = commands._role(role)
