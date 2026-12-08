@@ -59,6 +59,10 @@ class PlatformCase(unittest.TestCase):
         (self.home / "state" / "update.json").write_text(json.dumps({"published_packs": [], "last_check": now,
                                                                      "last_attempt": now, "checked_session": "p1"}))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX", "THEODORE_"))}
+        user = self.tmp / "user"            # never the real home: `theodore mcp` writes the routing block at its first start
+        self.env.update({"HOME": str(user), "CLAUDE_CONFIG_DIR": str(user / ".claude"), "CODEX_HOME": str(user / ".codex")})
+        if IS_WINDOWS:
+            self.env["USERPROFILE"] = str(user)
         self.env.update({"THEODORE_HOME": str(self.home), "THEODORE_ENTITLEMENT": _token(), "THEODORE_CREDENTIAL_STORE": "file",
                          "THEODORE_SERVICE_LINGER_S": "2", "THEODORE_SERVICE_IDLE_S": "4", "THEODORE_SERVICE_HELLO_S": "1",
                          "THEODORE_SERVICE_WORKERS": "2"})

@@ -33,7 +33,7 @@ def front_binary() -> Path | None:
     found = os.environ.get("THEODORE_FRONT_BIN")
     path = Path(found) if found else None
     if path is None:
-        cargo = shutil.which("cargo") or str(Path.home() / ".cargo" / "bin" / "cargo")
+        cargo = shutil.which("cargo") or str(Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo") / "bin" / "cargo")
         if Path(cargo).exists() or shutil.which("cargo"):
             target = ROOT / ".cache" / "front-target"
             env = dict(os.environ)
