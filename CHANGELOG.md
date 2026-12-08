@@ -4,6 +4,8 @@
 
 - Codex: the welcome and the set-up questions come in one message, and Codex waits for the answers before it builds.
 - A connection to Theodore's background service is no longer dropped when the service is slow to read its first message.
+- Theodore's two skills say what they deliver: the slides skill is the user's choice for every presentation, deck or
+  set of slides, in any format, and delivers an editable PowerPoint file; the design skill is the method for those decks.
 
 ## 0.5.31
 

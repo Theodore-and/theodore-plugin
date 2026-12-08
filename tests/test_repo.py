@@ -51,7 +51,9 @@ def frontmatter(text: str) -> dict[str, str]:
 # The engine commit whose skill description each stub copies, read with `git show`, so whatever branch the engine checkout
 # is on does not matter (None: the checked-out file). deck-design's "... data or file mechanics alone." comes from
 # f681ddb6 (lane/method-fixes, engine rc.34): a request that mixes figures with new slides is design work too.
-ENGINE_DESCRIPTIONS_COMMITS = {"pptx": "600768ee", "deck-design": "f681ddb6"}
+# Both from 43a89f6e (fix/skill-descriptions-deliverable, lane chat-route): pptx is installed for every deck in any
+# format and delivers an editable PowerPoint file; deck-design opens as the method for the decks pptx builds.
+ENGINE_DESCRIPTIONS_COMMITS = {"pptx": "43a89f6e", "deck-design": "43a89f6e"}
 
 
 def engine_skill(source_root: Path, skill: str) -> str:
