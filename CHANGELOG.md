@@ -1,6 +1,6 @@
 # Changes
 
-## 0.5.35
+## 0.5.36
 
 - In the Claude app's chats and Cowork, a command no longer fails now and then with "not signed in" while another
   command is running.
