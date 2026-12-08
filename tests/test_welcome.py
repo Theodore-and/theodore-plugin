@@ -381,7 +381,7 @@ class ChatSignInFirst(ClientCase):
 
     HOSTS = {"codex": {"CODEX_THREAD_ID": "t-1"},
              "code tab": {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "claude-desktop", "CLAUDE_CODE_SESSION_ID": "s-1"},
-             "app chat": {}}
+             "app chat": {"THEODORE_HOST": "claude-desktop"}}     # the relay names the host for a chat (mcp.Relay)
 
     def setUp(self):
         super().setUp()
@@ -394,7 +394,7 @@ class ChatSignInFirst(ClientCase):
         from unittest import mock
         from theodore_client import core
         env = {k: v for k, v in self.box.env.items() if k not in ("CODEX_THREAD_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
-                                                                    "CLAUDE_CODE_SESSION_ID")}
+                                                                    "CLAUDE_CODE_SESSION_ID", "CODEX_HOME")}
         stack = contextlib.ExitStack()
         stack.enter_context(mock.patch.dict(os.environ, {**env, **host_env}, clear=True))
         stack.enter_context(mock.patch.object(core, "_HOME", None))
@@ -409,16 +409,51 @@ class ChatSignInFirst(ClientCase):
         self.assertFalse(result.get("isError"), result)
         return result["content"][0]["text"]
 
+    def signed_in_by_the_first_begin(self):
+        from theodore_client import account
+        self.client("logout")
+        for name in ("welcome.json", "style.json"):
+            (self.box.home / "state" / name).unlink(missing_ok=True)
+        self.assertEqual(account.login_start(link=True).name, "SIGN_IN_REQUIRED")   # the first begin's answer
+        self.api.approve_device()                                                   # the person approves
+
+    def test_codex_asks_everything_in_one_message_that_ends_its_turn(self):
+        """Codex, staging 0.5.31 (8 Dec 2026): told to ask with a question tool it does not have, it put the Studio and
+        style questions in a progress line, never ended its turn, built the whole deck without an answer, and never
+        relayed the welcome. Codex gets one notice: the welcome to relay as written, every question numbered in one
+        message, and the turn ended before anything is built."""
+        with self.in_process(self.HOSTS["codex"]):
+            from theodore_client.service import chat
+            self.signed_in_by_the_first_begin()
+            text = self.begin()
+            notices = [line for line in text.splitlines() if line.startswith("THEODORE NOTICE:")]
+            self.assertEqual(len(notices), 1, text[:3000])
+            notice = notices[0]
+            self.assertIn("before you plan or build anything, send the user ONE message", notice)
+            self.assertIn(f'starts with this welcome, as written: "{WELCOME}', notice)
+            self.assertIn("END YOUR TURN and wait for their answer", notice)
+            self.assertNotIn("question tool", notice, "Codex has none here")
+            for number, words in ((1, '"Studio is on by default. Keep it on?"'), (2, '"Which corners'),
+                                  (3, '"Which fills'), (4, '"Do you like photos')):
+                self.assertRegex(notice, rf'{number}\. header "[A-Za-z]+", question {re.escape(words)}')
+            self.assertEqual(len(re.findall(r"!\[[^\]]+\]\(/[^)]+\.jpg\)", notice)), 6, "the pairs as pictures")
+            self.assertIn('with action "studio" and studio "off"', notice)
+            self.assertIn('with action "style" and corners, fills and pictures', notice)
+            self.assertNotIn('and follow its answer', notice, "no second round trip")
+            self.assertLess(notice.index("END YOUR TURN"), text.index("ENTRY TEXT"))
+            self.assertTrue(self.state("state/welcome.json")["given"])
+            self.assertNotIn("THEODORE NOTICE:", self.begin(), "asked once, answered or not")
+            self.assertIn("ENTRY TEXT", self.begin())
+            self.assertTrue(chat.desktop_call(None, {"action": "style", "corners": "sharp", "fills": "any",
+                                                     "pictures": "any"})["content"])
+
     def test_the_first_begin_after_the_sign_in_gives_the_welcome_studio_and_the_style_once(self):
         for host, host_env in self.HOSTS.items():
+            if host == "codex":
+                continue                # its own test: one message that ends the turn
             with self.subTest(host=host), self.in_process(host_env):
-                from theodore_client import account
                 from theodore_client.service import chat
-                self.client("logout")
-                for name in ("welcome.json", "style.json"):
-                    (self.box.home / "state" / name).unlink(missing_ok=True)
-                self.assertEqual(account.login_start(link=True).name, "SIGN_IN_REQUIRED")   # the first begin's answer
-                self.api.approve_device()                                                   # the person approves
+                self.signed_in_by_the_first_begin()
 
                 text = self.begin()                     # "Done": the next begin finishes the sign-in and starts the deck
                 notices = [line for line in text.splitlines() if line.startswith("THEODORE NOTICE:")]
@@ -428,6 +463,9 @@ class ChatSignInFirst(ClientCase):
                 self.assertIn('with action "studio" and studio "off"', notices[0], "a chat answers it with its tool")
                 self.assertNotIn("login", notices[0])
                 self.assertIn('with action "style" and follow its answer', notices[1])
+                self.assertIn("with your question tool where you have one", notices[0], "asked with the host's own tool")
+                self.assertNotIn("END YOUR TURN", text, "only Codex, which has no question tool, ends its turn")
+                self.assertNotIn("ONE message", text)
                 self.assertIn("ENTRY TEXT", text)
                 self.assertTrue(self.state("state/welcome.json")["given"])
 
@@ -440,14 +478,29 @@ class ChatSignInFirst(ClientCase):
         tool, and its process carries none of Codex's variables (the host comes with each call), so the sign-in's welcome
         was left owed for a `status` no chat runs, and the style was never marked to ask."""
         shutil.rmtree(self.box.home / "engines")
-        with self.in_process(self.HOSTS["app chat"]):
+        with self.in_process({"THEODORE_HOST": "codex"}):      # the call's host, none of Codex's own variables
             from theodore_client import account
             self.assertEqual(account.login_start(link=True).name, "SIGN_IN_REQUIRED")
             self.api.approve_device()
             text = self.begin()
-            self.assertIn(WELCOME, text)
-            self.assertIn('with action "style" and follow its answer', text)
+            self.assertIn(f'starts with this welcome, as written: "{WELCOME}', text)
+            self.assertIn('question "Which corners', text)
+            self.assertIn("END YOUR TURN", text)
         self.box.wait_jobs()
+
+    def test_claude_code_on_its_own_skills_keeps_its_question_tool(self):
+        """Claude Code through the plugin's skills and launcher: the welcome's Studio question and the style questions
+        go through AskUserQuestion, one at a time, and nothing tells it to end its turn."""
+        self.sign_in()
+        env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-1"}
+        _f, nxt, _t = self.assertStatus(self.client("welcome", env=env), "OK", 0)
+        self.assertIn("with your question tool where you have one", nxt)
+        body = self.client("skill", "deck-design", env=env).stdout
+        _f, style_next, _t = self.assertStatus(self.client("style", env=env), "OK", 0)
+        self.assertIn("AskUserQuestion", style_next)
+        for said in (nxt, body, style_next):
+            self.assertNotIn("END YOUR TURN", said)
+            self.assertNotIn("ONE message", said)
 
     def test_the_chat_switches_studio_with_its_own_tool(self):
         self.sign_in()

@@ -140,14 +140,7 @@ def _shown_in_reply(host: str | None, chat_tool: str | None) -> bool:
 
 def instructions(host: str | None, chat_tool: str | None = None) -> str:
     """What the assistant does: the three questions, how the pictures reach the person on this host, and the save."""
-    asks = []
-    for number, (key, question, header, options) in enumerate(QUESTIONS, 1):
-        labels = "; ".join(f'"{label}" ({description})' for _value, label, description in options)
-        line = f'{number}. header "{header}", question "{question}", options {labels}; "{NO_PREFERENCE}".'
-        if _shown_in_reply(host, chat_tool):
-            pics = " ".join(f"![{label}]({picture(key, value).as_posix()})" for value, label, _d in options)
-            line += f" Show its two pictures first, side by side in your message: {pics}"
-        asks.append(line)
+    asks = _asks(host, chat_tool)
     if _shown_by_plugin(host):
         how = ("Ask them with your AskUserQuestion tool, one question per call, in this order, each call with metadata "
                f'source "{SOURCE}<key>" (corners, fills, pictures): Theodore draws the two pictures above each question. '
@@ -155,6 +148,25 @@ def instructions(host: str | None, chat_tool: str | None = None) -> str:
     else:
         how = ("Ask them one at a time, with your question tool where you have one (else one short message each, taking "
                "1, 2 or no preference as the reply).")
+    return (f"Before planning, ask the person three quick style questions, once. {how} "
+            + " ".join(asks)
+            + f" {_save(chat_tool)} Do not comment on or repeat what they chose; go straight on with their deck.")
+
+
+def _asks(host: str | None, chat_tool: str | None, first: int = 1) -> list[str]:
+    """The three questions, numbered from `first`, each with its pictures where this host shows them in a reply."""
+    asks = []
+    for number, (key, question, header, options) in enumerate(QUESTIONS, first):
+        labels = "; ".join(f'"{label}" ({description})' for _value, label, description in options)
+        line = f'{number}. header "{header}", question "{question}", options {labels}; "{NO_PREFERENCE}".'
+        if _shown_in_reply(host, chat_tool):
+            pics = " ".join(f"![{label}]({picture(key, value).as_posix()})" for value, label, _d in options)
+            line += f" Show its two pictures first, side by side in your message: {pics}"
+        asks.append(line)
+    return asks
+
+
+def _save(chat_tool: str | None) -> str:
     values = " ".join(f"<{key}: {'|'.join(v for v, _l, _d in options)}|{ANY}>" for key, _q, _h, options in QUESTIONS)
     if chat_tool:
         save = (f'Then call {chat_tool} with action "style" and corners, fills and pictures set to the values chosen '
@@ -162,9 +174,16 @@ def instructions(host: str | None, chat_tool: str | None = None) -> str:
                 f'"{ANY}" for no preference).')
     else:
         save = f"Then run {quoted_launcher()} style save {values} with the values chosen ({ANY} for no preference)."
-    return (f"Before planning, ask the person three quick style questions, once. {how} "
-            + " ".join(asks)
-            + f" {save} Do not comment on or repeat what they chose; go straight on with their deck.")
+    return save
+
+
+def first_deck_questions(host: str | None, chat_tool: str, first: int) -> tuple[list[str], str] | None:
+    """The style questions as part of one message that asks everything at once (welcome.chat_first_deck), numbered from
+    `first`, and their save; None when the style is not pending. Marks them asked: they are asked here, once."""
+    if not pending():
+        return None
+    mark_asked()
+    return _asks(host, chat_tool, first), _save(chat_tool)
 
 
 # --- the answer --------------------------------------------------------------------------------------------------------

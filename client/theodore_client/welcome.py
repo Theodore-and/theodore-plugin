@@ -383,6 +383,53 @@ def chat_welcome(tool: str) -> str | None:
         return None
 
 
+def chat_first_deck(tool: str, host: str | None) -> str | None:
+    """For an assistant with no question tool that holds its turn (Codex): the owed welcome, the Studio question and
+    the style questions as ONE notice, asked in ONE message that ends the turn before anything is built. Codex, staging
+    0.5.31 (8 Dec 2026): told to ask with a question tool it does not have, it put the questions in a progress line,
+    never ended its turn and built the whole deck without an answer, and never relayed the welcome. None when nothing
+    is owed or pending. Never raises."""
+    try:
+        from . import style
+        owed_ = bool(_remembered().get("owed"))
+        if owed_ and not _remembered().get("given"):
+            style.mark_pending()        # a computer's first welcome: the style is asked once, at its first deck
+        state = studio_state() if owed_ else None
+        questions: list[str] = []
+        if state in ("on", "off"):
+            questions.append(f"1. {studio_question(state)}.")
+        styled = style.first_deck_questions(host, tool, len(questions) + 1)
+        if styled:
+            questions += styled[0]
+        if owed_:
+            _remember({"owed": False, "given": True})
+        if not owed_ and not questions:
+            return None
+        parts = ["THEODORE NOTICE: before you plan or build anything, send the user ONE message"]
+        if owed_:
+            said = " ".join(line for line in (WELCOME, None if state in ("on", "off") else studio_sentence(state),
+                                              packs_sentence()) if line)
+            parts.append(f" that starts with this welcome, as written: \"{said}\"")
+        if questions:
+            parts.append((" and then" if owed_ else " that") + " asks these questions together, numbered, each with its "
+                         "options as a short list, saying they can answer with the options' words or \"no preference\": "
+                         + " ".join(questions)
+                         + " Then END YOUR TURN and wait for their answer: do not plan, write or build any slide until they "
+                         "reply. When they reply:")
+            if state in ("on", "off"):
+                parts.append(f" if they chose {'to turn Studio off' if state == 'on' else 'to turn Studio on'}, call {tool} "
+                             f"with action \"studio\" and studio \"{'off' if state == 'on' else 'on'}\";")
+            if styled:
+                parts.append(" " + styled[1])
+            parts.append(" Do not comment on or repeat what they chose; then go on with this task from here (no new begin).")
+        else:
+            parts.append(". Then go on with this task.")
+        return "".join(parts)
+    except Exception as exc:  # noqa: BLE001  a notice is never the reason instructions fail to load
+        core.log(f"welcome: first-deck notice not given ({exc.__class__.__name__})")
+        return None
+
+
 def owed_notice() -> str | None:
     """The welcome an installer run by a person left owed, as one notice line at the head of the first instructions an
     assistant loads (`guide`, a skill), once; None when nothing is owed or the engine is still downloading (then the

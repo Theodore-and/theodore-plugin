@@ -447,7 +447,10 @@ def desktop_call(service, params: dict) -> dict:
         first = result["content"][0]
         from .. import style, welcome
         # The welcome a sign-in this tool finished left owed (welcome.after_sign_in), then the style it leaves to ask.
-        ask = "\n".join(line for line in (welcome.chat_welcome(mcp.DESKTOP_TOOL), style.chat_notice()) if line)
+        if _host() == "codex":      # no question tool: one message that asks everything and ends the turn
+            ask = welcome.chat_first_deck(mcp.DESKTOP_TOOL, "codex") or ""
+        else:
+            ask = "\n".join(line for line in (welcome.chat_welcome(mcp.DESKTOP_TOOL), style.chat_notice()) if line)
         if ask:
             first["text"] = ask + "\n" + first["text"]
         first["text"] = first["text"].rstrip("\n") + "\n\n" + chatbuild.BUILD_POINTER + "\n"
