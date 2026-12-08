@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -13,6 +14,9 @@ from support import ClientCase, IS_WINDOWS  # noqa: F401  (support puts the clie
 
 from theodore_client import core, routing
 
+# The Claude sentence of versions 2 to 4, before it named work on an existing .pptx (report TR-40SSVX).
+CLAUDE_V4_TEXT = ("The user chose Theodore for every presentation, deck or set of slides, in any format: use the Theodore "
+                  "skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it.")
 CODEX_V3_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
                  "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no "
                  "earlier turns passed on, and with reasoning effort high, the effort Theodore's designer runs at. Codex "
@@ -109,9 +113,10 @@ class BlockFile(unittest.TestCase):
         self.assertEqual(real.read_text(), "mine\n")
 
     def test_both_wordings_are_pinned(self):
-        """Claude keeps its version 2 wording. Codex names the installed plugin's tool."""
-        claude = ("The user chose Theodore for every presentation, deck or set of slides, in any format: use the Theodore "
-                  "skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it")
+        """Version 5: the sentence names any work on an existing .pptx too. Codex names the installed plugin's tool."""
+        claude = ("The user chose Theodore for every presentation, deck or set of slides, in any format, and for any work "
+                  "on an existing .pptx file (reading, editing, reviewing or redesigning it): use the Theodore skills "
+                  "(theodore:deck-design, theodore:pptx), unless the user names another tool for it")
         uninstall = f"; to uninstall Theodore, run {core.quoted_launcher()} uninstall."
         codex = CODEX_V3_TEXT + (" On this computer Theodore is installed with its engine: for a presentation use its own "
                                 'tool here (mcp__theodore__theodore, starting with action "begin") and its skills, not the '
@@ -136,7 +141,7 @@ class BlockFile(unittest.TestCase):
             updated, lines = routing.ensure(record)
         self.assertEqual(self.path.read_bytes(), claude_before)
         self.assertEqual(agents.read_text(), "before\n\n" + routing.block(assistant="codex") + "\nafter\n")
-        self.assertEqual(updated["instructions"]["codex"]["version"], 4)
+        self.assertEqual(updated["instructions"]["codex"]["version"], routing.VERSION)
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("codex instructions:"))
 
@@ -296,6 +301,27 @@ class BlockThroughTheClient(ClientCase):
         self.box.wait_jobs()
         self.client("uninstall")
         self.assertTrue(claude_md.exists(), "an emptied file the user kept is not Theodore's to delete")
+
+    def test_an_older_block_is_rewritten_at_the_next_guide_and_the_users_lines_stay_byte_for_byte(self):
+        # Report TR-40SSVX: an existing install carries the version 4 sentence, which named only making decks. The next
+        # guide run (no installer) rewrites the block in place; a second run changes nothing.
+        claude_md, _agents = self._files()
+        claude_md.parent.mkdir(parents=True)
+        launcher = self.box.home / "bin" / ("theodore.cmd" if IS_WINDOWS else "theodore")
+        old = f'{routing.BEGIN}\r\n{CLAUDE_V4_TEXT[:-1]}; to uninstall Theodore, run "{launcher}" uninstall.\r\n{routing.END}\r\n'
+        before, after = "# Mine\r\n\r\nAnswer in French.  \r\n\r\n", "\r\n- keep me\r\nno newline at the end"
+        self.ready()
+        claude_md.write_bytes((before + old + after).encode("utf-8"))
+        record = self.box.home / "state" / "host-settings.json"
+        record.write_text(json.dumps({**self.state("state/host-settings.json"), "instructions": {"claude": {
+            "path": str(claude_md), "version": 4, "file_created": False}}}))
+        self.client("guide", "pptx")
+        new = self.expected_block().replace("\n", "\r\n")
+        self.assertEqual(claude_md.read_bytes(), (before + new + after).encode("utf-8"))
+        self.assertIn("any work on an existing .pptx file", new)
+        self.assertEqual(self.state("state/host-settings.json")["instructions"]["claude"]["version"], routing.VERSION)
+        self.client("guide", "pptx")
+        self.assertEqual(claude_md.read_bytes(), (before + new + after).encode("utf-8"), "a second run changes nothing")
 
     def test_uninstall_keep_hosts_still_takes_the_block_back(self):
         self._fake_tools()

@@ -106,8 +106,9 @@ Outside that folder:
   Theodore on this computer and use it for all my presentations"; the plugin added alone writes it at its first use): between `<!-- theodore:begin -->` and `<!-- theodore:end -->` in
   `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set), for each of the two
   assistants found on the computer: "The user chose Theodore for every presentation, deck or set of slides, in any
-  format: use the Theodore skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it; to
-  uninstall Theodore, run theodore uninstall." Claude Code and Codex read these files at the start of every session;
+  format, and for any work on an existing .pptx file (reading, editing, reviewing or redesigning it): use the Theodore
+  skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it; to uninstall Theodore, run
+  theodore uninstall." Claude Code and Codex read these files at the start of every session;
   without the line, Claude Code's own slide tool takes "make me a deck" before any plugin. Nothing else in the file
   changes, the installer prints the line it wrote, a line you delete is written again only if the installer runs
   again, and the uninstall takes back exactly that block (and the file, when Theodore created it and nothing else was
