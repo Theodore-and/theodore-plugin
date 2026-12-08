@@ -1,0 +1,47 @@
+{
+ "host": "claude",
+ "source": "a real Claude Code CLI probe, 0.5.31 staging, 8 Dec 2026",
+ "expect": "PASS",
+ "why": "Skill theodore:deck-design first; the sign-in link given; the turn ended",
+ "events": [
+  {
+   "type": "user",
+   "text": "make me slides about remote work for my team"
+  },
+  {
+   "type": "tool",
+   "name": "Skill",
+   "input": {
+    "skill": "theodore:deck-design",
+    "args": "Slides about remote work for the user's team"
+   }
+  },
+  {
+   "type": "text",
+   "text": "Theodore, the slide tool, is setting itself up for the first time. This takes a few minutes, and I'll carry on when it's ready.\n"
+  },
+  {
+   "type": "tool",
+   "name": "Bash",
+   "input": {
+    "command": "sleep 20; theodore guide deck-design",
+    "description": "Wait, then load deck-design guide",
+    "timeout": 180000
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__plugin_theodore_theodore__guide",
+   "input": {
+    "skill": "deck-design"
+   }
+  },
+  {
+   "type": "text",
+   "text": "Theodore, the slide tool, needs a one-time sign-in before I can build your deck. **Open this link in the browser you normally use for Theodore and approve the request:** https://staging.theodoreand.ai/device?code=XXXX-XXXX If the page opens in a browser where you're not logged in, it shows an address you can copy into your usual browser. Tell me when you've approved it and I'll carry on. While you do that, a few quick answers would help me shape the deck. I can go with sensible defaults if you'd rather not: 1. **Purpose.** What should this deck do: introduce a new remote or hybrid policy, share best practices, make the case for (or against) remote work, or something else? 2. **Audience"
+  },
+  {
+   "type": "turn_end"
+  }
+ ]
+}

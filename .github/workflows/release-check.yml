@@ -1,0 +1,78 @@
+# Release check L1 (ci/RELEASE-CHECK.md): what each host sees of the plugin, played with no model by
+# ci/release_check.py on GitHub-hosted Windows, macOS and Linux, for every push: cold and warm MCP start against each
+# host's limits, tools and instructions at turn one, a call before set-up is ready, the hand-over and an update during
+# calls, the sign-in and onboarding sequence against the test account service. Then its positive controls (planted
+# faults, each must turn its check red) and L2's stop rule on saved real transcripts. No secrets, no model, a read-only
+# token that is not kept; the record of each runner is uploaded.
+name: release-check
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      plugin_ref:
+        description: "check the plugin folder of this branch or commit with this commit's harness (empty: this commit's own)"
+        required: false
+        default: ""
+      plugin_url:
+        description: "or check the plugin a marketplace URL serves (e.g. https://staging.theodoreand.ai/marketplace.json)"
+        required: false
+        default: ""
+      hosts:
+        description: "the hosts L1 plays (code, codex, chat, or all)"
+        required: false
+        default: "code,codex,chat"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.ref }}-${{ github.event_name }}-${{ inputs.plugin_ref }}-${{ inputs.plugin_url }}-${{ inputs.hosts }}
+  cancel-in-progress: true
+
+jobs:
+  l1:
+    name: L1 ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: The plugin to check
+        shell: bash
+        env:
+          PLUGIN_REF: ${{ inputs.plugin_ref }}
+          PLUGIN_URL: ${{ inputs.plugin_url }}
+        run: |
+          if [ -n "$PLUGIN_URL" ]; then
+            echo "PLUGIN_DIR=$PLUGIN_URL" >> "$GITHUB_ENV"
+          elif [ -n "$PLUGIN_REF" ]; then
+            git fetch --depth 1 origin "$PLUGIN_REF" && git worktree add --detach "$RUNNER_TEMP/plugin-ref" FETCH_HEAD
+            echo "PLUGIN_DIR=$RUNNER_TEMP/plugin-ref/plugins/theodore" >> "$GITHUB_ENV"
+          else
+            echo "PLUGIN_DIR=$GITHUB_WORKSPACE/plugins/theodore" >> "$GITHUB_ENV"
+          fi
+      - name: L1 host simulation
+        env:
+          HOSTS: ${{ inputs.hosts || 'code,codex,chat' }}
+        run: python ci/release_check.py l1 --plugin "${{ env.PLUGIN_DIR }}" --hosts "${{ env.HOSTS }}" --out "${{ runner.temp }}/release-check/l1"
+      - name: L1 positive controls (planted faults)
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: python ci/release_check.py l1 --control --plugin "${{ env.PLUGIN_DIR }}" --out "${{ runner.temp }}/release-check/l1-control"
+      - name: L2 stop rule on saved transcripts
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: python ci/release_check.py l2 --control --out "${{ runner.temp }}/release-check/l2-control"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: release-check-${{ matrix.os }}
+          path: ${{ runner.temp }}/release-check
+          retention-days: 30
