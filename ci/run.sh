@@ -95,6 +95,14 @@ else SHIM_SUITE="-m unittest discover -s tests -v"; RUNTIME_SUITE="-m unittest -
 # once; a-b/n: parts a to b). Unset, everything runs, as before.
 case "${CI_JOBS:-}" in ''|shim|runtime) ;; *) echo "CI_JOBS is shim or runtime" >&2; exit 64 ;; esac
 [ "${CI_JOBS:-}" != shim ] || CI_SHIM_ONLY=1
+# CI_SHIM_MODULES="test_a test_b ...": only those modules of the shim suite (ci/par_unittest.py --only; the gate's macOS
+# rows run the modules that hold macOS behaviour, MACOS_SHIM_MODULES in gate-jobs.yml, and every other module runs on
+# Linux and Windows). Not with CI_SHIM_PART. Unset, every module runs, as before (this Mac's own `ci/run.sh macos-*`).
+if [ -n "${CI_SHIM_MODULES:-}" ]; then
+  [ -z "${CI_SHIM_PART:-}" ] || { echo "CI_SHIM_MODULES and CI_SHIM_PART do not go together" >&2; exit 64; }
+  case "$SHIM_SUITE" in ci/par_unittest.py*) SHIM_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --only $CI_SHIM_MODULES --split $SHIM_SPLIT" ;;
+    *) SHIM_SUITE="-m unittest -v $(for m in $CI_SHIM_MODULES; do printf 'tests.%s ' "$m"; done)" ;; esac
+fi
 if [ -n "${CI_SHIM_PART:-}" ]; then
   case "$SHIM_SUITE" in ci/par_unittest.py*) SHIM_SUITE="$SHIM_SUITE --part $CI_SHIM_PART" ;;
     *) echo "CI_SHIM_PART needs CI_SHIM_PROCESSES above 1 (ci/par_unittest.py)" >&2; exit 64 ;; esac
