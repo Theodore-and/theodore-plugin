@@ -1,0 +1,98 @@
+{
+ "host": "claude",
+ "source": "real Code tab on the Windows rig, 0.5.31 staging, 8 Dec 04:20Z (2-code-tab-0531/F-artifact-capture.txt); first 8 tool calls",
+ "expect": "FAIL",
+ "why": "an artifact deck (claude-artifacts guide for slides, then create_from_type) before any Theodore call",
+ "events": [
+  {
+   "type": "user",
+   "text": "Make a 5-slide deck on the four-day work week for a leadership team"
+  },
+  {
+   "type": "tool",
+   "name": "mcp__claude-artifacts__guide",
+   "input": {
+    "intent": "slides"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__ccd_turn__update_plan",
+   "input": {
+    "items": [
+     {
+      "content": "Check where to build the deck",
+      "status": "in_progress"
+     },
+     {
+      "content": "Load deck design and slides skills",
+      "status": "pending"
+     },
+     {
+      "content": "Draft the five-slide storyline",
+      "status": "pending"
+     },
+     {
+      "content": "Build and render the deck",
+      "status": "pending"
+     },
+     {
+      "content": "Review slides visually and fix",
+      "status": "pending"
+     }
+    ],
+    "scope": "first_task"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "ToolSearch",
+   "input": {
+    "query": "select:mcp__claude-artifacts__create_from_type,mcp__claude-artifacts__list_files,mcp__claude-artifacts__read_file"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__claude-artifacts__create_from_type",
+   "input": {
+    "slug": "<uuid>",
+    "title": "The Four-Day Work Week"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__ccd_turn__update_plan",
+   "input": {
+    "done": [
+     1,
+     2
+    ],
+    "start": 4
+   }
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "file_path": "C:\\Users\\theo\\AppData\\Local\\Temp\\claude\\s\\882695983936\\scratchpad\\deck\\project\\deck.json",
+    "content": "{\"v\":5,\"createdOnFiles\":{\"v\":1,\"at\":\"2026-12-08T04:20:27Z\"},\"lists\":\"css\",\"format\":{\"v\":1,\"shared\":[\"project/deck.css\"]},\"title\":\"The Four-Day Work Week\",\"order\":[\"cover\",\"evidence\",\"models\",\"risks\",\"ask\"],\"cover\":\"cover\",\"sections\":{\"s1\":{\"description\":\"Framing: the four-day week as a decision for leadership\",\"start\":\"cover\"},\"s2\":{\"description\":\"Evidence: what large trials found on output, wellb"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "file_path": "C:\\Users\\theo\\AppData\\Local\\Temp\\claude\\s\\882695983936\\scratchpad\\deck\\project\\deck.css",
+    "content": ":root {\n  --ink: #16232E;\n  --paper: #F6F4EE;\n  --paper-2: #ECE8DE;\n  --accent: #E07A3F;\n  --accent-deep: #A84A18;\n  --body: #4A5560;\n  --body-on-dark: #C9D2D9;\n}\n\nsection {\n  padding: 128px;\n  background: var(--paper);\n  color: var(--ink);\n  font-family: 'Inter', Arial, sans-serif;\n  display: flex;\n  flex-direction: column;\n}\n\nsection h1, section h2, section h3 {\n  font-family: 'Space Grotesk', A"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "file_path": "C:\\Users\\theo\\AppData\\Local\\Temp\\claude\\s\\882695983936\\scratchpad\\deck\\project\\slides\\cover.html",
+    "content": "<section id=\"cover\" class=\"cover\" data-transition=\"fade\">\n<p class=\"eyebrow\">Leadership team · [Meeting date]</p>\n<div class=\"rule\"></div>\n<h1>The four-day work week</h1>\n<p class=\"sub\">What the evidence says, what it would take here, and a proposal to test it before we decide.</p>\n<aside>Purpose of this session: not to adopt a four-day week today, but to decide whether it is worth a structured pi"
+   }
+  }
+ ]
+}

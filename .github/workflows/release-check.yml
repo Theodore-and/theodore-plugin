@@ -1,0 +1,49 @@
+# Release check L1 (ci/RELEASE-CHECK.md): what each host sees of the plugin, played with no model by
+# ci/release_check.py on GitHub-hosted Windows, macOS and Linux, for every push: cold and warm MCP start against each
+# host's limits, tools and instructions at turn one, a call before set-up is ready, the hand-over and an update during
+# calls, the sign-in and onboarding sequence against the test account service. Then its positive controls (planted
+# faults, each must turn its check red) and L2's stop rule on saved real transcripts. No secrets, no model, a read-only
+# token that is not kept; the record of each runner is uploaded.
+name: release-check
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  l1:
+    name: L1 ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: L1 host simulation
+        run: python ci/release_check.py l1 --out "${{ runner.temp }}/release-check/l1"
+      - name: L1 positive controls (planted faults)
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: python ci/release_check.py l1 --control --out "${{ runner.temp }}/release-check/l1-control"
+      - name: L2 stop rule on saved transcripts
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: python ci/release_check.py l2 --control --out "${{ runner.temp }}/release-check/l2-control"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: release-check-${{ matrix.os }}
+          path: ${{ runner.temp }}/release-check
+          retention-days: 30

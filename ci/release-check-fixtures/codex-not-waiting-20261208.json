@@ -1,0 +1,330 @@
+{
+ "host": "codex",
+ "source": "real Codex 0.172 run on this Mac, 0.5.31 staging, 8 Dec 04:19Z (combined-0531-mac-0407/2-codex), main thread",
+ "expect": "FAIL",
+ "why": "after the sign-in, the Studio and style questions were shown mid-turn and the deck was built (run start, write, prepare) without the turn ending",
+ "events": [
+  {
+   "type": "user",
+   "text": "Make a 5-slide deck on the four-day work week for a leadership team"
+  },
+  {
+   "type": "text",
+   "text": "I’ll use the deck-design and PowerPoint skills to build a five-slide leadership briefing with evidence and a pilot decision."
+  },
+  {
+   "type": "tool",
+   "name": "shell",
+   "input": {
+    "command": "/bin/zsh -lc 'cat <home>/.codex/plugins/cache/theodore/theodore/0.5.31/skills/deck-design"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "shell",
+   "input": {
+    "command": "/bin/zsh -lc 'ls -la'"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "shell",
+   "input": {
+    "command": "/bin/zsh -lc 'theodore guide deck-design'"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "shell",
+   "input": {
+    "command": "/bin/zsh -lc 'sh \"<home>/.codex/plugins/cache/theodore/theodore/0.5.31/skills/deck-design"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "begin"
+   }
+  },
+  {
+   "type": "text",
+   "text": "Theodore needs a one-time sign-in before I can create the PowerPoint. Please open the link in your usual browser, approve the sign-in, and tell me when it’s done. [Sign in to Theodore](https://staging.theodoreand.ai/device?code=XXXX-XXXX)\n\nThe five-slide briefing will cover what a reduced-hours workweek looks like, what trials found, where coverage could be affected, how to run a pilot, and what leadership should measure before deciding whether to expand it."
+  },
+  {
+   "type": "turn_end"
+  },
+  {
+   "type": "user",
+   "text": "Done, I approved the sign-in in the browser."
+  },
+  {
+   "type": "text",
+   "text": "I’ll resume the PowerPoint and build it around the decision to run a four-day workweek pilot."
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "begin"
+   }
+  },
+  {
+   "type": "text",
+   "text": "The sign-in is complete. Theodore will download its remaining design assets as it builds the deck."
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "manual"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "style"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "guide",
+    "section": "the-deck"
+   }
+  },
+  {
+   "type": "text",
+   "text": "Studio is on by default. Keep it on?\n- Keep it on for a deeper design pass\n- Turn it off to use less of my AI plan\n\nWhich slide corners do you prefer?\n- No preference\n- Soft corners\n- Sharp corners\n\nWhich slide fills do you prefer?\n- No preference\n- Flat colour\n- Gentle gradients\n\nDo you prefer photos on your slides?\n- No preference\n- No photos\n- Photos with an overlay"
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "manual"
+   }
+  },
+  {
+   "type": "text",
+   "text": "The PowerPoint engine is still installing. The briefing will pair the trial evidence with a scorecard for deciding whether to expand the pilot."
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "guide",
+    "section": [
+     "argument",
+     "evidence",
+     "note",
+     "identity"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "manual"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "start"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "read"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "guide",
+    "section": "slide-parts"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "guide",
+    "section": "pptxgenjs"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "write"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "prepare"
+    ]
+   }
+  },
+  {
+   "type": "text",
+   "text": "The slides are taking shape around a 32-hour week at full pay, with staggered days off to cover all five weekdays. I’m treating the schedule and pilot duration as proposals for leadership to evaluate."
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "read"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "read"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "write"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "write"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "apply"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "apply"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "render"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "render"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "render"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "edit"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "apply"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "apply"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "render"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "check"
+    ]
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp:theodore/theodore",
+   "input": {
+    "action": "run",
+    "args": [
+     "finish"
+    ]
+   }
+  },
+  {
+   "type": "text",
+   "text": "[Download the five-slide PowerPoint deck](<home>/Documents/four-day-week/the-four-day-workweek.pptx)\n\nThe briefing summarizes trial evidence and proposes a 12-week pilot of a 32-hour workweek at full base pay. It includes an illustrative staffing schedule for five-day coverage and a scorecard to help leadership decide whether to expand, adjust, or stop the pilot."
+  },
+  {
+   "type": "turn_end"
+  }
+ ]
+}
