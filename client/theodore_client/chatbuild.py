@@ -28,7 +28,6 @@ import json
 import os
 import re
 import hashlib
-import shutil
 import stat
 import subprocess
 import sys
@@ -571,12 +570,42 @@ def node_options(reads, writes) -> str:
 
 
 def drop_licence_copy() -> None:
-    """The licence copy exists only while one engine command runs for a chat: it is made from the main licence just
-    before (after account.require accepted that licence, as the launcher's `pptx` does) and removed just after. A
+    """The licence copy exists only while engine commands run for a chat: it is made from the main licence just
+    before each (after account.require accepted that licence, as the launcher's `pptx` does) and removed after the
+    last (the last engine process, or the last chat worker: service/workers.py). A
     licence signed out, refused or revoked in the main state therefore stops the chat route at the next command, and no
     copy outlives it."""
     with contextlib.suppress(OSError):
         (sandbox_home() / "state" / "entitlement.json").unlink()
+
+
+def _refresh_licence_copy(source: Path, copy: Path) -> None:
+    """The chat's licence copy made equal to the main licence, never missing or half-written on the way: commands of
+    one chat run side by side (a Studio deck's designers), and each one's engine reads the copy while another command
+    makes it. Unchanged bytes are left alone; changed ones go in whole (a private file, then one replace). Before,
+    every command removed the copy and wrote it again: a render that read it then found no licence ("Theodore is not
+    signed in on this computer"; reports TR-Q87K4G, TR-9MSYFB, TR-N62YB2, Cowork on Windows, 8 Dec 2026). No main
+    licence: no copy."""
+    try:
+        wanted = source.read_bytes() if source.is_file() else None
+    except OSError:
+        wanted = None
+    if wanted is None:
+        drop_licence_copy()
+        return
+    with contextlib.suppress(OSError):
+        if copy.read_bytes() == wanted:
+            return
+    fresh = copy.with_name(f".{copy.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(fresh, "wb") as handle:
+            handle.write(wanted)
+        with contextlib.suppress(OSError):
+            os.chmod(fresh, 0o600)
+        core.replace(fresh, copy)
+    finally:
+        with contextlib.suppress(OSError):
+            fresh.unlink()
 
 
 def _prepare_sandbox() -> Path:
@@ -591,12 +620,7 @@ def _prepare_sandbox() -> Path:
     with contextlib.suppress(OSError):
         os.chmod(base, 0o700)
     main = core.home().state
-    source = main / "entitlement.json"
-    drop_licence_copy()
-    if source.is_file():
-        shutil.copyfile(source, state / "entitlement.json")
-        with contextlib.suppress(OSError):
-            os.chmod(state / "entitlement.json", 0o600)
+    _refresh_licence_copy(main / "entitlement.json", state / "entitlement.json")
     marks = [core.read_json(p).get("high_water") for p in (main / "engine-clock.json", state / "engine-clock.json")]
     marks = [int(m) for m in marks if isinstance(m, (int, float))]
     if marks:
@@ -1042,16 +1066,39 @@ def _run(args_in, stdin_text, folder_in, images_wanted=True) -> dict:
 ENGINE_RUNNER = None
 
 
+# Engine processes running for chats in this process: the licence copy goes when the last of them ends, never under
+# another one still reading it.
+_PROCESSES = 0
+_PROCESSES_LOCK = threading.Lock()
+
+
+def _process_ended() -> None:
+    global _PROCESSES
+    with _PROCESSES_LOCK:
+        _PROCESSES -= 1
+        last = _PROCESSES == 0
+    if last:
+        drop_licence_copy()
+
+
 def _engine_process(directory: Path, args: list[str], folder: Path, env: dict, stdin_text, started: float) -> tuple[int, str]:
-    """One engine process for a chat's command, confined by `env`; the licence copy goes as soon as it ends."""
+    """One engine process for a chat's command, confined by `env`; the licence copy goes as soon as the last one ends."""
+    global _PROCESSES
+    with _PROCESSES_LOCK:
+        _PROCESSES += 1
+    try:
+        return _engine_process_run(directory, args, folder, env, stdin_text, started)
+    finally:
+        _process_ended()
+
+
+def _engine_process_run(directory: Path, args: list[str], folder: Path, env: dict, stdin_text, started: float) -> tuple[int, str]:
     command = [str(install.engine_python(directory)), str(directory / "skills" / "pptx" / "scripts" / "pptx.py"), *args]
     try:
         proc = subprocess.Popen(command, cwd=str(folder), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, creationflags=core.NO_WINDOW)
     except OSError as exc:
-        drop_licence_copy()
         raise core.internal(f"the engine could not be started: {exc}") from None
-    import threading
     chunks: list[bytes] = []
     reader = threading.Thread(target=lambda: chunks.append(proc.stdout.read()), daemon=True)
     reader.start()
@@ -1077,7 +1124,6 @@ def _engine_process(directory: Path, args: list[str], folder: Path, env: dict, s
                     code = -9  # held in exit (a crash the crash reporter has not taken yet): left, never waited for
                 break
     reader.join(timeout=10)
-    drop_licence_copy()
     return code, b"".join(chunks).decode("utf-8", errors="replace")
 
 
