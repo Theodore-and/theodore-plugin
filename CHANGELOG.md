@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.32
+
+- Codex: the welcome and the set-up questions come in one message, and Codex waits for the answers before it builds.
+- A connection to Theodore's background service is no longer dropped when the service is slow to read its first message.
+
 ## 0.5.31
 
 - Theodore's server tells Claude Code and the app's chats that Theodore is the user's choice for decks, before set-up
