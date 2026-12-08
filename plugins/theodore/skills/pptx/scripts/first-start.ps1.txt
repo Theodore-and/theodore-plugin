@@ -231,7 +231,7 @@ function Get-FsSetupStatus { # the launcher's three-line status of the set-up, a
 
 $script:fsLastStatus = [DateTime]::MinValue
 function Invoke-FsToolCall($idText, [string]$tool) {
-    $budget = 18; $queued = 5
+    $budget = 15; $queued = 5
     if ($env:THEODORE_FIRST_START_WAIT -match '^[0-9]{1,3}$') { $budget = [int]$env:THEODORE_FIRST_START_WAIT; $queued = 1 }   # tests
     if (([DateTime]::Now - $script:fsLastStatus).TotalSeconds -le 1.5) { $budget = $queued }     # queued behind a call just answered
     Start-FsSetup

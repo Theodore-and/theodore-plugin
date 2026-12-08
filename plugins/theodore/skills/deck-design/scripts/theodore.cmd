@@ -187,7 +187,9 @@ set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if /i "%THEODORE_TEST_STARTER%"=="wmic" goto :start_wmic
 if /i "%THEODORE_TEST_STARTER%"=="none" goto :start_foreground
 if not exist "%PWSH%" goto :start_wmic
-"%PWSH%" -NoProfile -NonInteractive -Command "Start-Process -WindowStyle Hidden -FilePath $env:THEODORE_JOB_LAUNCHER -ArgumentList __bootstrap" <nul >nul 2>&1
+rem .NET's ShellExecute (what Start-Process calls), not the cmdlet: a module's cmdlet in a profile whose PowerShell module
+rem cache is empty (a new Windows profile) first scans every installed module, 25 s on GitHub's hosted Windows (8 Dec).
+"%PWSH%" -NoProfile -NonInteractive -Command "$s = [Diagnostics.ProcessStartInfo]::new($env:THEODORE_JOB_LAUNCHER, '__bootstrap'); $s.UseShellExecute = $true; $s.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden; $null = [Diagnostics.Process]::Start($s)" <nul >nul 2>&1
 if not errorlevel 1 goto :started
 :start_wmic
 set "WMIC=%SYS32%\wbem\WMIC.exe"
@@ -442,7 +444,10 @@ exit /b 0
 
 :sweep_specimens
 rem The expired ones (recorded more than an hour ago or dated ahead, or untouched for an hour), before the bootstrap.
+rem With no record and no such folder there is nothing to sweep, and no PowerShell starts (on a new computer its first
+rem cmdlets scan every installed module: 25 s on GitHub's hosted Windows, 8 Dec).
 set "SPLEFT="
+if not exist "%HOME_DIR%\state\specimens.txt" if not exist "%TEMP%\theodore-specimens-*" if not exist "%LOCALAPPDATA%\Theodore\Cache\specimens\theodore-specimens-*" exit /b 0
 call :ps_specimens expired
 exit /b 0
 
