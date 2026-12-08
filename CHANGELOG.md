@@ -1,16 +1,7 @@
 # Changes
 
-## 0.5.33
+## 0.5.34
 
-- On a new computer, Theodore answers Claude Code, Codex and the app at once while it sets itself up, so the first
-  request already sees it; a tool called before set-up is done gets a short status instead of waiting.
-- On Windows, setting up opens no terminal window.
-
-## Unreleased
-
-- A fresh computer's first deck request reaches Theodore: the plugin's server answers Claude Code, Codex and the app's
-  chats at once while set-up runs, instead of after up to 50 seconds, when the assistant had already chosen another
-  tool. A Theodore tool called during set-up says how long it still needs.
 - Plugin added alone: the line in Claude Code's instructions is written when the server first starts, once.
 - After the client updates itself, the plugin update runs again under the new client at once: an update started by
   an older client no longer leaves Claude Code's copy of the plugin on an old version for up to a day, nor keeps
@@ -21,6 +12,15 @@
   set of slides, in any format, and delivers an editable PowerPoint file; the design skill is the method for those decks.
 - The line Theodore writes in your assistants' instructions also covers any work on an existing .pptx file (reading,
   editing, reviewing or redesigning it); an existing install gets the new line at its next Theodore command.
+- A copy of the plugin synced from claude.ai that is out of date is replaced by Theodore's own copy in Claude Code, and
+  the update notice gives claude.ai's own update step instead of a command that cannot work there.
+- The welcome in the Claude app's chats offers the sentence that has Claude use Theodore for every presentation.
+
+## 0.5.33
+
+- On a new computer, Theodore answers Claude Code, Codex and the app at once while it sets itself up, so the first
+  request already sees it; a tool called before set-up is done gets a short status instead of waiting.
+- On Windows, setting up opens no terminal window.
 
 ## 0.5.32
 
