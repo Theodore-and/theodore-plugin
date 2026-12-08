@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
@@ -57,6 +58,20 @@ class HomeGuard(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(first, home)
         self.assertEqual((same_guard, same_roots), ("True", "True"))
+
+    def test_a_home_the_suite_made_is_never_watched_and_the_users_always_is(self):
+        """ci/par_unittest.py discovers the units after support moved its HOME: the units inherited that temporary home,
+        and their guards watched it and failed unrelated tests (8 Dec 2026)."""
+        made = self.root / "theodore-tests-user-home-x1"
+        made.mkdir()
+        mine = self.root / "me"
+        mine.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(made), "USERPROFILE": str(made), home_guard.REAL_HOME_ENV: str(mine)}):
+            watched = [os.path.realpath(p) for p in home_guard.homes()]
+        self.assertIn(os.path.realpath(mine), watched)
+        self.assertNotIn(os.path.realpath(made), watched)
+        self.assertTrue(os.environ.get(home_guard.REAL_HOME_ENV), "support names the user's own home for every unit")
+        self.assertFalse(home_guard._a_tests_home(Path(os.environ[home_guard.REAL_HOME_ENV])))
 
     def test_a_child_without_the_assistants_folders_writes_in_the_tests_home(self):
         """What the relay test did: a child started with the assistants' variables dropped. Its routing targets are in the

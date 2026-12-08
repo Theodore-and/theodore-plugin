@@ -48,6 +48,8 @@ for _name in [n for n in os.environ if n in HOST_MARKERS or n.startswith(HOST_MA
 # outlived its test and reached production as TR-BBR7DB). A test that needs a home sets THEODORE_HOME itself.
 # Made once per process, however this module is imported (home_guard.SUITE).
 import home_guard  # noqa: E402
+if not os.environ.get(home_guard.REAL_HOME_ENV):     # the user's own home, before anything below moves HOME
+    os.environ[home_guard.REAL_HOME_ENV] = os.environ.get("USERPROFILE" if IS_WINDOWS else "HOME") or str(Path.home())
 if "no_home" not in home_guard.SUITE:
     home_guard.SUITE["no_home"] = tempfile.mkdtemp(prefix="theodore-tests-no-home-")
     # Nor the user's own home (tests/home_guard.py): a test after which Theodore's entries there changed fails. Made

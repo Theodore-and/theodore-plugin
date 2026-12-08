@@ -1,0 +1,410 @@
+{
+ "host": "claude",
+ "source": "a real claude.ai chat, 0.5.31 staging, 8 Dec 2026, first turn",
+ "expect": "FAIL",
+ "why": "ToolSearch loaded the artifact builder (create_from_type) before any Theodore call; the chat built an artifact with the connector's guidance",
+ "events": [
+  {
+   "type": "user",
+   "text": "Make a 5-slide deck on the four-day work week for a leadership team"
+  },
+  {
+   "type": "text",
+   "text": "I'll research the current evidence on four-day work weeks, then build a 5-slide leadership deck."
+  },
+  {
+   "type": "tool",
+   "name": "ToolSearch",
+   "input": {
+    "query": "select:mcp__claude-artifacts__list_types,mcp__claude-artifacts__create_from_type,mcp__Theodore__theodore_begin,mcp__Theodore__theodore_guide,mcp__Theodore__theodore_specimen"
+   }
+  },
+  {
+   "type": "result",
+   "name": "ToolSearch",
+   "text": ""
+  },
+  {
+   "type": "tool",
+   "name": "Skill",
+   "input": {
+    "skill": "theodore:deck-design"
+   }
+  },
+  {
+   "type": "result",
+   "name": "Skill",
+   "text": "Launching skill: theodore:deck-design"
+  },
+  {
+   "type": "tool",
+   "name": "Bash",
+   "input": {
+    "command": "sh \"/root/.claude/plugins/synced/<uuid>_<uuid>/theodore/skills/deck-design/scripts/theodore\" skill deck-design 2>&1 | head -100",
+    "description": "Load the deck-design skill instructions"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__claude-artifacts__list_types",
+   "input": {}
+  },
+  {
+   "type": "result",
+   "name": "Bash",
+   "text": "THEODORE SIGN_IN_REQUIRED:"
+  },
+  {
+   "type": "result",
+   "name": "mcp__claude-artifacts__list_types",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "mcp__Theodore__theodore_begin",
+   "input": {
+    "workspace_key": "<masked>"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "WebSearch",
+   "input": {
+    "mode": "standard",
+    "query": "four-day work week trial results 2026"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "WebSearch",
+   "input": {
+    "mode": "standard",
+    "query": "4 Day Week Global UK pilot results revenue retention burnout"
+   }
+  },
+  {
+   "type": "result",
+   "name": "WebSearch",
+   "text": "<omitted>"
+  },
+  {
+   "type": "result",
+   "name": "WebSearch",
+   "text": "<omitted>"
+  },
+  {
+   "type": "result",
+   "name": "mcp__Theodore__theodore_begin",
+   "text": "<served text omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "Bash",
+   "input": {
+    "command": "(theodore login --pass <pass> || \"/root/.theodore/bin/theodore\" login --pass <pass>) 2>&1 | tail -5",
+    "description": "Sign this workspace in to the slide-design service"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__Theodore__theodore_guide",
+   "input": {
+    "section": "<section>",
+    "skill": "deck-design"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__Theodore__theodore_guide",
+   "input": {
+    "section": "<section>",
+    "skill": "deck-design"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__Theodore__theodore_guide",
+   "input": {
+    "section": "<section>",
+    "skill": "deck-design"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "mcp__Theodore__theodore_guide",
+   "input": {
+    "section": "<section>",
+    "skill": "deck-design"
+   }
+  },
+  {
+   "type": "result",
+   "name": "Bash",
+   "text": "THEODORE OK:"
+  },
+  {
+   "type": "result",
+   "name": "mcp__Theodore__theodore_guide",
+   "text": "<served text omitted>"
+  },
+  {
+   "type": "result",
+   "name": "mcp__Theodore__theodore_guide",
+   "text": "<served text omitted>"
+  },
+  {
+   "type": "result",
+   "name": "mcp__Theodore__theodore_guide",
+   "text": "<served text omitted>"
+  },
+  {
+   "type": "result",
+   "name": "mcp__Theodore__theodore_guide",
+   "text": "<served text omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "WebSearch",
+   "input": {
+    "mode": "standard",
+    "query": "Nature Human Behaviour 2025 four-day workweek study 141 organizations burnout job satisfaction results"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "WebSearch",
+   "input": {
+    "mode": "standard",
+    "query": "four-day week trial failures companies reversed criticism challenges"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "WebSearch",
+   "input": {
+    "mode": "standard",
+    "query": "UK 2024 four-day week trial 17 companies results 4 Day Week Foundation"
+   }
+  },
+  {
+   "type": "result",
+   "name": "WebSearch",
+   "text": "<omitted>"
+  },
+  {
+   "type": "result",
+   "name": "WebSearch",
+   "text": "<omitted>"
+  },
+  {
+   "type": "result",
+   "name": "WebSearch",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "mcp__claude-artifacts__create_from_type",
+   "input": {
+    "slug": "<masked>",
+    "title": "The four-day week: the case for a pilot"
+   }
+  },
+  {
+   "type": "result",
+   "name": "mcp__claude-artifacts__create_from_type",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "content": "<omitted>",
+    "file_path": "/home/claude/deck/project/deck.json"
+   }
+  },
+  {
+   "type": "result",
+   "name": "Write",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "content": "<omitted>",
+    "file_path": "/home/claude/deck/project/deck.css"
+   }
+  },
+  {
+   "type": "result",
+   "name": "Write",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "content": "<omitted>",
+    "file_path": "/home/claude/deck/project/slides/cover.html"
+   }
+  },
+  {
+   "type": "result",
+   "name": "Write",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "mcp__claude-artifacts__publish_files",
+   "input": {
+    "base_version": "<masked>",
+    "files": [
+     {
+      "as": "project/deck.json",
+      "path": "/home/claude/deck/project/deck.json"
+     },
+     {
+      "as": "project/deck.css",
+      "path": "/home/claude/deck/project/deck.css"
+     },
+     {
+      "as": "project/slides/cover.html",
+      "path": "/home/claude/deck/project/slides/cover.html"
+     }
+    ],
+    "mode": "patch",
+    "slug": "<masked>"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "content": "<omitted>",
+    "file_path": "/home/claude/deck/project/slides/revenue.html"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "content": "<omitted>",
+    "file_path": "/home/claude/deck/project/slides/robust.html"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "content": "<omitted>",
+    "file_path": "/home/claude/deck/project/slides/failure.html"
+   }
+  },
+  {
+   "type": "tool",
+   "name": "Write",
+   "input": {
+    "content": "<omitted>",
+    "file_path": "/home/claude/deck/project/slides/pilot.html"
+   }
+  },
+  {
+   "type": "result",
+   "name": "mcp__claude-artifacts__publish_files",
+   "text": "<omitted>"
+  },
+  {
+   "type": "result",
+   "name": "Write",
+   "text": "<omitted>"
+  },
+  {
+   "type": "result",
+   "name": "Write",
+   "text": "<omitted>"
+  },
+  {
+   "type": "result",
+   "name": "Write",
+   "text": "<omitted>"
+  },
+  {
+   "type": "result",
+   "name": "Write",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "Edit",
+   "input": {
+    "file_path": "/home/claude/deck/project/deck.css",
+    "new_string": "<omitted>",
+    "old_string": "<omitted>",
+    "replace_all": false
+   }
+  },
+  {
+   "type": "result",
+   "name": "Edit",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "Edit",
+   "input": {
+    "file_path": "/home/claude/deck/project/slides/failure.html",
+    "new_string": "<omitted>",
+    "old_string": "<omitted>",
+    "replace_all": false
+   }
+  },
+  {
+   "type": "result",
+   "name": "Edit",
+   "text": "<omitted>"
+  },
+  {
+   "type": "tool",
+   "name": "mcp__claude-artifacts__publish_files",
+   "input": {
+    "base_version": "<masked>",
+    "files": [
+     {
+      "as": "project/deck.css",
+      "path": "/home/claude/deck/project/deck.css"
+     },
+     {
+      "as": "project/slides/revenue.html",
+      "path": "/home/claude/deck/project/slides/revenue.html"
+     },
+     {
+      "as": "project/slides/robust.html",
+      "path": "/home/claude/deck/project/slides/robust.html"
+     },
+     {
+      "as": "project/slides/failure.html",
+      "path": "/home/claude/deck/project/slides/failure.html"
+     },
+     {
+      "as": "project/slides/pilot.html",
+      "path": "/home/claude/deck/project/slides/pilot.html"
+     }
+    ],
+    "mode": "patch",
+    "slug": "<masked>"
+   }
+  },
+  {
+   "type": "result",
+   "name": "mcp__claude-artifacts__publish_files",
+   "text": "<omitted>"
+  },
+  {
+   "type": "text",
+   "text": "I've made the deck: <link>\n\nIts main point is that leadership should approve a small, reversible pilot, rather than decide on a four-day week for the whole company. Every slide has speaker notes and a source line.\n\n1. **Cover:** \"A four-day week is worth a six-month pilot.\"\n2. **Revenue held steady:** in the largest UK trial (61 firms, 2022), staff worked 80% of their hours on full pay. Revenue rose 1.4% on average and sick days fell 65%. 56 of the 61 firms kept the shorter week.\n3. **The results hold up:** a 2025 study in *Nature Human Behaviour* cov"
+  },
+  {
+   "type": "turn_end"
+  }
+ ]
+}
