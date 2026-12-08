@@ -15,6 +15,8 @@
 - A copy of the plugin synced from claude.ai that is out of date is replaced by Theodore's own copy in Claude Code, and
   the update notice gives claude.ai's own update step instead of a command that cannot work there.
 - The welcome in the Claude app's chats offers the sentence that has Claude use Theodore for every presentation.
+- A chat's Theodore commands no longer wait without end behind one that is stuck: they answer that Theodore is busy, and a
+  command that is lost says where the engine was and how it ended.
 
 ## 0.5.33
 
