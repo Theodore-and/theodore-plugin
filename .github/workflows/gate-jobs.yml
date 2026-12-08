@@ -526,7 +526,7 @@ jobs:
           CI_RUNTIME_PART: ${{ matrix.runtime_part }}
           CI_SHIM_SET: ${{ matrix.shim_set }}
           # a release/** head (and GATE_MAC_SUITE=full) runs the whole shim suite on the darwin rows; other heads MACOS_SHIM_MODULES
-          CI_SHIM_MODULES: ${{ matrix.shim_set == 'darwin' && !startsWith(github.ref, 'refs/heads/release/') && vars.GATE_MAC_SUITE != 'full' && env.MACOS_SHIM_MODULES || '' }}
+          CI_SHIM_MODULES: ${{ matrix.shim_set == 'darwin' && false && vars.GATE_MAC_SUITE != 'full' && env.MACOS_SHIM_MODULES || '' }}
         run: |
           # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
           # job reads it from GitHub Actions); the logs go to that job as an artifact, only for the test-failure mark.
