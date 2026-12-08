@@ -20,6 +20,9 @@
 # JavaScriptSerializer into data, a line over 1 MiB is refused (the rest of it is read and dropped), and only the id is
 # ever written back, serialised again as the client's server writes it. Answers are UTF-8 without a BOM, one a line.
 
+# No cmdlet of a module (Join-Path, Test-Path, New-Object, Add-Type, Start-Process, ...): only .NET and the language.
+# The first such cmdlet in a profile whose module cache is empty (a new Windows profile; GitHub's hosted Windows, 8 Dec)
+# makes PowerShell scan every installed module first: 25 to 29 s there, past Claude Code's 30 s with the rest.
 $ErrorActionPreference = 'Stop'
 $fsHome = $env:THEODORE_FS_HOME
 $fsDir = $env:THEODORE_FS_DIR
@@ -27,43 +30,44 @@ $fsLauncher = $env:THEODORE_FS_LAUNCHER
 $fsAdopt = $env:THEODORE_FS_ADOPT
 $fsFor = [string]$env:THEODORE_FS_FOR
 $maxLine = 1048576
-$utf8 = New-Object System.Text.UTF8Encoding($false)
-$utf8Strict = New-Object System.Text.UTF8Encoding($false, $true)
+$utf8 = [System.Text.UTF8Encoding]::new($false)
+$utf8Strict = [System.Text.UTF8Encoding]::new($false, $true)
 if (-not $fsHome -or -not $fsDir -or -not $fsLauncher -or -not $fsAdopt) { exit 11 }
 # Theodore's own entry in the Claude app (--for claude-desktop) depends on the app's account; a folder with a host
 # record may hold the person's choice about the instructions line: the client decides both.
 if ($fsFor -eq 'claude-desktop') { exit 11 }
-if (Test-Path -LiteralPath (Join-Path $fsHome 'state\host-settings.json')) { exit 11 }
+function Get-FsPath([string]$folder, [string]$rel) { $folder.TrimEnd('\') + '\' + $rel }   # Join-Path's join, without its module
+if ([IO.File]::Exists((Get-FsPath $fsHome 'state\host-settings.json'))) { exit 11 }
 
 try {
     $data = @{}
-    foreach ($line in [IO.File]::ReadAllLines((Join-Path $fsDir 'first-start.txt'), $utf8)) {
+    foreach ($line in [IO.File]::ReadAllLines((Get-FsPath $fsDir 'first-start.txt'), $utf8)) {
         $cut = $line.IndexOf(' ')
         if ($cut -gt 0 -and -not $line.StartsWith('#')) { $data[$line.Substring(0, $cut)] = $line.Substring($cut + 1) }
     }
     foreach ($key in 'protocols', 'init-code', 'init-chat', 'init-plain', 'init-codex', 'tools-plugin', 'tools-chat') {
         if (-not $data.ContainsKey($key)) { exit 11 }
     }
-    $conf = [IO.File]::ReadAllText((Join-Path $fsDir 'launcher.json'), $utf8)
+    $conf = [IO.File]::ReadAllText((Get-FsPath $fsDir 'launcher.json'), $utf8)
     $found = [regex]::Match($conf, '"stage1_client_version"\s*:\s*"([A-Za-z0-9.+-]+)"')
     if (-not $found.Success) { exit 11 }
     $version = $found.Groups[1].Value
-    Add-Type -AssemblyName System.Web.Extensions
-    $json = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $null = [Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+    $json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
     $json.MaxJsonLength = 4 * $maxLine
     $stdin = [Console]::OpenStandardInput(1)
     $stdout = [Console]::OpenStandardOutput()
-    $started = (Get-Process -Id $PID).StartTime
+    $started = [Diagnostics.Process]::GetCurrentProcess().StartTime
 } catch {
     exit 11
 }
 
-$logs = Join-Path $fsHome 'logs'
+$logs = Get-FsPath $fsHome 'logs'
 function Write-FsLog([string]$text) {
     try {
-        if (-not (Test-Path -LiteralPath $logs)) { $null = New-Item -ItemType Directory -Path $logs -Force }
+        $null = [IO.Directory]::CreateDirectory($logs)
         $stamp = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
-        [IO.File]::AppendAllText((Join-Path $logs 'first-start.log'), "$stamp first-start[$PID]: $text`n", $utf8)
+        [IO.File]::AppendAllText((Get-FsPath $logs 'first-start.log'), "$stamp first-start[$PID]: $text`n", $utf8)
     } catch { }
 }
 function Get-FsMs { [int]([DateTime]::Now - $started).TotalMilliseconds }
@@ -77,8 +81,8 @@ function Write-FsAnswer([string]$text) {
 # One line of input as bytes, without its line feed; $null at the end of the input. $script:fsLong: it passed the cap.
 function Read-FsLine {
     $script:fsLong = $false
-    $buffer = New-Object System.IO.MemoryStream
-    $one = New-Object byte[] 1
+    $buffer = [System.IO.MemoryStream]::new()
+    $one = [byte[]]::new(1)
     while ($true) {
         $n = $stdin.Read($one, 0, 1)
         if ($n -le 0) {
@@ -100,7 +104,7 @@ function ConvertTo-FsJson($value) {
     if ($null -eq $value) { return 'null' }
     if ($value -is [bool]) { if ($value) { return 'true' } else { return 'false' } }
     if ($value -is [string]) {
-        $out = New-Object System.Text.StringBuilder
+        $out = [System.Text.StringBuilder]::new()
         $null = $out.Append('"')
         foreach ($c in $value.ToCharArray()) {
             switch ([int]$c) {
@@ -134,30 +138,30 @@ function Get-FsString($map, [string]$key) {
 
 function Test-FsReady {
     try {
-        $rt = ([IO.File]::ReadAllText((Join-Path $fsHome 'runtime\current.txt'))).Trim()
-        $cv = ([IO.File]::ReadAllText((Join-Path $fsHome 'client\current.txt'))).Trim()
+        $rt = ([IO.File]::ReadAllText((Get-FsPath $fsHome 'runtime\current.txt'))).Trim()
+        $cv = ([IO.File]::ReadAllText((Get-FsPath $fsHome 'client\current.txt'))).Trim()
         if (-not $rt -or -not $cv) { return $false }
-        return (Test-Path -LiteralPath (Join-Path $fsHome "runtime\$rt\python\python.exe")) -and
-               (Test-Path -LiteralPath (Join-Path $fsHome "client\$cv\__main__.py"))
+        return ([IO.File]::Exists((Get-FsPath $fsHome "runtime\$rt\python\python.exe"))) -and
+               ([IO.File]::Exists((Get-FsPath $fsHome "client\$cv\__main__.py")))
     } catch { return $false }
 }
 $script:fsCanAdopt = $null
 function Test-FsCanHandOver { # the runtime is complete and the installed client takes a session over (first-start.sh)
     if (-not (Test-FsReady)) { return $false }
     try {
-        $rt = ([IO.File]::ReadAllText((Join-Path $fsHome 'runtime\current.txt'))).Trim()
-        $cv = ([IO.File]::ReadAllText((Join-Path $fsHome 'client\current.txt'))).Trim()
-        if (-not (Test-Path -LiteralPath (Join-Path $fsHome "runtime\$rt\.ready"))) { return $false }
+        $rt = ([IO.File]::ReadAllText((Get-FsPath $fsHome 'runtime\current.txt'))).Trim()
+        $cv = ([IO.File]::ReadAllText((Get-FsPath $fsHome 'client\current.txt'))).Trim()
+        if (-not ([IO.File]::Exists((Get-FsPath $fsHome "runtime\$rt\.ready")))) { return $false }
         if ($script:fsCanAdopt -ceq $cv) { return $true }
-        $source = [IO.File]::ReadAllText((Join-Path $fsHome "client\$cv\theodore_client\mcp.py"))
+        $source = [IO.File]::ReadAllText((Get-FsPath $fsHome "client\$cv\theodore_client\mcp.py"))
         if (-not [regex]::IsMatch($source, '(?m)^ADOPT_ENV = "THEODORE_MCP_ADOPT"')) { return $false }
         $script:fsCanAdopt = $cv
         return $true
     } catch { return $false }
 }
 function Test-FsJobAlive { # the job keeps job.lock open, so a second writer is refused (theodore.cmd's :job_alive)
-    $lock = Join-Path $fsHome 'state\bootstrap\job.lock'
-    if (-not (Test-Path -LiteralPath $lock)) { return $false }
+    $lock = Get-FsPath $fsHome 'state\bootstrap\job.lock'
+    if (-not ([IO.File]::Exists($lock))) { return $false }
     try { $f = [IO.File]::Open($lock, 'Append', 'Write', 'ReadWrite'); $f.Dispose(); return $false } catch { return $true }
 }
 
@@ -168,7 +172,7 @@ $script:fsPending = $null
 
 function Exit-FsAdopt([int]$code) { # write the hand-over file (the messages read) and exit with code
     try {
-        $file = New-Object System.IO.MemoryStream
+        $file = [System.IO.MemoryStream]::new()
         $head = $utf8.GetBytes("theodore-adopt 1`nlisted " + $(if ($script:fsListed) { '1' } else { '0' }) + "`n")
         $file.Write($head, 0, $head.Length)
         if ($null -ne $script:fsInit) {
@@ -180,7 +184,8 @@ function Exit-FsAdopt([int]$code) { # write the hand-over file (the messages rea
             $file.Write($kind, 0, $kind.Length); $file.Write($script:fsPending, 0, $script:fsPending.Length); $file.WriteByte(10)
         }
         [IO.File]::WriteAllBytes($fsAdopt + '.part', $file.ToArray())
-        Move-Item -LiteralPath ($fsAdopt + '.part') -Destination $fsAdopt -Force
+        if ([IO.File]::Exists($fsAdopt)) { [IO.File]::Delete($fsAdopt) }
+        [IO.File]::Move($fsAdopt + '.part', $fsAdopt)
     } catch {
         Write-FsLog 'the hand-over file could not be written'
         exit 12
@@ -194,15 +199,18 @@ function Start-FsSetup { # the launcher's own set-up, detached: ShellExecute pas
     if ($script:fsSetupStarted) { return }
     $script:fsSetupStarted = $true
     try {
-        $env:THEODORE_BOOTSTRAP_WAIT = '0'
-        Start-Process -WindowStyle Hidden -FilePath $fsLauncher -ArgumentList 'setup', '--wait', '1'
+        [Environment]::SetEnvironmentVariable('THEODORE_BOOTSTRAP_WAIT', '0')
+        $start = [Diagnostics.ProcessStartInfo]::new($fsLauncher, 'setup --wait 1')
+        $start.UseShellExecute = $true          # as Start-Process does: ShellExecute, no handle inherited
+        $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+        $null = [Diagnostics.Process]::Start($start)
     } catch { Write-FsLog "set-up not started: $($_.Exception.GetType().Name)" }
 }
 
 function Get-FsSetupStatus { # the launcher's three-line status of the set-up, at once (its job is already running)
     $env:THEODORE_BOOTSTRAP_WAIT = '0'
-    $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $info = [System.Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = Get-FsPath $env:SystemRoot 'System32\cmd.exe'
     $info.Arguments = '/d /c ""' + $fsLauncher + '" setup --wait 1"'
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -229,16 +237,16 @@ function Invoke-FsToolCall($idText, [string]$tool) {
     Start-FsSetup
     $waited = 0
     while (-not (Test-FsCanHandOver) -and $waited -lt $budget) {
-        if ((Test-Path -LiteralPath (Join-Path $fsHome 'state\bootstrap\failed')) -and -not (Test-FsJobAlive)) { break }
-        Start-Sleep -Seconds 1
+        if (([IO.File]::Exists((Get-FsPath $fsHome 'state\bootstrap\failed'))) -and -not (Test-FsJobAlive)) { break }
+        [Threading.Thread]::Sleep(1000)
         $waited++
     }
     if (Test-FsCanHandOver) { Exit-FsAdopt 10 }
     $status = ''
     $complete = $false
     try {
-        $rt = ([IO.File]::ReadAllText((Join-Path $fsHome 'runtime\current.txt'))).Trim()
-        $complete = (Test-FsReady) -and (Test-Path -LiteralPath (Join-Path $fsHome "runtime\$rt\.ready"))
+        $rt = ([IO.File]::ReadAllText((Get-FsPath $fsHome 'runtime\current.txt'))).Trim()
+        $complete = (Test-FsReady) -and ([IO.File]::Exists((Get-FsPath $fsHome "runtime\$rt\.ready")))
     } catch { }
     if ($complete) {
         # Set up, but the client (before 0.5.33) cannot take this session over: only a new session reaches it.

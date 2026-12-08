@@ -453,6 +453,15 @@ class Parity(unittest.TestCase):
         for name in ("first-start.sh", "first-start.ps1.txt"):
             self.assertIn('^ADOPT_ENV = "THEODORE_MCP_ADOPT"', (LAUNCHER_DIR / name).read_text(), name)
 
+    def test_the_powershell_responder_runs_no_cmdlet_of_a_module(self):
+        """GitHub's hosted Windows, 8 Dec: in a profile whose module cache is empty, PowerShell's first cmdlet of a module
+        (Add-Type there) scanned every installed module first: 25 to 29 s, initialize at 30 s. Only .NET and its own
+        functions (Verb-Fs...) are called."""
+        import re
+        text = "\n".join(line.split("#", 1)[0] for line in RESPONDER_PS.read_text().splitlines())
+        commands = set(re.findall(r"\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b", text))
+        self.assertEqual({c for c in commands if not re.fullmatch(r"[A-Z][a-z]+-Fs[A-Za-z]*", c)}, set())
+
     def test_the_files_are_plain_utf8_with_lf(self):
         for name in ("first-start.txt", "first-start.sh", "first-start.ps1.txt"):
             data = (LAUNCHER_DIR / name).read_bytes()
