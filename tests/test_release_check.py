@@ -215,6 +215,35 @@ class EditJob(unittest.TestCase):
         self.assertEqual(l2.welcome_state(home), "given")
 
 
+class SetupTimeline(unittest.TestCase):
+    def test_the_watch_sees_downloads_unpacks_parts_client_and_ready(self):
+        import tempfile
+        import time
+        home = Path(tempfile.mkdtemp())
+        watch = release_check.SetupWatch(home)
+        (home / "staging").mkdir()
+        (home / "staging" / "stage1-python.tar.gz").write_bytes(b"x")
+        (home / "runtime" / "rt1.stage1").mkdir(parents=True)
+        time.sleep(0.5)
+        (home / "staging" / "stage1-python.tar.gz").unlink()
+        (home / "runtime" / "rt1.stage1").rmdir()
+        (home / "runtime" / "rt1" / ".parts").mkdir(parents=True)
+        (home / "runtime" / "rt1" / ".parts" / "python").write_text("x")
+        (home / "runtime" / "current.txt").write_text("rt1")
+        (home / "client" / "0.5.35").mkdir(parents=True)
+        (home / "runtime" / "rt1" / ".ready").write_text("")
+        time.sleep(0.5)
+        steps = {x["step"]: x["ms"] for x in watch.stop()}
+        for step in ("download stage1-python.tar.gz (first seen)", "unpack runtime/rt1.stage1 (first seen)",
+                     "runtime part python in place", "client 0.5.35 in place", "runtime ready (.ready)"):
+            with self.subTest(step):
+                self.assertIsNotNone(steps.get(step))
+                self.assertGreaterEqual(steps[step], 0)
+        self.assertIn("engine: not installed at first start", steps)
+        md = release_check.timeline_md({"code": watch.stop()})
+        self.assertNotIn("XXXX", release_check.mask(md))
+
+
 class Masks(unittest.TestCase):
     def test_codes_and_tokens_are_masked_and_json_stays_json(self):
         line = json.dumps({"id": "d147dcfb-1234-ABCD-8195-e3c2ced16450", "cost": 0.086123, "t": "device?code=WXYZ-YEKR or AB12-CD34",

@@ -332,6 +332,83 @@ def stop_strays(root: Path):
                 pass
 
 
+class SetupWatch:
+    """The set-up's timeline in a fresh home, watched from the cold start (every 0.2 s) and read from the files it
+    leaves: each download in staging/ (first and last seen), each unpack folder (runtime/<id>.stage1,
+    client/<v>.partial: first and last seen), each runtime part done (runtime/<id>/.parts/<part>: its time), the
+    client in place, an engine, and runtime/<id>/.ready. Times in ms from the server's start."""
+
+    def __init__(self, home: Path):
+        self.home, self.wall0 = home, time.time()
+        self.seen: dict[str, list[int]] = {}             # name -> [first, last] seen, ms
+        self.done = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _ms(self, wall: float) -> int:
+        return round((wall - self.wall0) * 1000)
+
+    def _run(self):
+        while not self.done.is_set():
+            t = self._ms(time.time())
+            names = []
+            try:
+                if (self.home / "staging").is_dir():
+                    names += [f"download {p.name}" for p in (self.home / "staging").iterdir() if p.is_file()]
+                for sub in ("runtime", "client", "engines"):
+                    d = self.home / sub
+                    if d.is_dir():
+                        for p in d.iterdir():
+                            if not p.is_dir():
+                                continue
+                            if p.name.endswith((".stage1", ".partial", ".tmp")):
+                                names.append(f"unpack {sub}/{p.name}")
+                            elif sub in ("client", "engines") and not p.name.startswith("."):
+                                names.append(f"{'client' if sub == 'client' else 'engine'} {p.name} in place")
+            except OSError:
+                pass
+            for n in names:
+                self.seen.setdefault(n, [t, t])[1] = t
+            self.done.wait(0.2)
+
+    def stop(self) -> list[dict]:
+        self.done.set()
+        steps = [{"step": n if n.endswith(" in place") else f"{n} (first seen)", "ms": a} for n, (a, b) in self.seen.items()]
+        steps += [{"step": f"{n} (last seen)", "ms": b} for n, (a, b) in self.seen.items() if not n.endswith(" in place")]
+
+        def mtime(path: Path, step: str):
+            try:
+                steps.append({"step": step, "ms": self._ms(path.stat().st_mtime)})
+            except OSError:
+                pass
+        try:
+            rid = (self.home / "runtime" / "current.txt").read_text().strip()
+            for part in sorted((self.home / "runtime" / rid / ".parts").glob("*")):
+                mtime(part, f"runtime part {part.name} in place")
+            mtime(self.home / "runtime" / rid / ".ready", "runtime ready (.ready)")
+        except OSError:
+            pass
+        if not any(x["step"].startswith("engine ") for x in steps):
+            steps.append({"step": "engine: not installed at first start", "ms": None})
+        return sorted(steps, key=lambda x: (x["ms"] is None, x["ms"] or 0))
+
+
+def timeline_md(timelines: dict) -> str:
+    lines = ["## Set-up timeline (ms from the cold server's start)", "", "| host | step | ms |", "|---|---|---|"]
+    for tag, steps in sorted(timelines.items()):
+        lines += [f"| {tag} | {s['step']} | {'' if s['ms'] is None else s['ms']} |" for s in steps]
+    lines += ["", "| host | downloads (first to last seen) | unpack | client in place | engine | runtime ready |",
+              "|---|---|---|---|---|---|"]
+    for tag, steps in sorted(timelines.items()):
+        def span(prefix):
+            ms = [x["ms"] for x in steps if x["step"].startswith(prefix) and x["ms"] is not None]
+            return f"{min(ms)} to {max(ms)}" if ms else "-"     # not "a-b": two 4-digit numbers read as a sign-in code
+        one = lambda prefix: next((str(x["ms"]) for x in steps if x["step"].startswith(prefix) and x["ms"] is not None), "-")
+        lines.append(f"| {tag} | {span('download ')} | {span('unpack ')} | {one('client ')} | "
+                     f"{one('engine ') if any(x['step'].startswith('engine ') for x in steps) else 'not at first start'} | "
+                     f"{one('runtime ready')} |")
+    return "\n".join(lines)
+
+
 # --- L1 part A: cold and warm start, against the real download host --------------------------------------------------------
 def l1_start(rec: Record, host: str, root: Path, work: Path, plant: str | None = None, ready_timeout: float = 300.0,
              quick: bool = False) -> dict:
@@ -356,6 +433,7 @@ def l1_start(rec: Record, host: str, root: Path, work: Path, plant: str | None =
         init, at = server.wait(1, max(spec_["connect"] + 5, a_init_wait))   # long enough to report the real time
         return server, init, at
 
+    watch = SetupWatch(theodore_home(user_home))
     server, init, at = session("cold")
     try:
         ok = init is not None and at <= spec_["connect"] * 1000
@@ -397,6 +475,9 @@ def l1_start(rec: Record, host: str, root: Path, work: Path, plant: str | None =
         while not runtime_ready(home) and time.monotonic() < deadline and server.proc.poll() is None:
             time.sleep(0.5)
         facts["ready_ms"] = now_ms() - server.t0
+        if not plant:
+            with rec.lock:
+                rec.extra.setdefault("setup_timeline", {})[tag] = watch.stop()
         sent = server.send(call_msg(host, 4))
         ans, aat = server.wait(4, 120)
         text = first_text(ans)
@@ -690,6 +771,8 @@ def run_l1(a) -> int:
             time.sleep(0.5)
         shutil.rmtree(work, ignore_errors=True)
     rec.rows.sort(key=lambda r: (r["host"], 0))
+    if rec.extra.get("setup_timeline"):
+        rec.extra["setup_timeline_md"] = timeline_md(rec.extra["setup_timeline"])
     return rec.finish()
 
 
