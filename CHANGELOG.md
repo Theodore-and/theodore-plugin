@@ -2,8 +2,8 @@
 
 ## 0.5.31
 
-- Added from the plugin directory alone, Theodore is chosen for a plain deck request in the first session, in Claude
-  Code and in the app's chats, also where another tool offers to make decks.
+- Theodore's server tells Claude Code and the app's chats that Theodore is the user's choice for decks, before set-up
+  writes its line.
 - Set-up asks once whether to work with Studio; the style questions come once, at the first deck.
 - Where an organisation's Claude Code settings refuse plugin marketplaces, set-up installs Theodore's two skills as
   personal skills instead; uninstall removes exactly those.
