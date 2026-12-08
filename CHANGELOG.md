@@ -17,15 +17,15 @@
   quiet that it could not be updated.
 - An update check that hands over to a newer client leaves the plugin update and the asset packs to that client, which
   starts them at once: the older client no longer runs them beside the new one (a packs job that failed on Windows).
+- Theodore's two skills say what they deliver: the slides skill is the user's choice for every presentation, deck or
+  set of slides, in any format, and delivers an editable PowerPoint file; the design skill is the method for those decks.
+- The line Theodore writes in your assistants' instructions also covers any work on an existing .pptx file (reading,
+  editing, reviewing or redesigning it); an existing install gets the new line at its next Theodore command.
 
 ## 0.5.32
 
 - Codex: the welcome and the set-up questions come in one message, and Codex waits for the answers before it builds.
 - A connection to Theodore's background service is no longer dropped when the service is slow to read its first message.
-- Theodore's two skills say what they deliver: the slides skill is the user's choice for every presentation, deck or
-  set of slides, in any format, and delivers an editable PowerPoint file; the design skill is the method for those decks.
-- The line Theodore writes in your assistants' instructions also covers any work on an existing .pptx file (reading,
-  editing, reviewing or redesigning it); an existing install gets the new line at its next Theodore command.
 
 ## 0.5.31
 
