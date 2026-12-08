@@ -7,7 +7,8 @@ job's launcher and installer suites, what `python -m unittest -v tests.<module> 
 is listed test by test and
 dealt round-robin into <processes> units of its own (a long module would otherwise be the tail). Units run in a pool of
 <processes> processes, longest first by their module's size, each process with its own TMPDIR, TEMP and TMP (the suites
-already point HOME and the Theodore folders into temporary folders: tests/support.py). The output of every unit is
+already point HOME and the Theodore folders into temporary folders: tests/support.py). Theodore's entries in the user's
+own home are compared before and after the pool (tests/home_guard.py): a change fails the run. The output of every unit is
 printed whole, in a fixed order (by name), after the pool ends, then one line that sums them:
 
     par_unittest: <n> units, ran <tests> tests in <s> s (wall), failures <f>, errors <e>, skipped <k>: OK|FAILED
@@ -134,10 +135,14 @@ def main() -> int:
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out[name] = (p.returncode, p.stdout.decode("utf-8", "backslashreplace"), time.monotonic() - t0)
 
+    sys.path.insert(0, str(ROOT / "tests"))
+    import home_guard                       # the user's own home, around the whole pool (tests/home_guard.py)
+    guard = home_guard.Guard()
     t0 = time.monotonic()
     with ThreadPoolExecutor(procs) as pool:
         list(pool.map(run, order))
     wall = time.monotonic() - t0
+    written = guard.check()
     ran = fails = errors = skipped = 0
     bad = []
     for name in sorted(out):
@@ -157,6 +162,10 @@ def main() -> int:
                 skipped += n
         if code != 0:
             bad.append(name)
+    if written:
+        print("par_unittest: the suite wrote in the user's own home (a test, a process it started, or another suite run on "
+              "this computer at the same time): " + ", ".join(written), flush=True)
+        bad.append("home")
     ok = not bad and ran == expected
     if ran != expected:
         print(f"par_unittest: the units ran {ran} tests, {'this part holds' if share else 'discovery lists'} {expected}", flush=True)
