@@ -600,6 +600,43 @@ def l1_onboarding(rec: Record, host: str, plant: str | None = None):
 
 
 # --- L1 command -----------------------------------------------------------------------------------------------------------------
+# --- the skills as hosts list them -------------------------------------------------------------------------------------------
+SKILL_ORDER = ("deck-design", "pptx")     # the order hosts list them: the skills folder read in name order (no manifest list)
+DESCRIPTION_LIMIT = 1024                  # the hosts' limit on a skill's description (Claude Code, Codex, the claude.ai upload)
+
+
+def skill_description(text: str) -> str | None:
+    """The description in a SKILL.md's front matter (one line, plain or double-quoted)."""
+    head = text.split("\n---", 1)[0]
+    for line in head.splitlines():
+        if line.startswith("description:"):
+            value = line[len("description:"):].strip()
+            if value.startswith('"'):
+                return json.loads(value)
+            return value.strip("'")
+    return None
+
+
+def l1_skills(rec: Record, root: Path, plant: str | None = None):
+    """Each skill's description within the hosts' 1,024 characters, and the skills listed in today's order with their
+    front-matter names. Plant long-description: pptx's description made 1,100 characters long."""
+    folder = root / "skills"
+    names = sorted(p.name for p in folder.iterdir() if (p / "SKILL.md").exists()) if folder.exists() else []
+    named = {}
+    for name in names:
+        text = (folder / name / "SKILL.md").read_text(encoding="utf-8")
+        head = text.split("\n---", 1)[0]
+        named[name] = next((x.split(":", 1)[1].strip() for x in head.splitlines() if x.startswith("name:")), None)
+        desc = skill_description(text) or ""
+        if plant == "long-description" and name == "pptx":
+            desc = (desc + " " + "x" * DESCRIPTION_LIMIT)[:1100]
+        rec.check("plugin", f"skill description within {DESCRIPTION_LIMIT} characters: {name}",
+                  bool(desc) and len(desc) <= DESCRIPTION_LIMIT, f"{len(desc)} characters")
+    rec.check("plugin", "skills listed in order: " + ", ".join(SKILL_ORDER),
+              tuple(names) == SKILL_ORDER and all(named[n] == n for n in names),
+              "listed " + ", ".join(f"{n} (name: {named[n]})" for n in names))
+
+
 def run_l1(a) -> int:
     root = Path(a.plugin).resolve()
     hosts = [h for h in a.hosts.split(",") if h]
@@ -614,6 +651,7 @@ def run_l1(a) -> int:
         jobs = []
         with ThreadPoolExecutor(max_workers=12) as pool:
             if not a.control:
+                jobs += [pool.submit(l1_skills, rec, root)]
                 jobs += [pool.submit(l1_start, rec, h, root, work) for h in hosts]
                 jobs += [pool.submit(l1_onboarding, rec, h) for h in hosts if not a.skip_onboarding]
             else:
@@ -632,11 +670,16 @@ def run_l1(a) -> int:
 def l1_controls(rec: Record, root: Path, work: Path, host: str, a):
     """Each planted fault once, on one host each (the timing fault on every host): the check it targets must be red. A
     control whose check stays green is a FAIL of the release check (a check that cannot fail proves nothing)."""
-    plants = ["slow"] + (["no-instructions", "no-tool", "error-setup", "drop-call", "no-welcome"] if host == a.hosts.split(",")[0] else [])
+    first = host == a.hosts.split(",")[0]
+    plants = ["slow"] + (["no-instructions", "no-tool", "error-setup", "drop-call", "no-welcome", "long-description"] if first else [])
     for plant in plants:
         sub = Record("control", work / f"ctl-{host}-{plant}", {})
         sub.check = _quiet(sub)                                   # the control's own rows are kept, not printed
-        if plant == "no-welcome":
+        if plant == "long-description":
+            l1_skills(sub, root, plant)
+            fault, expect = "pptx's skill description made 1,100 characters long", "skill description within"
+            host = "plugin"
+        elif plant == "no-welcome":
             l1_onboarding(sub, host, plant)
             fault, expect = "the welcome already marked given (none comes)", "after the approval: the welcome"
         else:

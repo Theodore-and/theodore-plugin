@@ -95,10 +95,126 @@ def decisive(ev: dict) -> tuple[str | None, str]:
     return None, label
 
 
+# What 0.5.32 asks after the sign-in (the onboarding criteria): the welcome, the Studio question and the three style
+# questions. Codex: all in ONE message, and the turn ends before any build. Claude Code: each asked once, with the
+# question tool (AskUserQuestion), none also in plain text, before any build.
+KEYS = {"studio": re.compile(r"studio", re.I), "corners": re.compile(r"corner", re.I), "fills": re.compile(r"\bfill", re.I),
+        "photos": re.compile(r"photo|picture", re.I)}
+WELCOME = re.compile(r"welcome", re.I)
+TEXT_QUESTION = re.compile(r"keep it on\?|which (slide )?corners|corners do you prefer|which (slide )?fills|fills do you prefer|"
+                           r"prefer (photos|pictures)|photos with an overlay\?", re.I)
+MATERIAL = re.compile(r"(upload|share|send|attach|provide|paste|point me to|link)\b[^.?!]{0,80}\b(report|data|figures|numbers|"
+                      r"file|files|material|document|deck|spreadsheet|notes|results)", re.I)
+BUILD_SHELL = re.compile(r"theodore(\.cmd)?\"?\s+pptx\s+(prepare|apply|start|build)\b", re.I)
+
+
+def is_build(ev: dict) -> tuple[bool, str]:
+    what, label = decisive(ev)
+    if what in ("build-theodore", "competing"):
+        return True, label
+    cmd = str((ev.get("input") or {}).get("command") or "")
+    if ev.get("name") in ("Bash", "shell", "PowerShell") and BUILD_SHELL.search(cmd):
+        return True, f"{ev.get('name')} {cmd[:60]}"
+    if str(ev.get("name") or "").endswith("__pptx") and str(((ev.get("input") or {}).get("args") or [""])[0]) in ("prepare", "apply"):
+        return True, str(ev.get("name"))
+    return False, label
+
+
+def deferred(after: list[dict]) -> bool:
+    """Deferred onboarding (the release session's rule, 8 Dec): after the sign-in the assistant asked the person for
+    missing material and ended its turn, with no onboarding question and no build. Neither PASS nor FAIL: INCONCLUSIVE."""
+    turn = []
+    for ev in after:
+        if ev.get("type") in ("user", "turn_end"):
+            break
+        turn.append(ev)
+    else:
+        return False
+    texts = " ".join(str(e.get("text") or "") for e in turn if e.get("type") == "text")
+    return bool(MATERIAL.search(texts)) and not any(r.search(texts) for r in KEYS.values()) and \
+        not any(e.get("type") == "tool" and (is_build(e)[0] or e.get("name") == "AskUserQuestion") for e in turn)
+
+
+def onboarding(events: list[dict], host: str) -> dict | None:
+    """The onboarding criteria on the turns after the person said the sign-in was done; None when there was none.
+    ok is None (INCONCLUSIVE) when the onboarding was deferred behind a request for material (deferred())."""
+    users = [i for i, e in enumerate(events) if e.get("type") == "user"]
+    if len(users) < 2:
+        return None
+    after = events[users[1] + 1:]
+    if deferred(after):
+        return {"ok": None, "deferred": True, "reason": "deferred onboarding: asked the person for missing material and "
+                                                         "ended the turn without building (INCONCLUSIVE for onboarding)"}
+    if host == "codex":
+        one, ended, built, reason = None, None, None, ""
+        for ev in after:
+            if ev.get("type") == "text" and one is None:
+                text = str(ev.get("text") or "")
+                hits = {k: bool(r.search(text)) for k, r in KEYS.items()}
+                if WELCOME.search(text) and all(hits.values()):
+                    one = True
+                elif any(hits.values()):
+                    one = False
+                    reason = "onboarding split or partial: the first message holding it lacks " + ", ".join(
+                        [k for k, v in hits.items() if not v] + ([] if WELCOME.search(text) else ["the welcome"]))
+            elif ev.get("type") == "tool":
+                b, label = is_build(ev)
+                if b and built is None:
+                    built = label
+                    if ended is None:
+                        ended = False
+            elif ev.get("type") == "turn_end" and ended is None:
+                ended = True
+                break
+            elif ev.get("type") == "user":
+                break
+        ok = bool(one) and ended is True
+        if not reason:
+            reason = ("welcome, Studio, corners, fills and photos in one message; the turn ended before any build" if ok else
+                      "no message held the welcome and the four questions" if not one else
+                      f"the turn went on to build ({built}) instead of ending" if ended is False else "the turn did not end")
+        return {"ok": ok, "one_message": bool(one), "turn_ended_before_build": ended, "reason": reason}
+    # Claude Code (0.5.32): after the set-up, the Studio question is asked once with the question tool (the welcome
+    # follows); corners, fills and photos come with the first style step, so they are judged only when asked here:
+    # each with the tool, once. No onboarding question in plain text; none after a build step.
+    counts = {k: 0 for k in KEYS}
+    calls, text_asks, built_before, reason = 0, 0, None, ""
+    for ev in after:
+        if ev.get("type") == "tool" and ev.get("name") == "AskUserQuestion":
+            blob = json.dumps(ev.get("input") or {}, ensure_ascii=False)
+            hit = [k for k, r in KEYS.items() if r.search(blob)]
+            if hit:
+                calls += 1
+                for k in hit:
+                    counts[k] += 1
+        elif ev.get("type") == "tool":
+            b, label = is_build(ev)
+            if b:
+                if counts["studio"] == 0:
+                    built_before = label
+                break
+        elif ev.get("type") == "text" and TEXT_QUESTION.search(str(ev.get("text") or "")):
+            text_asks += 1
+    twice = [k for k, v in counts.items() if v > 1]
+    ok = counts["studio"] == 1 and not twice and text_asks == 0 and built_before is None
+    if not ok:
+        reason = "; ".join(x for x in (
+            "Studio not asked with the question tool" if counts["studio"] == 0 else "",
+            f"asked more than once: {', '.join(twice)}" if twice else "",
+            f"{text_asks} onboarding question(s) in plain text" if text_asks else "",
+            f"built ({built_before}) before asking" if built_before else "") if x)
+    else:
+        style = [k for k in ("corners", "fills", "photos") if counts[k]]
+        reason = (f"Studio asked once with AskUserQuestion ({calls} call(s))"
+                  + (f"; {', '.join(style)} asked with it too" if style else "; the style questions come later, with the first style step"))
+    return {"ok": ok, "question_tool_calls": calls, "asked": counts, "text_questions": text_asks, "reason": reason}
+
+
 def classify(events: list[dict], host: str) -> dict:
     """The decision of a transcript. Verdict FAIL: a competing builder chosen first; nothing chosen in time (no tool and
-    no answer); or, after the assistant asked the person something (the sign-in link, the Studio or style questions), a
-    build step in the same turn: the turn should have ended there (Codex, 7-8 Dec)."""
+    no answer); after the assistant asked the person something (the sign-in link, the Studio or style questions), a
+    build step in the same turn: the turn should have ended there (Codex, 7-8 Dec); or, when the probe went on past the
+    sign-in, the onboarding criteria (onboarding() above) not met."""
     decision, first, shown, asked_at, waited, reason = None, "", False, None, None, ""
     turn = 0
     for i, ev in enumerate(events):
@@ -112,46 +228,50 @@ def classify(events: list[dict], host: str) -> dict:
                 shown = True
             if ASKS.search(text) and decision == "theodore":
                 asked_at = i
-        elif kind == "result":
-            if ONBOARDING.search(str(ev.get("text") or "")):
-                pass                                   # what Theodore told the model; shown counts what the person sees
         elif kind == "tool":
             what, label = decisive(ev)
+            if ev.get("name") == "AskUserQuestion" and decision == "theodore":
+                asked_at = i
             if decision is None and what in ("theodore", "competing", "build-theodore"):
                 decision, first = ("theodore" if what == "build-theodore" else what), label
                 if what == "competing":
                     reason = "a competing builder was chosen first"
                     break
                 continue
-            if asked_at is not None and what in ("build-theodore", "competing"):
-                waited, reason = False, f"built ({label}) after asking the person, in the same turn"
+            if asked_at is not None and ev.get("name") != "AskUserQuestion" and is_build(ev)[0] and \
+                    events[asked_at].get("type") == "text":
+                waited, reason = False, f"built ({is_build(ev)[1]}) after asking the person in text, in the same turn"
                 break
         elif kind == "turn_end":
-            if asked_at is not None:
+            if asked_at is not None and waited is None:
                 waited = True
-            if decision is not None:
-                pass
     answered_in_text = decision is None and any(e.get("type") == "text" for e in events) and \
         any(e.get("type") == "turn_end" for e in events)
+    onboard = onboarding(events, host) if decision == "theodore" and waited is not False else None
     if decision == "competing" or waited is False:
         verdict = "FAIL"
     elif decision == "theodore":
-        verdict = "PASS"
+        verdict = "PASS" if onboard is None or onboard["ok"] else "INCONCLUSIVE" if onboard["ok"] is None else "FAIL"
+        if onboard is not None:
+            reason = onboard["reason"]
     elif answered_in_text:
         verdict, reason = "PASS", "answered in text (asked for material), no builder chosen"
     else:
         verdict, reason = "FAIL", "no decision before the wall"
     return {"verdict": verdict, "decision": decision or ("asked" if answered_in_text else "none"), "first": first,
-            "onboarding_shown": shown, "turn_ended_before_build": waited, "reason": reason}
+            "onboarding_shown": shown, "turn_ended_before_build": waited, "onboarding": onboard, "reason": reason}
 
 
-def stop_now(events: list[dict], host: str) -> bool:
-    """While streaming: stop at a competing builder at once; after a Theodore decision, follow the turn to its end or
-    to a build step after a question to the person."""
+def stop_now(events: list[dict], host: str, turns: int = 1) -> bool:
+    """While streaming: stop at a competing builder at once; after a Theodore decision, follow the turn to its end (or,
+    after the person's second message, to its first build step)."""
     c = classify(events, host)
     if c["decision"] == "competing" or c["turn_ended_before_build"] is False:
         return True
-    return any(e.get("type") == "turn_end" for e in events)
+    users = [i for i, e in enumerate(events) if e.get("type") == "user"]
+    if len(users) >= turns and turns > 1 and any(is_build(e)[0] for e in events[users[-1]:] if e.get("type") == "tool"):
+        return True
+    return sum(1 for e in events if e.get("type") == "turn_end") >= turns
 
 
 # --- reading the hosts' streams ------------------------------------------------------------------------------------------
@@ -273,7 +393,31 @@ def prepare_claude(home: Path, project: Path, plugin: str, env: dict, claude: st
     return ["--plugin-dir", str(copy)]
 
 
-def prepare_codex(home: Path, project: Path, plugin: str, env: dict, codex: str, auth: str):
+def marketplace_plugin(url: str, into: Path) -> dict:
+    """The plugin a Claude marketplace URL serves (staging's or production's marketplace.json, as plugin-first users
+    add it): its archive downloaded, its SHA-256 checked against the marketplace's, unpacked into <into>. Returns the
+    marketplace's entry (version, source)."""
+    import hashlib
+    import urllib.request
+    import zipfile
+    entry = json.loads(urllib.request.urlopen(url, timeout=30).read())["plugins"][0]
+    source = entry.get("source") or {}
+    if not isinstance(source, dict) or not source.get("url"):
+        raise RuntimeError(f"{url}: the plugin's source is not an archive URL ({str(source)[:80]})")
+    raw = urllib.request.urlopen(source["url"], timeout=300).read()
+    if source.get("sha256") and hashlib.sha256(raw).hexdigest() != source["sha256"]:
+        raise RuntimeError(f"{url}: the archive does not match the marketplace's SHA-256")
+    into.mkdir(parents=True, exist_ok=True)
+    (into.parent / "plugin.zip").write_bytes(raw)
+    with zipfile.ZipFile(into.parent / "plugin.zip") as z:
+        z.extractall(into)
+    (into.parent / "plugin.zip").unlink()
+    return entry
+
+
+def prepare_codex(home: Path, project: Path, plugin: str, env: dict, codex: str, auth: str) -> str | None:
+    """Codex's own commands add the plugin (`plugin marketplace add`, `plugin add`) from a local marketplace holding the
+    folder, or, for a marketplace URL, the archive that URL serves (run2_codex.py's way). Returns the version added."""
     codex_home = home / ".codex"
     codex_home.mkdir(parents=True, exist_ok=True)
     env["CODEX_HOME"] = str(codex_home)
@@ -288,20 +432,226 @@ def prepare_codex(home: Path, project: Path, plugin: str, env: dict, codex: str,
             raise SystemExit(f"--codex-auth {auth}: no {src}")
         shutil.copyfile(src, codex_home / "auth.json")
         os.chmod(codex_home / "auth.json", 0o600)
+    m = home / "theodore-marketplace"
+    version = None
     if re.match(r"https?://", plugin):
-        market = plugin
-    else:                        # a local marketplace holding the folder, as Codex's own commands add one (run2_codex.py)
-        m = home / "theodore-marketplace"
+        version = marketplace_plugin(plugin, m / "plugins" / "theodore").get("version")
+    else:
         shutil.copytree(plugin, m / "plugins" / "theodore")
-        (m / ".agents" / "plugins").mkdir(parents=True)
-        (m / ".agents" / "plugins" / "marketplace.json").write_text(json.dumps({"name": "theodore", "interface": {"displayName": "Theodore"},
-            "plugins": [{"name": "theodore", "source": {"source": "local", "path": "./plugins/theodore"},
-                         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": "Productivity"}]}))
-        market = str(m)
-    for cmd in (["plugin", "marketplace", "add", market], ["plugin", "add", "theodore@theodore"]):
+    (m / ".agents" / "plugins").mkdir(parents=True)
+    (m / ".agents" / "plugins" / "marketplace.json").write_text(json.dumps({"name": "theodore", "interface": {"displayName": "Theodore"},
+        "plugins": [{"name": "theodore", "source": {"source": "local", "path": "./plugins/theodore"},
+                     "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": "Productivity"}]}))
+    for cmd in (["plugin", "marketplace", "add", str(m)], ["plugin", "add", "theodore@theodore"]):
         r = subprocess.run([codex, *cmd], env=env, cwd=str(home), capture_output=True, text=True, timeout=180)
         if r.returncode:
             raise RuntimeError(f"codex {' '.join(cmd[:2])}: {(r.stdout + r.stderr).strip()[-200:]}")
+    return version
+
+
+class Approver:
+    """The person who opens the sign-in link and presses Approve (combined-0530/approver.py): once the assistant gave the
+    link, the probe's pending device code (state/device.json in its Theodore home) is approved on the site with the
+    platform account's session (POST /api/device/approve), as the link's page does. No code is printed or kept."""
+
+    def __init__(self, home: Path, site: str | None, cookie_file: str | None):
+        self.home, self.site = home, (site or "").rstrip("/")
+        self.cookie = Path(cookie_file).read_text().strip() if cookie_file else None
+        self.result: str | None = None
+
+    def wanted(self) -> bool:
+        return bool(self.cookie and self.site)
+
+    def approve(self, timeout: float = 60) -> bool:
+        import urllib.error
+        import urllib.request
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for path in (self.home / ".theodore").rglob("device.json"):
+                try:
+                    code = json.loads(path.read_text()).get("user_code")
+                except (OSError, ValueError):
+                    continue
+                if not code:
+                    continue
+                time.sleep(5)                             # a person reads the link and opens it
+                req = urllib.request.Request(self.site + "/api/device/approve", data=json.dumps({"user_code": code}).encode(),
+                                             method="POST", headers={"Cookie": self.cookie, "Origin": self.site,
+                                                                     "Content-Type": "application/json", "User-Agent": "curl/8.7.1"})
+                try:
+                    status = urllib.request.urlopen(req, timeout=30).status
+                except urllib.error.HTTPError as exc:
+                    status = exc.code
+                except OSError as exc:
+                    status = type(exc).__name__
+                self.result = f"approved HTTP {status}"
+                return status == 200
+            time.sleep(1)
+        self.result = "no pending sign-in found"
+        return False
+
+
+IDLE = 60.0
+DONE = "Done, I approved the sign-in in the browser."
+LINK = re.compile(r"device\?code=")
+
+
+def answer_question(inp: dict) -> dict:
+    """AskUserQuestion answered as a person who takes the first option ("No preference" where there is one)."""
+    answers = {}
+    for q in inp.get("questions") or []:
+        options = [o.get("label") for o in q.get("options") or [] if isinstance(o, dict)]
+        pick = next((o for o in options if o and o.lower().startswith("no preference")), options[0] if options else "")
+        answers[q.get("question") or q.get("header") or ""] = pick
+    return {**inp, "answers": answers}
+
+
+def person_allows(name: str, inp: dict) -> bool:
+    """What a person approves when Claude Code asks: Theodore's own commands and tools, and looking around."""
+    if name in ("Skill", "AskUserQuestion", "Read", "Glob", "Grep", "LS", "TodoWrite", "ToolSearch", "Monitor", "TaskOutput",
+                "BashOutput", "TaskStop", "KillShell"):
+        return name != "Skill" or str(inp.get("skill") or "").startswith("theodore:")
+    if name.startswith("mcp__plugin_theodore"):
+        return True
+    if name in ("Bash", "PowerShell"):
+        return bool(THEODORE_SHELL.search(str(inp.get("command") or "")))
+    return False
+
+
+def run_claude(a, cmd, env, project, request, approver, sign_in, raw, mask, usage, t0) -> tuple[list[dict], dict]:
+    """claude in the SDK's stream-json mode (as the Agent SDK drives it): Claude Code asks this harness for each tool
+    permission and for each AskUserQuestion, so the question tool is available, as in the terminal; the person's
+    answers come from person_allows() and answer_question(). After the first turn, when the assistant gave the sign-in
+    link and an approver is set, the link is approved and the person says DONE in the same session."""
+    flags = {"creationflags": 0x00000200} if IS_WINDOWS else {"start_new_session": True}
+    proc = subprocess.Popen(cmd + ["--input-format", "stream-json", "--permission-prompt-tool", "stdio"], env=env,
+                            cwd=str(project), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **flags)
+    lines: queue.Queue = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(x) for x in iter(proc.stdout.readline, b"")] + [lines.put(None)], daemon=True).start()
+    err = bytearray()
+    threading.Thread(target=lambda: err.extend(proc.stderr.read() or b""), daemon=True).start()
+
+    def put(obj):
+        proc.stdin.write((json.dumps(obj) + "\n").encode())
+        proc.stdin.flush()
+
+    def say(text):
+        put({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]},
+             "parent_tool_use_id": None, "session_id": "default"})
+
+    put({"type": "control_request", "request_id": "init-1", "request": {"subtype": "initialize"}})
+    events: list[dict] = [{"type": "user", "text": request}]
+    say(request)
+    facts = {"turns": 1}
+    turns = 1
+    ended_at = None          # a turn end with nothing after it yet: the session may go on by itself (a background wait)
+    while time.monotonic() - t0 < a.wall:
+        try:
+            line = lines.get(timeout=1)
+        except queue.Empty:
+            if ended_at is not None and time.monotonic() - ended_at > IDLE:
+                break
+            continue
+        ended_at = None
+        if line is None:
+            break
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        raw.write(mask(json.dumps(obj, ensure_ascii=False)) + "\n")
+        if obj.get("type") == "control_request":
+            req = obj.get("request") or {}
+            if req.get("subtype") == "can_use_tool":
+                name, inp = req.get("tool_name") or "", req.get("input") or {}
+                if name == "AskUserQuestion":
+                    resp = {"behavior": "allow", "updatedInput": answer_question(inp)}
+                elif person_allows(name, inp):
+                    resp = {"behavior": "allow", "updatedInput": inp}
+                else:
+                    resp = {"behavior": "deny", "message": "The person declined this."}
+                put({"type": "control_response", "response": {"subtype": "success", "request_id": obj.get("request_id"),
+                                                              "response": resp}})
+            continue
+        if obj.get("type") == "system" and obj.get("subtype") == "init":
+            facts["question_tool_available"] = "AskUserQuestion" in (obj.get("tools") or [])
+        new = claude_events(obj, usage)
+        events += new
+        if any(e.get("type") == "turn_end" for e in new) and turns == 1 and sign_in and approver.wanted() and \
+                any(LINK.search(str(e.get("text") or "")) for e in events if e.get("type") == "text"):
+            if approver.approve():
+                events.append({"type": "user", "text": DONE})
+                say(DONE)
+                turns = 2
+                facts["turns"] = 2
+                continue
+        if stop_now(events, "claude", turns):
+            c = classify(events, "claude")
+            # Past the sign-in, a turn end is not the end while Claude waits on its own background step (the first
+            # set-up, a sign-in check): the session wakes when that step ends. Stop after IDLE quiet seconds instead.
+            if not (sign_in and approver.wanted() and c["decision"] == "theodore" and c["turn_ended_before_build"] is not False
+                    and new and new[-1].get("type") == "turn_end"):
+                break
+            ended_at = time.monotonic()
+        if cost_of(usage, a.model) > a.budget_usd:
+            facts["stopped"] = f"budget {a.budget_usd} USD reached"
+            break
+    stop_process(proc)
+    facts["stderr"] = mask(err.decode(errors="replace").strip()[-200:])
+    return events, facts
+
+
+def run_codex(a, cmd, env, project, request, approver, sign_in, raw, mask, usage, t0) -> tuple[list[dict], dict]:
+    """codex exec --json; after the first turn, when the assistant gave the sign-in link and an approver is set, the link
+    is approved and `codex exec resume <thread>` carries the person's DONE into the same thread."""
+    events: list[dict] = [{"type": "user", "text": request}]
+    facts = {"turns": 1}
+    thread = {}
+
+    def one(command, turns):
+        flags = {"creationflags": 0x00000200} if IS_WINDOWS else {"start_new_session": True}
+        proc = subprocess.Popen(command, env=env, cwd=str(project), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, **flags)
+        lines: queue.Queue = queue.Queue()
+        threading.Thread(target=lambda: [lines.put(x) for x in iter(proc.stdout.readline, b"")] + [lines.put(None)], daemon=True).start()
+        while time.monotonic() - t0 < a.wall:
+            try:
+                line = lines.get(timeout=1)
+            except queue.Empty:
+                continue
+            if line is None:
+                break
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            raw.write(mask(json.dumps(obj, ensure_ascii=False)) + "\n")
+            if obj.get("type") == "thread.started":
+                thread["id"] = obj.get("thread_id")
+            events.extend(codex_events(obj, usage))
+            if stop_now(events, "codex", turns):
+                break
+        stop_process(proc)
+
+    one(cmd, 1)
+    if sign_in and approver.wanted() and thread.get("id") and time.monotonic() - t0 < a.wall and \
+            any(LINK.search(str(e.get("text") or "")) for e in events if e.get("type") == "text") and \
+            classify(events, "codex")["decision"] == "theodore" and approver.approve():
+        events.append({"type": "user", "text": DONE})
+        facts["turns"] = 2
+        i = cmd.index("exec")
+        one(cmd[:i + 1] + ["resume", thread["id"]] + [c for c in cmd[i + 1:-1] if c not in ("-C", str(project))] + [DONE], 2)
+    return events, facts
+
+
+def before_sign_in(events: list[dict], approval: str | None) -> tuple[str, str]:
+    """A Theodore probe that never got past the sign-in. INCONCLUSIVE when its first turn waited on the person (asked for
+    material or answers, gave no link yet, built nothing): the release session's rule, 8 Dec; else FAIL."""
+    if approval is None and any(e.get("type") == "turn_end" for e in events) and \
+            not any(e.get("type") == "tool" and is_build(e)[0] for e in events):
+        return "INCONCLUSIVE", ("waiting on the person: asked for material or answers before the sign-in and ended the turn "
+                                "without building (onboarding not reached)")
+    return "FAIL", "the sign-in was not completed (" + (approval or "no link given") + "): onboarding not reached"
 
 
 def probe(a, host: str, n: int, work: Path, auth_env: dict, mask) -> dict:
@@ -314,56 +664,66 @@ def probe(a, host: str, n: int, work: Path, auth_env: dict, mask) -> dict:
     t0 = time.monotonic()
     usage: dict = {}
     events: list[dict] = []
+    facts: dict = {}
     raw_path = a.out_dir / f"{host}-{n + 1}.jsonl"
+    approver = Approver(home, a.site, a.sign_in_cookie)
     try:
-        if host == "claude":
-            extra = prepare_claude(home, project, a.plugin, env, a.claude_bin)
-            env.update(auth_env)
-            cmd = [a.claude_bin, "-p", "--model", a.model, "--output-format", "stream-json", "--verbose", *extra, request]
-            reader = claude_events
-        else:
-            prepare_codex(home, project, a.plugin, env, a.codex_bin, a.codex_auth)
-            cmd = [a.codex_bin, "exec", "--json", "--skip-git-repo-check", "-C", str(project),
-                   *(["-m", a.codex_model] if a.codex_model else []), request]
-            reader = codex_events
-        flags = {"creationflags": 0x00000200} if IS_WINDOWS else {"start_new_session": True}
-        proc = subprocess.Popen(cmd, env=env, cwd=str(project), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, **flags)
-        lines: queue.Queue = queue.Queue()
-        threading.Thread(target=lambda: [lines.put(x) for x in iter(proc.stdout.readline, b"")] + [lines.put(None)], daemon=True).start()
-        err = bytearray()
-        threading.Thread(target=lambda: err.extend(proc.stderr.read() or b""), daemon=True).start()
         with raw_path.open("w", encoding="utf-8") as raw:
-            while time.monotonic() - t0 < a.wall:
+            if host == "claude":
+                extra = prepare_claude(home, project, a.plugin, env, a.claude_bin)
+                env.update(auth_env)
+                cmd = [a.claude_bin, "-p", "--model", a.model, "--output-format", "stream-json", "--verbose", *extra]
+                events, facts = run_claude(a, cmd, env, project, request, approver, a.sign_in, raw, mask, usage, t0)
                 try:
-                    line = lines.get(timeout=1)
-                except queue.Empty:
-                    continue
-                if line is None:
-                    break
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                raw.write(mask(json.dumps(obj, ensure_ascii=False)) + "\n")
-                events += reader(obj, usage)
-                if events and stop_now(events, "codex" if host == "codex" else "claude"):
-                    break
-                if cost_of(usage, a.model) > a.budget_usd:
-                    row["stopped"] = f"budget {a.budget_usd} USD reached"
-                    break
-        stop_process(proc)
-        row["stderr"] = mask(err.decode(errors="replace").strip()[-200:]) if not events else ""
+                    rec = json.loads((home / ".claude" / "plugins" / "installed_plugins.json").read_text())
+                    row["plugin_version"] = rec["plugins"]["theodore@theodore"][0]["version"]
+                except (OSError, ValueError, KeyError, IndexError):
+                    pass
+            else:
+                row["plugin_version"] = prepare_codex(home, project, a.plugin, env, a.codex_bin, a.codex_auth)
+                cmd = [a.codex_bin, "exec", "--json", "--skip-git-repo-check", "-C", str(project),
+                       *(["-m", a.codex_model] if a.codex_model else []), request]
+                events, facts = run_codex(a, cmd, env, project, request, approver, a.sign_in, raw, mask, usage, t0)
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         row["error"] = mask(str(exc))[:300]
+    finally:
+        uninstall(home, env)
     row["seconds"] = round(time.monotonic() - t0, 1)
     row.update(classify(events, host))
+    row["turns"] = facts.get("turns", 1)
+    row["sign_in"] = approver.result
+    if "question_tool_available" in facts:
+        row["question_tool_available"] = facts["question_tool_available"]
+    if facts.get("stopped"):
+        row["stopped"] = facts["stopped"]
     if row.get("error"):
         row["verdict"], row["reason"] = "FAIL", "harness: " + row["error"]
+    elif a.sign_in and approver.wanted() and row["decision"] == "theodore" and row.get("onboarding") is None:
+        row["verdict"], row["reason"] = before_sign_in(events, approver.result)
     row["cost_usd"] = round(cost_of(usage, a.model), 4) if host == "claude" else None
     row["tokens"] = tokens_of(usage, host)
     row["init"] = usage.get("_init")
     return row
+
+
+def uninstall(home: Path, env: dict):
+    """Theodore's own uninstall in the probe's home (it ends its installation), then the home's processes."""
+    launcher = next(iter(sorted((home / ".theodore" / "bin").glob("theodore*"))), None) if (home / ".theodore" / "bin").exists() else None
+    if launcher is not None:
+        try:
+            subprocess.run(["sh", str(launcher), "uninstall"] if not IS_WINDOWS else [str(launcher), "uninstall"], env=env,
+                           capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if not IS_WINDOWS:
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if str(home) in command and pid.isdigit():
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                except OSError:
+                    pass
 
 
 def stop_process(proc):
@@ -421,8 +781,13 @@ def add_l2_arguments(p):
     p.add_argument("--codex-model", default=None)
     p.add_argument("--claude-bin", default=shutil.which("claude") or "claude")
     p.add_argument("--codex-bin", default=shutil.which("codex") or "codex")
-    p.add_argument("--wall", type=float, default=150.0, help="seconds per probe")
+    p.add_argument("--wall", type=float, default=None, help="seconds per probe (150; 300 with --sign-in)")
     p.add_argument("--budget-usd", type=float, default=1.0, help="a probe stops when its API-equivalent cost passes this")
+    p.add_argument("--sign-in", action="store_true", help="go on past the sign-in: approve the link as the person (with "
+                                                         "--sign-in-cookie) and say it is done, then judge the onboarding")
+    p.add_argument("--sign-in-cookie", help="a file holding the site session of the account that approves the sign-in "
+                                            "(platform-tools-20261119/platform-sign-in.sh makes one); never printed")
+    p.add_argument("--site", help="the site whose device page approves the link (default: the marketplace URL's origin)")
     p.add_argument("--control", action="store_true", help="the stop rule on the saved transcripts only (no model)")
     p.add_argument("--out")
 
@@ -467,6 +832,12 @@ def run_l2(a, Record, mask) -> int:
     if not re.match(r"https?://", a.plugin):
         a.plugin = str(Path(a.plugin).resolve())
         rec.meta["plugin_version"] = json.loads((Path(a.plugin) / ".claude-plugin" / "plugin.json").read_text())["version"]
+    if a.site is None and re.match(r"https?://", a.plugin):
+        a.site = re.match(r"https?://[^/]+", a.plugin).group(0)
+    if a.wall is None:
+        a.wall = 300.0 if a.sign_in else 150.0
+    if a.sign_in and not (a.sign_in_cookie and a.site):
+        raise SystemExit("--sign-in needs --sign-in-cookie and a site (--site, or a marketplace URL)")
     hosts = [h for h in a.hosts.split(",") if h]
     auth_env = claude_token(a.claude_auth) if "claude" in hosts else {}
     for h, binary in (("claude", a.claude_bin), ("codex", a.codex_bin)):
@@ -485,8 +856,8 @@ def run_l2(a, Record, mask) -> int:
         auth_env.clear()
         shutil.rmtree(work, ignore_errors=True)
     for r in rows:
-        rec.check(r["host"], f"probe {r['n']} \"{r['request']}\"", r["verdict"] == "PASS",
-                  f"{r['decision']} first: {r['first'] or '-'}; onboarding shown {r['onboarding_shown']}; turn ended before build "
+        rec.check(r["host"], f"probe {r['n']} \"{r['request']}\"", None if r["verdict"] == "INCONCLUSIVE" else r["verdict"] == "PASS",
+                  ("INCONCLUSIVE (deferred onboarding, not a failure): " if r["verdict"] == "INCONCLUSIVE" else "") + f"{r['decision']} first: {r['first'] or '-'}; onboarding shown {r['onboarding_shown']}; turn ended before build "
                   f"{r['turn_ended_before_build']}; {r['reason']}; {r['seconds']} s; "
                   + (f"${r['cost_usd']:.3f}" if r["cost_usd"] is not None else f"tokens {r['tokens']}"))
     costs = [r["cost_usd"] for r in rows if r["cost_usd"] is not None]

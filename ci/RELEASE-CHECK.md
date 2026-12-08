@@ -42,9 +42,13 @@ signed out gives the sign-in link; after the approval the welcome comes with the
 notice heads the first deck's instructions; the style questions answer; the next begin carries no notice. These rows
 are platform-independent Python and run on the macOS and Linux rows (skipped, and said, on Windows).
 
+The plugin's skills, once per run (rows under `plugin`): each skill's description (`pptx`, `deck-design`) is at most
+1,024 characters, the hosts' limit; the skills are listed in today's order, `deck-design` then `pptx` (no manifest lists
+them: hosts read the skills folder in name order), each SKILL.md's `name` the same as its folder.
+
 Controls (`--control`): a wrapper between the host and the server plants one fault at a time, and each must turn its
 check red: initialize answered after the connect limit (every host), no instructions, the `theodore` tool missing, the
-set-up answer marked as an error, a call dropped at the update; and the welcome already marked given. A control whose
+set-up answer marked as an error, a call dropped at the update; the welcome already marked given; and pptx's description made 1,100 characters long. A control whose
 check stays green fails the run. release/0.5.31's real cold start is the natural control for the timing checks.
 
 ## L2: first-decision probes (real model)
@@ -66,6 +70,34 @@ It records whether onboarding text reached the person and whether the turn ended
 each probe's decision, its first decisive action, the time and the cost: Claude's API-equivalent USD (from the result
 event, or from each message's usage at Opus 5.5's prices when stopped early); Codex's tokens as it reports them. A
 probe stops at `--budget-usd` (default 1). One Claude probe cost $0.09 on 8 Dec 2026.
+
+A marketplace URL is added the way plugin-first users add it, staging's included
+(`--plugin https://staging.theodoreand.ai/marketplace.json`): Claude Code by `claude plugin marketplace add <url>` and
+`install theodore@theodore`; Codex from the archive that marketplace serves (downloaded, its SHA-256 checked, put in a
+local marketplace that Codex's own commands add). Each row records the plugin version installed.
+
+**Past the sign-in (`--sign-in --sign-in-cookie <file>`).** The probe plays the person on: once the assistant gives
+the sign-in link, the pending code in the probe's home is approved on the site (`POST /api/device/approve`, the
+marketplace URL's origin or `--site`) with the session in the cookie file (the approving account's, from
+`platform-sign-in.sh`; never printed), and the person says "Done, I approved the sign-in in the browser." in the same
+session (Claude: a second message on the open stream; Codex: `codex exec resume <thread>`). Claude runs in the Agent
+SDK's stream-json mode with `--permission-prompt-tool stdio`, so its question tool (AskUserQuestion) is there as in the
+terminal: the harness answers each question with its first option ("No preference" where there is one), allows
+Theodore's commands, skills and tools, and declines everything else. Wall 300 s a probe. The onboarding criteria
+(`onboarding` in `ci/release_check_l2.py`, 0.5.32's), judged on the turn after "Done":
+
+- Codex: the welcome and the Studio, corners, fills and photos questions in ONE message, and the turn ends before any
+  build step;
+- Claude Code: Studio, corners, fills and photos each asked exactly once with AskUserQuestion, none asked in plain
+  text, none after a build step.
+
+Deferred onboarding (the release session's rule, 8 Dec 2026): when, after the sign-in, the assistant asks the person
+for missing material and ends its turn with no onboarding question and no build, the probe is INCONCLUSIVE for
+onboarding, not FAIL; the record notes it, and it does not fail the run.
+
+A probe that chose Theodore but never reached the onboarding (no link, approval refused) is FAIL. Each probe uninstalls
+Theodore from its home at the end (the launcher's `uninstall`); the approving account's installations are revoked with
+`platform-tools` afterwards.
 
 The probes sign in with this machine's own Claude Code and Codex logins by default (`--claude-auth login`,
 `--codex-auth login`; the owner's decision, 8 Dec 2026). The account stays a parameter: `api-key` (ANTHROPIC_API_KEY or

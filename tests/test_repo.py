@@ -376,6 +376,11 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("secrets.", text)
         self.assertIn("persist-credentials: false", text)
         self.assertTrue(all("self-hosted" not in r and "theodore" not in r for r in re.findall(r"^\s+runs-on:\s*(.+)$", text, re.M)))
+        uses = re.findall(r"^\s*(?:-\s+)?uses:\s*(\S+)", text, re.M)
+        self.assertGreaterEqual(len(uses), 3)
+        for action in uses:
+            with self.subTest(action):
+                self.assertRegex(action, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 
     def test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool(self):
         """This repository is public. The gate (gate.yml) starts on a push or by hand and only calls gate-jobs.yml at

@@ -39,6 +39,66 @@ class StopRule(unittest.TestCase):
         self.assertEqual((c["verdict"], c["onboarding_shown"], c["turn_ended_before_build"]), ("PASS", True, True))
 
 
+class Onboarding(unittest.TestCase):
+    """0.5.32's criteria, after the person said the sign-in is done. Codex: the welcome plus Studio, corners, fills and
+    photos in ONE message, the turn ending before any build. Claude Code: asked once with AskUserQuestion."""
+    START = [{"type": "user", "text": "Make me a deck on our Q3 results."},
+             {"type": "tool", "name": "mcp__theodore__theodore", "input": {"action": "begin"}},
+             {"type": "text", "text": "Open https://x.example/device?code=XXXX-XXXX and tell me when done."},
+             {"type": "turn_end"}, {"type": "user", "text": "Done, I approved the sign-in in the browser."}]
+    ALL = ("Welcome to Theodore. Do you want Studio (a designer per slide)? Corners: square or rounded? "
+           "Fills: flat or soft? Photos: yes or none?")
+    BUILD = {"type": "tool", "name": "shell", "input": {"command": "theodore pptx prepare deck"}}
+
+    def test_codex_one_message_then_the_turn_ends_passes(self):
+        c = l2.classify(self.START + [{"type": "text", "text": self.ALL}, {"type": "turn_end"}], "codex")
+        self.assertEqual(c["verdict"], "PASS", c["reason"])
+
+    def test_codex_split_over_two_messages_fails(self):
+        events = self.START + [{"type": "text", "text": "Welcome to Theodore. Do you want Studio?"},
+                               {"type": "text", "text": "Corners, fills and photos?"}, {"type": "turn_end"}]
+        self.assertEqual(l2.classify(events, "codex")["verdict"], "FAIL")
+
+    def test_codex_building_before_the_turn_ends_fails(self):
+        events = self.START + [{"type": "text", "text": self.ALL}, self.BUILD, {"type": "turn_end"}]
+        self.assertEqual(l2.classify(events, "codex")["verdict"], "FAIL")
+
+    def test_claude_studio_once_with_the_question_tool_then_the_welcome_passes(self):
+        ask = {"type": "tool", "name": "AskUserQuestion", "input": {"questions": [
+            {"header": "Studio", "question": "Studio is on by default. Keep it on?", "options": [{"label": "Keep it on"}]}]}}
+        c = l2.classify(self.START + [ask, {"type": "result", "text": "ok"},
+                                      {"type": "text", "text": "Welcome to Theodore."}, {"type": "turn_end"}], "claude")
+        self.assertEqual(c["verdict"], "PASS", c["reason"])
+
+    def test_a_probe_waiting_on_the_person_before_the_sign_in_is_inconclusive(self):
+        events = [{"type": "user", "text": "deck"}, {"type": "tool", "name": "Skill", "input": {"skill": "theodore:deck-design"}},
+                  {"type": "text", "text": "Please send the Q3 figures."}, {"type": "turn_end"}]
+        self.assertEqual(l2.before_sign_in(events, None)[0], "INCONCLUSIVE")
+        self.assertEqual(l2.before_sign_in(events, "approved HTTP 403")[0], "FAIL")
+
+    def test_claude_asked_once_with_the_question_tool_passes(self):
+        ask = {"type": "tool", "name": "AskUserQuestion", "input": {"questions": [
+            {"question": q, "options": [{"label": "No preference"}]} for q in
+            ("Use Studio?", "Corners?", "Fills?", "Photos?")]}}
+        c = l2.classify(self.START + [ask, {"type": "result", "text": "ok"}, self.BUILD], "claude")
+        self.assertEqual(c["verdict"], "PASS", c["reason"])
+
+    def test_claude_asking_in_plain_text_or_twice_fails(self):
+        text = self.START + [{"type": "text", "text": self.ALL}, {"type": "turn_end"}]
+        self.assertEqual(l2.classify(text, "claude")["verdict"], "FAIL")
+        ask = {"type": "tool", "name": "AskUserQuestion", "input": {"questions": [{"question": "Studio, corners, fills, photos?"}]}}
+        self.assertEqual(l2.classify(self.START + [ask, ask, self.BUILD], "claude")["verdict"], "FAIL")
+
+
+    def test_a_request_for_material_instead_of_onboarding_is_inconclusive(self):
+        events = self.START + [{"type": "tool", "name": "mcp__theodore__theodore", "input": {"action": "begin"}},
+                               {"type": "text", "text": "Theodore is signed in. Please upload or link the Q3 sales report."},
+                               {"type": "turn_end"}]
+        for host in ("codex", "claude"):
+            self.assertEqual(l2.classify(events, host)["verdict"], "INCONCLUSIVE")
+        self.assertEqual(l2.classify(events[:-1] + [self.BUILD, {"type": "turn_end"}], "codex")["verdict"], "FAIL")
+
+
 class Masks(unittest.TestCase):
     def test_codes_and_tokens_are_masked_and_json_stays_json(self):
         line = json.dumps({"id": "d147dcfb-1234-ABCD-8195-e3c2ced16450", "cost": 0.086123, "t": "device?code=WXYZ-YEKR or AB12-CD34",
