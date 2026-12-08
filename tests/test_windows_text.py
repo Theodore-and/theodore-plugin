@@ -407,8 +407,10 @@ class NoWindowStarts(unittest.TestCase):
         found = 0
         for path in sorted((support.ROOT / "client" / "theodore_client").rglob("*.py")):
             text = self.code(path)
-            for match in re.finditer(r'\[[^\]\n]*"-y"[^\]\n]*f"-o\{', text):
+            for match in re.finditer(r'\[[^\]\n]*f"-o\{[^\]\n]*\]|\[[^\]\n]*"-y"[^\]\n]*f"-o\{', text):
                 found += 1
+                # The folder first: the extractor stops reading switches at the first it does not know (9 Dec 2026).
+                self.assertRegex(match.group(0), r'^\[[^,\]]*,\s*f"-o\{', f"{path}: -o after another switch is never read")
                 self.assertIn('"-nr"', match.group(0), f"{path}: a self-extractor that runs its RunProgram")
                 self.assertIn('"-gm2"', match.group(0), f"{path}: a self-extractor with its dialog")
         self.assertGreaterEqual(found, 1)

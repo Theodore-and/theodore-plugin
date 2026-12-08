@@ -2,6 +2,8 @@
 
 ## 0.5.37
 
+- On Windows, the installer's Git Bash download unpacks where Theodore looks for it again, so Claude Code can load
+  Theodore's skills on a computer without Git.
 - In the Claude app's chats and Cowork, a command no longer fails now and then with "not signed in" while another
   command is running.
 - After a slow first start, Theodore's background service starts again at once instead of after ten minutes.

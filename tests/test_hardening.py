@@ -845,6 +845,8 @@ class PortableGitOpensNoWindow(unittest.TestCase):
         self.assertIn("-nr", sfx, "RunProgram (git-bash.exe in a new console) is not run by the extractor")
         self.assertIn("-gm2", sfx, "no extraction dialog")
         self.assertIn("-y", sfx)
+        self.assertEqual(sfx[1], f"-o{home / 'tools' / 'git.partial'}",
+                         "the folder first: the extractor stops reading switches at the first it does not know (-gm2)")
         self.assertEqual(sfx_kwargs.get("creationflags"), 0x08000000)
         post, post_kwargs = calls[1]
         self.assertEqual(post[0].lower(), r"c:\windows\system32\cmd.exe")
