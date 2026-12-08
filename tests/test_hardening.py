@@ -820,6 +820,33 @@ class ResumeGitDownload(unittest.TestCase):
             self.assertEqual(commands.resume_background(), ["git"])
             spawn.assert_called_once_with(["tools", "install", "git", "--if-needed", "--job"])
 
+    def test_a_plugin_first_set_up_begins_it(self):
+        """Windows rig 3, 0.5.35 (8 Dec 2026): with the Skill call blocked, the assistant used only the tool's guide,
+        served by the service, which never reached resume_background; the set-up job now begins it as well."""
+        from theodore_client import commands, credentials, install
+        with client_home(), mock.patch.object(commands, "needs_git_bash", return_value=True), \
+                mock.patch.object(install, "theodore_git_bash", return_value=None), \
+                mock.patch.object(install.Job, "spawn") as spawn, \
+                mock.patch.object(install, "install_runtime"), mock.patch.object(install, "compile_client"), \
+                mock.patch.object(credentials, "load", return_value=None):
+            self.assertEqual(commands.setup_job(), 0)
+            spawn.assert_any_call(["tools", "install", "git", "--if-needed", "--job"])
+
+    def test_the_services_guide_begins_it_at_most_once_in_ten_minutes(self):
+        from theodore_client import commands
+        from theodore_client.service import texts
+        with mock.patch.object(commands, "resume_background") as resume, mock.patch.object(texts, "_RESUMED_AT", [0.0]):
+            texts._resume_background()
+            texts._resume_background()
+            self.assertEqual(resume.call_count, 1)
+            with mock.patch.object(texts.time, "monotonic", return_value=texts.time.monotonic() + texts.RESUME_EVERY_S + 1):
+                texts._resume_background()
+            self.assertEqual(resume.call_count, 2)
+        with mock.patch.object(commands, "resume_background", side_effect=RuntimeError("boom")), \
+                mock.patch.object(texts, "_RESUMED_AT", [0.0]):
+            texts._resume_background()          # never fails the guide
+        self.assertIn("_resume_background()", Path(texts.__file__).read_text(encoding="utf-8").split("def guide(", 1)[1][:800])
+
     def test_nothing_is_begun_on_a_windows_computer_that_has_git_bash_or_no_claude_code(self):
         from theodore_client import commands, install
         for case, claude, bash in (("Claude Code finds a Git Bash", r"C:\claude.exe", r"C:\Git\bin\bash.exe"),

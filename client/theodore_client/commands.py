@@ -1240,6 +1240,9 @@ def setup_job() -> int:
     """Stage 2 of the bootstrap, run detached: the rest of the runtime, then the engine and packs when signed in."""
     job = Job("setup")
     job.begin("runtime")
+    # Every first set-up begins what it will need beside the runtime: PortableGit, where Claude Code finds no Git Bash
+    # (resume_background). The install page's installer also starts it; a plugin-first set-up has only this.
+    resume_background()
     try:
         install.install_runtime(job)
         install.compile_client()        # the service's modules too, before the first command ever loads them
