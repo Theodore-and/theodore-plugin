@@ -109,8 +109,9 @@ env:
   # that hands its platform's bundle to the index.
   # macOS runs what only macOS can show (ci-fast, 8 Dec 2026): the runtime job (the launcher and installer suites on the
   # darwin bundle, which only a Mac builds) and the shim modules that hold macOS behaviour (MACOS_SHIM_MODULES). Every
-  # other shim module runs on linux-arm64, linux-x64 and windows-x64 in this same gate, and the whole shim suite on both
-  # macOS platforms runs after each merge to main (mac-full.yml, report only). Four jobs, not five: two gates side by side
+  # other shim module runs on linux-arm64, linux-x64 and windows-x64 in this same gate (their TMPDIR inside the checkout,
+  # as here: ci/run.sh in_container), and on a release/** head the darwin rows run the whole shim suite (CI_SHIM_MODULES
+  # empty; never reused from another commit: the plan job), so nothing reaches staging that a Mac has not run. Four jobs, not five: two gates side by side
   # wait less for the org's five macOS machines. GitHub-hosted (free: this repository is public): macos-arm64 on Apple
   # silicon (macos-15, 3 vCPU), macos-x64 on an Intel machine (macos-15-intel, 4 vCPU), natively; processes: one per
   # vCPU. GATE_MAC_RUNNER=off (a repository variable) skips them: their rows then come from this Mac's own records
@@ -459,6 +460,12 @@ jobs:
             keep=; for part in $reused; do case " $members " in *" $part "*) ;; *) keep="$keep $part" ;; esac; done
             reused=$keep
           done <<< "${REUSE_TOGETHER:-}"
+          # A release/** head runs the whole shim suite on its darwin rows (the macos job's CI_SHIM_MODULES): a darwin row passed
+          # at another commit may have run only MACOS_SHIM_MODULES, so a release head never reuses one.
+          case "$GITHUB_REF" in refs/heads/release/*)
+            keep=; for part in $reused; do case "$part" in macos-*-shim:darwin) ;; *) keep="$keep $part" ;; esac; done
+            reused=$keep ;;
+          esac
           echo "rows reused: ${reused:- none}" | tee -a "$GITHUB_STEP_SUMMARY"
           # Each matrix (MATRIX_<JOB>, an entry a line) without the entries whose every row is reused; an entry whose name
           # JOB_ROWS does not hold always runs.
@@ -514,7 +521,8 @@ jobs:
           CI_SHIM_PART: ${{ matrix.shim_part }}
           CI_RUNTIME_PART: ${{ matrix.runtime_part }}
           CI_SHIM_SET: ${{ matrix.shim_set }}
-          CI_SHIM_MODULES: ${{ matrix.shim_set == 'darwin' && env.MACOS_SHIM_MODULES || '' }}
+          # a release/** head (and GATE_MAC_SUITE=full) runs the whole shim suite on the darwin rows; other heads MACOS_SHIM_MODULES
+          CI_SHIM_MODULES: ${{ matrix.shim_set == 'darwin' && !startsWith(github.ref, 'refs/heads/release/') && vars.GATE_MAC_SUITE != 'full' && env.MACOS_SHIM_MODULES || '' }}
         run: |
           # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
           # job reads it from GitHub Actions); the logs go to that job as an artifact, only for the test-failure mark.

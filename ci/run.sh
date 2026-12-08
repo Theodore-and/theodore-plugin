@@ -208,9 +208,12 @@ run_linux() { # name docker-platform platform-key
   # the shim job's line in the container (CI_JOBS=runtime: not run)
   if [ "${CI_JOBS:-}" = runtime ]; then shimline='echo not-run > $O/shim.result'
   else shimline='( $PY tools/sync_launchers.py --check && $PY '"$SHIM_SUITE"' ) > $O/shim.log 2>&1 && echo pass > $O/shim.result || echo fail > $O/shim.result'; fi
+  # TMPDIR inside the checkout, as on the macOS rows (run_native: $dir/tmp), so the suite's home folder sits under the
+  # working folder here too: a test that reads a path against the working folder fails on Linux as it does on a Mac
+  # (3bfc111, test_chatbuild's relative cache, failed only on the macOS row while /tmp hid it here).
   in_container "$dplat" "$name" "$SETUP
     chown -R tester /repo/ci/out/$name /repo/ci/out/cache
-    su tester -c 'cd /repo; O=ci/out/$name; export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
+    su tester -c 'cd /repo; O=ci/out/$name; rm -rf \$O/tmp; mkdir -p \$O/tmp; export TMPDIR=/repo/\$O/tmp PYTHONDONTWRITEBYTECODE=1
       PY=\$(python3 ci/bootstrap_python.py $key /home/tester/py ci/out/cache) || exit 1
       $shimline
       $( [ -n "${CI_SHIM_ONLY:-}" ] && echo 'exit 0;' )  # shim only: the runner records runtime as not-run
@@ -275,7 +278,7 @@ sudo docker image inspect $img >/dev/null 2>&1 &&
 sudo docker run --rm --platform $dplat -v ~/n/repo:/repo:ro -v ~/n/out/$name:/repo/ci/out/$name -v ~/cache/plugin:/repo/ci/out/cache \\
   -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 -e CI_NAME=$name -e PYTHONDONTWRITEBYTECODE=1 -w /repo $img sh -c '$(printf '%s' "$SETUP" | sed "s/'/'\\\\''/g")
     chown -R tester /repo/ci/out/$name /repo/ci/out/cache
-    su tester -c "cd /repo; O=ci/out/$name; export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
+    su tester -c "cd /repo; O=ci/out/$name; rm -rf \\\$O/tmp; mkdir -p \\\$O/tmp; export TMPDIR=/repo/\\\$O/tmp PYTHONDONTWRITEBYTECODE=1
       PY=\\\$(python3 ci/bootstrap_python.py $key /home/tester/py ci/out/cache) || exit 1
       ( \\\$PY tools/sync_launchers.py --check && \\\$PY $shim ) > \\\$O/shim.log 2>&1 && echo pass > \\\$O/shim.result || echo fail > \\\$O/shim.result
       $only
