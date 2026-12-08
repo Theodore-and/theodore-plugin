@@ -164,12 +164,13 @@ class Service:
                   "home": str(self.home)}
         if self.listener.port:
             record["endpoint"]["port"] = self.listener.port
-        endpoint.write_service_json(self.home, record)
         # A start that came up after its starter stopped waiting left the 10-minute mark (endpoint.START_FAILED): this
         # service is up, so the mark is cleared, or the next hand-over would find it and start no successor (rig 2,
         # 8 Dec 2026: a slow first start, then an update, gave ten minutes of one-shot calls).
+        # Cleared BEFORE service.json is written: whoever sees the record must not still find the mark.
         with contextlib.suppress(OSError):
             (endpoint.run_dir(self.home) / endpoint.START_FAILED).unlink()
+        endpoint.write_service_json(self.home, record)
         self.client_stamp = self._client_on_disk()
         self.log(f"service {self.version} listening ({self.listener.kind} {self.listener.address}) for {self.home}")
         return True
