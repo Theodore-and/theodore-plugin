@@ -810,6 +810,29 @@ class ResumeGitDownload(unittest.TestCase):
             log = (core.home().logs / "client.log").read_text(encoding="utf-8") if (core.home().logs / "client.log").exists() else ""
             self.assertNotIn("resume: not started", log)
 
+    def test_a_git_download_that_never_started_is_begun_when_claude_code_needs_it(self):
+        """Windows rig 3, 8 Dec 2026: no Git, the plugin added first (no install page, so nothing started the fetch):
+        Claude Code's hooks failed in every session and blocked the Skill call. The next guide, skill or doctor begins it."""
+        from theodore_client import commands, install
+        with client_home(), mock.patch.object(commands, "needs_git_bash", return_value=True), \
+                mock.patch.object(install, "theodore_git_bash", return_value=None), \
+                mock.patch.object(install.Job, "spawn") as spawn, mock.patch.object(install.Job, "alive", return_value=False):
+            self.assertEqual(commands.resume_background(), ["git"])
+            spawn.assert_called_once_with(["tools", "install", "git", "--if-needed", "--job"])
+
+    def test_nothing_is_begun_on_a_windows_computer_that_has_git_bash_or_no_claude_code(self):
+        from theodore_client import commands, install
+        for case, claude, bash in (("Claude Code finds a Git Bash", r"C:\claude.exe", r"C:\Git\bin\bash.exe"),
+                                   ("no Claude Code here", None, None)):
+            with self.subTest(case), client_home(), mock.patch.object(core, "IS_WINDOWS", True), \
+                    mock.patch.object(core, "host_executable", return_value=claude), \
+                    mock.patch.object(commands, "claude_git_bash", return_value=bash), \
+                    mock.patch.object(install, "theodore_git_bash", return_value=None), \
+                    mock.patch.object(install.Job, "spawn", side_effect=AssertionError("nothing to begin")):
+                self.assertFalse(commands.needs_git_bash())
+                self.assertEqual(commands.resume_background(), [])
+                self.assertEqual(install.Job("git").read(), {})
+
 
 class PortableGitOpensNoWindow(unittest.TestCase):
     """PortableGit's self-extractor runs its RunProgram after unpacking: git-bash.exe --needs-console --hide

@@ -2240,8 +2240,10 @@ def ensure_hosts() -> None:
 # Downloads in the background that stopped before they finished (the computer slept, the user signed out, the process
 # was killed) are started again by the next guide, skill or doctor, as the asset packs are (0.3.3): PortableGit
 # here; the runtime and the first engine by the setup job, which every command restarts when it is not
-# running. Only a fetch that was started and did not finish: one that never started is not begun here. A failure that
-# needs the user (a proxy sign-in, TLS inspection, a full disk, a refusal) is not retried; doctor names it.
+# running. PortableGit is also begun here when it never started and Claude Code still finds no Git Bash: only the
+# install page's installer starts it, and a plugin-first set-up never runs that (Windows rig 3, 8 Dec 2026: no Git,
+# plugin added first, Claude Code's hooks failed in every session and blocked the Skill call). A failure that needs the
+# user (a proxy sign-in, TLS inspection, a full disk, a refusal) is not retried; doctor names it.
 def resume_background() -> list[str]:
     """Restart each unfinished background fetch (see above). Returns what was started. Never fails the command."""
     started: list[str] = []
@@ -2251,7 +2253,13 @@ def resume_background() -> list[str]:
                  lambda: install.theodore_git_bash() or not needs_git_bash()),):     # the comma: a tuple of rows
             job = Job(name)
             state = job.read()
-            if not state or state.get("done") or job.alive():
+            if state.get("done") or job.alive():
+                continue
+            if not state:
+                if not present():
+                    job.spawn(argv)
+                    core.log(f"started the {name} download, which had never started")
+                    started.append(name)
                 continue
             if present():
                 job.clear()
