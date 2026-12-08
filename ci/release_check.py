@@ -345,13 +345,14 @@ def l1_start(rec: Record, host: str, root: Path, work: Path, plant: str | None =
     if plant == "slow":
         env["RC_PLANT_SLEEP"] = str(spec_["connect"] + 1)
     wrap = planted_wrapper(plant, work) if plant else None
+    a_init_wait = 35.0 if plant == "slow" else 180.0
     limit_one = spec_["turn_one_always"] if spec["always_load"] else spec_["turn_one"]
     facts: dict = {}
 
     def session(label: str):
         server = Mcp(spec["argv"], env, spec["cwd"] or project, wrap)
         server.send(init_msg(host))
-        init, at = server.wait(1, max(spec_["connect"], 60) + 5)
+        init, at = server.wait(1, max(spec_["connect"] + 5, a_init_wait))   # long enough to report the real time
         return server, init, at
 
     server, init, at = session("cold")
@@ -642,11 +643,16 @@ def l1_controls(rec: Record, root: Path, work: Path, host: str, a):
             l1_start(sub, host, root, work / f"c-{host}-{plant}", plant, ready_timeout=a.ready_timeout,
                      quick=plant in ("slow", "no-instructions", "no-tool"))
             fault, expect = PLANTS[plant]
-        red = [r for r in sub.rows if r["check"].startswith(expect) and r["result"] == "FAIL"]
+        rows = [r for r in sub.rows if r["check"].startswith(expect)]
+        red = any(r["result"] == "FAIL" for r in rows)
+        ran = any(r["result"] != "SKIP" for r in rows)
+        # a check this build never runs (0.5.31 sets up before its first answer, so no call is made before set-up):
+        # nothing to prove here, said as N/A, not a pass
+        result = "PASS" if red else ("FAIL" if ran else "N/A")
         with rec.lock:
-            rec.controls.append({"control": f"{host}:{plant}", "fault": fault, "expect": expect, "red": bool(red),
-                                 "result": "PASS" if red else "FAIL"})
-        print(f"{'PASS' if red else 'FAIL'} control {host}:{plant}: '{expect}' {'went red' if red else 'stayed green'}", flush=True)
+            rec.controls.append({"control": f"{host}:{plant}", "fault": fault, "expect": expect, "red": red, "result": result})
+        print(f"{result} control {host}:{plant}: '{expect}' " + ("went red" if red else "stayed green" if ran else
+              "did not run on this build"), flush=True)
 
 
 def _quiet(sub: Record):

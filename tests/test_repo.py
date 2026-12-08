@@ -370,7 +370,8 @@ class Workflows(unittest.TestCase):
         a read-only token that is not kept, no pull_request trigger, no self-hosted runner."""
         text = (ROOT / ".github" / "workflows" / "release-check.yml").read_text()
         on = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertEqual(sorted(on.split()), ["push:", "workflow_dispatch:"])
+        self.assertEqual(re.findall(r"^  (\S+):", on, re.M), ["push", "workflow_dispatch"])
+        self.assertNotIn("pull_request", on)
         self.assertIn("\npermissions:\n  contents: read\n", text)
         self.assertNotIn("secrets.", text)
         self.assertIn("persist-credentials: false", text)

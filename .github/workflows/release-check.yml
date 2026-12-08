@@ -9,6 +9,11 @@ name: release-check
 on:
   push:
   workflow_dispatch:
+    inputs:
+      plugin_ref:
+        description: "check the plugin folder of this branch or commit with this commit's harness (empty: this commit's own)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -33,11 +38,22 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: The plugin to check
+        shell: bash
+        env:
+          PLUGIN_REF: ${{ inputs.plugin_ref }}
+        run: |
+          if [ -n "$PLUGIN_REF" ]; then
+            git fetch --depth 1 origin "$PLUGIN_REF" && git worktree add --detach "$RUNNER_TEMP/plugin-ref" FETCH_HEAD
+            echo "PLUGIN_DIR=$RUNNER_TEMP/plugin-ref/plugins/theodore" >> "$GITHUB_ENV"
+          else
+            echo "PLUGIN_DIR=$GITHUB_WORKSPACE/plugins/theodore" >> "$GITHUB_ENV"
+          fi
       - name: L1 host simulation
-        run: python ci/release_check.py l1 --out "${{ runner.temp }}/release-check/l1"
+        run: python ci/release_check.py l1 --plugin "${{ env.PLUGIN_DIR }}" --out "${{ runner.temp }}/release-check/l1"
       - name: L1 positive controls (planted faults)
         if: ${{ !cancelled() && runner.os != 'Windows' }}
-        run: python ci/release_check.py l1 --control --out "${{ runner.temp }}/release-check/l1-control"
+        run: python ci/release_check.py l1 --control --plugin "${{ env.PLUGIN_DIR }}" --out "${{ runner.temp }}/release-check/l1-control"
       - name: L2 stop rule on saved transcripts
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: python ci/release_check.py l2 --control --out "${{ runner.temp }}/release-check/l2-control"
