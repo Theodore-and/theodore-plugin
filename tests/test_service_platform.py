@@ -296,5 +296,80 @@ class PipeBytesWaiting(unittest.TestCase):
         self.assertFalse(endpoint.bytes_waiting(server), "read: nothing waits")
 
 
+class PipeListenerClosedDuringAccept(unittest.TestCase):
+    """A hand-over closes the pipe listener on its own thread while the service's main thread waits in accept(). The
+    waiting instance's handle is closed once, and no instance is made after the close: a handle closed twice closes
+    whatever took its number in between (CI windows-x64, 8 Dec: a threading lock's, and the old service waited forever
+    for an Event that was already set). The Windows calls are stood in for, so this runs on every system."""
+
+    def listener(self, events: list):
+        import types
+        fake = types.SimpleNamespace(NULL=0)
+        handles = iter(range(100, 200))
+
+        class Overlapped:
+            def __init__(self, handle):
+                self.handle, self.event, self.cancelled = handle, f"event-{handle}", False
+
+            def cancel(self):
+                self.cancelled = True
+
+            def GetOverlappedResult(self, wait):  # noqa: N802  _winapi's name
+                if self.cancelled:
+                    raise OSError(995, "The I/O operation has been aborted")
+                return 0, 0
+
+        def create(_self, first):
+            handle = next(handles)
+            events.append(("create", handle))
+            return handle
+
+        fake.ConnectNamedPipe = lambda handle, overlapped=True: Overlapped(handle)
+        fake.CloseHandle = lambda handle: events.append(("close", handle))
+        from unittest import mock
+        patches = [mock.patch.dict(sys.modules, {"_winapi": fake}),
+                   mock.patch.object(endpoint, "_pipe_security", return_value=(None, None)),
+                   mock.patch.object(endpoint.PipeListener, "_create", create)]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return endpoint.PipeListener(Path(tempfile.gettempdir())), fake
+
+    def assert_each_handle_closed_once_and_none_made_after(self, events: list, closed_at: int):
+        closes = [h for kind, h in events if kind == "close"]
+        made = [h for kind, h in events if kind == "create"]
+        self.assertEqual(sorted(closes), sorted(set(closes)), f"a handle closed twice: {events}")
+        self.assertEqual(sorted(closes), sorted(made), f"every instance made is closed: {events}")
+        self.assertFalse([e for e in events[closed_at:] if e[0] == "create"], f"an instance made after the close: {events}")
+
+    def test_a_close_from_another_thread_while_accept_waits(self):
+        events: list = []
+        listener, fake = self.listener(events)
+        marks = {}
+
+        def wait(objects, wait_all, ms):
+            # the hand-over's thread closes the listener while this thread waits; the cancel wakes the wait
+            closer = threading.Thread(target=listener.close)
+            closer.start()
+            closer.join(5)
+            marks["closed"] = len(events)
+            return 0
+        fake.WaitForMultipleObjects = wait
+        self.assertIsNone(listener.accept())
+        self.assertIsNone(listener.accept(), "a closed listener accepts nothing")
+        self.assert_each_handle_closed_once_and_none_made_after(events, marks["closed"])
+
+    def test_a_close_between_two_accepts(self):
+        events: list = []
+        listener, fake = self.listener(events)
+        fake.WaitForMultipleObjects = lambda objects, wait_all, ms: 0x102           # nobody connects: poll again
+        self.assertIsNone(listener.accept())
+        listener.close()
+        closed = len(events)
+        listener.close()                                                           # a stop after the hand-over
+        self.assertIsNone(listener.accept())
+        self.assert_each_handle_closed_once_and_none_made_after(events, closed)
+
+
 if __name__ == "__main__":
     unittest.main()

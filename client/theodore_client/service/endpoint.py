@@ -757,6 +757,11 @@ class PipeListener:
         self._first = True
         self._waiting = None
         self._closed = False
+        # accept() runs on the service's main thread and close() on another (a hand-over's): the lock keeps them from
+        # both closing the waiting instance. A handle closed twice closes whatever reused its number in between; CI
+        # windows-x64 8 Dec: a threading lock's, and the old service waited for an Event already set, forever.
+        self._lock = threading.Lock()
+        self._accepting = False
         try:
             self.address = base
             self._next = self._create(first=True)
@@ -787,43 +792,76 @@ class PipeListener:
 
     def accept(self):
         """A connected pipe instance, or None after the poll interval. The pending connect of the waiting instance
-        is kept across calls (a second ConnectNamedPipe on it would fail)."""
+        is kept across calls (a second ConnectNamedPipe on it would fail). A close() meanwhile, from another thread,
+        leaves the waiting instance to this call to release, once."""
         import _winapi
-        if self._closed:
+        with self._lock:
+            if self._closed:
+                return None
+            handle = self._next
+            if self._waiting is None:
+                try:
+                    self._waiting = _winapi.ConnectNamedPipe(handle, overlapped=True)   # ERROR_PIPE_CONNECTED sets its event
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != _ERROR_NO_DATA:
+                        raise
+                    # a client connected, wrote and left before the connect: this instance is spent
+                    with contextlib.suppress(OSError):
+                        _winapi.CloseHandle(handle)
+                    self._next = self._create(first=False)
+                    return None
+            overlapped = self._waiting
+            self._accepting = True
+        try:
+            timed_out = _winapi.WaitForMultipleObjects([overlapped.event], False, 500) == 0x102     # WAIT_TIMEOUT: poll again
+        finally:
+            with self._lock:
+                self._accepting = False
+                closed = self._closed
+        if closed:
+            self._release()
             return None
-        handle = self._next
-        if self._waiting is None:
+        if timed_out:
+            return None
+        with self._lock:
+            self._waiting = None
             try:
-                self._waiting = _winapi.ConnectNamedPipe(handle, overlapped=True)   # ERROR_PIPE_CONNECTED sets its event
-            except OSError as exc:
-                if getattr(exc, "winerror", None) != _ERROR_NO_DATA:
-                    raise
-                # a client connected, wrote and left before the connect: this instance is spent
+                overlapped.GetOverlappedResult(True)
+            except OSError:
                 with contextlib.suppress(OSError):
                     _winapi.CloseHandle(handle)
                 self._next = self._create(first=False)
                 return None
-        overlapped = self._waiting
-        if _winapi.WaitForMultipleObjects([overlapped.event], False, 500) == 0x102:      # WAIT_TIMEOUT: poll again
-            return None
-        self._waiting = None
-        try:
-            overlapped.GetOverlappedResult(True)
-        except OSError:
-            with contextlib.suppress(OSError):
-                _winapi.CloseHandle(handle)
             self._next = self._create(first=False)
-            return None
-        self._next = self._create(first=False)
-        return PipeConn(handle, server=True)
+            return PipeConn(handle, server=True)
 
     def close(self, unlink: bool = True) -> None:
-        import _winapi
         del unlink
-        self._closed = True
-        waiting, self._waiting = self._waiting, None
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            waiting = self._waiting
+            if self._accepting:
+                # accept() waits on this instance: it is woken here and releases it itself (_release)
+                if waiting is not None:
+                    with contextlib.suppress(Exception):
+                        waiting.cancel()
+                return
+        self._release()
+
+    def _release(self) -> None:
+        """The waiting instance's pending connect cancelled and ended, then its handle closed: once, by whichever of
+        close() and accept() comes last."""
+        import _winapi
+        with self._lock:
+            waiting, self._waiting = self._waiting, None
+            handle, self._next = self._next, None
         if waiting is not None:
             with contextlib.suppress(Exception):
                 waiting.cancel()
-        with contextlib.suppress(OSError):
-            _winapi.CloseHandle(self._next)
+            with contextlib.suppress(Exception):
+                waiting.GetOverlappedResult(True)       # the cancel has completed: nothing pending on the handle
+        if handle is not None:
+            with contextlib.suppress(OSError):
+                _winapi.CloseHandle(handle)

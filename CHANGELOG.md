@@ -12,6 +12,8 @@
 - The link to add Theodore in Claude now says to quit and reopen the Claude app if it is open, so new Cowork sessions
   use Theodore.
 - The sign-in link shown is the one the login waits for.
+- On Windows, Theodore's background service now always exits after an update has handed over to the new one, once
+  its last command has finished, instead of staying behind now and then.
 
 ## 0.5.34
 
