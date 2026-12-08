@@ -368,7 +368,7 @@ class Workflows(unittest.TestCase):
         gate = (ROOT / ".github" / "workflows" / "gate.yml").read_text()
         on = gate.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(sorted(re.findall(r"^  (\w+):", on, re.M)), ["push", "workflow_dispatch"])
-        self.assertEqual(re.findall(r"^\s+uses:\s*(\S+)", gate, re.M), ["Theodore-and/theodore-plugin/.github/workflows/gate-jobs.yml@main"])
+        self.assertEqual(re.findall(r"^\s+uses:\s*(\S+)", gate, re.M), ["./.github/workflows/gate-jobs.yml"])
         self.assertNotIn("runs-on", gate)
         jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
         self.assertEqual(jobs_text.split("\non:\n", 1)[1].split("\n\n", 1)[0].split(), ["workflow_call:"])

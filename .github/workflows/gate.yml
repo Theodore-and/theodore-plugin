@@ -23,4 +23,4 @@ concurrency:
 
 jobs:
   gate:
-    uses: Theodore-and/theodore-plugin/.github/workflows/gate-jobs.yml@main
+    uses: ./.github/workflows/gate-jobs.yml
