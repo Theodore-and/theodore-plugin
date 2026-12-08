@@ -47,6 +47,7 @@ class Channel:
         self._close_lock = threading.Lock()    # never the write lock: a send blocked on a full pipe must not hold a close
         self.name = name
         self.closed = False
+        self.received = 0                      # bytes read so far (the service's hello watch: a client still sending)
 
     def _read_exact(self, size: int) -> bytes | None:
         chunks = []
@@ -61,6 +62,7 @@ class Channel:
                     return None
                 raise FrameError("the stream ended inside a frame")
             chunks.append(chunk)
+            self.received += len(chunk)
             left -= len(chunk)
         return b"".join(chunks)
 

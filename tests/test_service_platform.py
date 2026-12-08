@@ -259,5 +259,31 @@ class Platform(PlatformCase):
         self.assertTrue(self.gone(worker, 15), "nor its worker")
 
 
+@unittest.skipUnless(IS_WINDOWS, "a named pipe: Windows")
+class PipeBytesWaiting(unittest.TestCase):
+    """The service's hello watch looks whether a hello waits unread in the pipe (PeekNamedPipe) before it closes a
+    connection: a hello sent at once is never dropped because the service's own reader came late (CI, 7 Dec)."""
+
+    def test_a_hello_in_the_pipe_is_seen_waiting_until_it_is_read(self):
+        tmp = Path(tempfile.mkdtemp(prefix="theodore-pipe-")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "state").mkdir()
+        listener = endpoint.PipeListener(tmp)
+        self.addCleanup(listener.close)
+        client = endpoint.PipeConn.open(listener.address, 5)
+        self.addCleanup(client.close)
+        server = None
+        deadline = time.monotonic() + 10
+        while server is None and time.monotonic() < deadline:
+            server = listener.accept()
+        self.assertIsNotNone(server)
+        self.addCleanup(server.close)
+        self.assertFalse(endpoint.bytes_waiting(server), "nothing sent yet")
+        client.sendall(b"hello")
+        self.assertTrue(endpoint.bytes_waiting(server), "the client's bytes wait unread")
+        self.assertEqual(bytes(server.recv(5)), b"hello")
+        self.assertFalse(endpoint.bytes_waiting(server), "read: nothing waits")
+
+
 if __name__ == "__main__":
     unittest.main()

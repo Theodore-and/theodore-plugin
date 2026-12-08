@@ -272,15 +272,15 @@ class Service:
     def _serve_connection(self, stream) -> None:
         channel = frames.Channel(stream)
         client = Client(self, channel)
-        watchdog = threading.Timer(self.listener.hello_timeout, channel.close)
-        watchdog.daemon = True
-        watchdog.start()
+        read = threading.Event()
+        threading.Thread(target=self._watch_hello, args=(stream, channel, read), name="service-hello",
+                         daemon=True).start()
         try:
             hello = channel.read()
         except (OSError, frames.FrameError, ValueError):
             hello = None
         finally:
-            watchdog.cancel()
+            read.set()
         if not self._welcome(client, hello):
             channel.close()
             return
@@ -326,6 +326,22 @@ class Service:
             if client.role == "relay":
                 self.sessions.detach(client)
             channel.close()
+
+    def _watch_hello(self, stream, channel: frames.Channel, read: threading.Event) -> None:
+        """Close a connection whose client says nothing for the hello's time, or stops inside its hello. The time is the
+        client's: a hello waiting unread (this service's reader not there yet), or bytes read since the last look, give
+        it another period. A timer that closed at the hello's time whatever had arrived dropped clients that had sent
+        their hello at once when the service's own thread came late to it (CI windows-x64, 7 Dec: "no welcome ([WinError
+        233] No process is on the other end of the pipe)"; a relay then answers its whole session one-shot)."""
+        seen = 0
+        while not read.wait(self.listener.hello_timeout):
+            got = channel.received
+            if got > seen or endpoint.bytes_waiting(stream):
+                seen = got
+                continue
+            if not read.is_set():
+                channel.close()
+            return
 
     def _welcome(self, client: Client, hello) -> bool:
         if not isinstance(hello, dict) or hello.get("t") != "hello" or hello.get("v") != 1:

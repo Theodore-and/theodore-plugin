@@ -833,6 +833,71 @@ class RemovedHome(unittest.TestCase):
         self.assertFalse(service.home_present(), "a new folder by the same name is not the one it served")
 
 
+class HelloWatch(unittest.TestCase):
+    """The hello's time is the client's, not the service's. CI windows-x64 7 Dec (release/0.5.31): a first connect got
+    "no welcome ([WinError 233] No process is on the other end of the pipe)". The client had sent its hello at once, but
+    the service's own thread came to read it after the hello's time on a loaded machine, and the watch closed the
+    connection under it. A late service now reads a hello that is waiting; a client that says nothing, or stops inside
+    its hello, is still closed."""
+
+    HELLO_S = 0.2
+
+    def setUp(self):
+        import tempfile
+        root = Path(tempfile.mkdtemp(prefix="theodore-hello-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "home" / "state").mkdir(parents=True)
+        from theodore_client.service import server
+        self.service = server.Service(root / "home")
+        self.service.listener = SimpleNamespace(hello_timeout=self.HELLO_S)
+
+    def serve(self, late: float = 0.0) -> socket.socket:
+        """The client's end of a connection the service serves; its reader comes to the connection `late` seconds after
+        it was accepted (a thread of the service not scheduled, as on a loaded machine)."""
+        mine, theirs = socket.socketpair()
+        self.addCleanup(mine.close)
+
+        class Late:
+            first = True
+
+            def recv(self, size):
+                if Late.first:
+                    Late.first = False
+                    time.sleep(late)
+                return theirs.recv(size)
+
+            def __getattr__(self, name):
+                return getattr(theirs, name)
+        threading.Thread(target=self.service._serve_connection, args=(Late(),), daemon=True).start()   # noqa: SLF001
+        mine.settimeout(10)
+        return mine
+
+    def hello(self) -> dict:
+        return {"t": "hello", "v": 1, "secret": self.service.secret, "role": "probe", "protocol": frames.PROTOCOL,
+                "client": {"name": "theodore-probe", "version": "0"}}
+
+    def test_a_hello_sent_at_once_is_answered_when_the_service_reads_it_late(self):
+        sock = self.serve(late=4 * self.HELLO_S)
+        channel = frames.Channel(sock)
+        channel.send(self.hello())
+        welcome = channel.read()
+        self.assertEqual((welcome or {}).get("t"), "welcome", "the hello came in time: the late service answers it")
+        channel.send({"t": "bye"})
+
+    def test_a_client_that_says_nothing_is_closed_after_the_hellos_time(self):
+        sock = self.serve()
+        started = time.monotonic()
+        self.assertIsNone(frames.Channel(sock).read())
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_client_that_stops_inside_its_hello_is_closed(self):
+        sock = self.serve()
+        sock.sendall(frames.encode(self.hello())[:6])
+        started = time.monotonic()
+        self.assertIsNone(frames.Channel(sock).read())
+        self.assertLess(time.monotonic() - started, 5)
+
+
 class SystemFolder(unittest.TestCase):
     """The Claude app starts the local servers of its chats and Cowork in C:\\Windows\\System32: a session opened there
     has no folder of the person's, so the service neither primes nor watches it."""
