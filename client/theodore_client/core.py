@@ -1098,6 +1098,29 @@ def directory_copy() -> bool:
     return any(root.parent.parent.name == "synced" and synced_from_directory(root.parent, root.name) for root in roots)
 
 
+def synced_copy() -> dict | None:
+    """The plugin running this command is a copy claude.ai synced from the person's Claude account into Claude Code
+    (plugins/synced/<bucket>/theodore, `theodore@synced`): its row in the bucket's manifest.json ({} when the row
+    cannot be read), else None. Such a copy has no marketplace in Claude Code: `claude plugin update` cannot reach it
+    ("synced from your claude.ai account with no marketplace backing", Claude Code 2.1.292), and it follows the copy
+    claude.ai keeps for the account, which claude.ai refreshes only when its marketplace syncs (8 Dec 2026: a Windows
+    Code tab ran 0.5.13 from such a copy while 0.5.32 was current). Read from the plugin's own folder, as
+    directory_copy. Never raises."""
+    roots = []
+    if os.environ.get("THEODORE_SKILL_DIR"):
+        roots.append(Path(os.environ["THEODORE_SKILL_DIR"]).parent.parent)
+    if os.environ.get("CLAUDE_PLUGIN_ROOT"):
+        roots.append(Path(os.environ["CLAUDE_PLUGIN_ROOT"]))
+    for root in roots:
+        if root.parent.parent.name != "synced":
+            continue
+        manifest = read_json(root.parent / "manifest.json")
+        plugins = manifest.get("plugins") if isinstance(manifest, dict) else None
+        rows = [p for p in plugins if isinstance(p, dict) and p.get("name") == root.name] if isinstance(plugins, list) else []
+        return rows[0] if rows else {}
+    return None
+
+
 def config() -> dict:
     """launcher.json: API and download bases, stage-1 pins, manifest keys. Read from <home>/bin, else beside us."""
     global _CONFIG

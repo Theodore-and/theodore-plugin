@@ -86,6 +86,71 @@ class TheRunningCopy(Layout):
             self.assertIn("claude plugin update theodore@theodore", other.next_step)
 
 
+class TheAccountsCopy(Layout):
+    """8 Dec 2026, production report: a Windows Code tab ran Theodore 0.5.13 synced from the person's Claude account
+    (`claude plugin list`: synced from claude.ai; the marketplace theodore-plugin "available from claude.ai", not added)
+    while 0.5.32 was current. The outdated notice named `claude plugin update theodore@theodore`, which fails there
+    ("Plugin theodore not found"), and Claude Code cannot update a synced copy at all ("synced from your claude.ai
+    account with no marketplace backing"). The notice names claude.ai's step instead, and never that command."""
+
+    def synced_row(self, kind: str) -> Path:
+        root = self.synced("theodore-plugin")
+        manifest = root.parent / "manifest.json"
+        value = json.loads(manifest.read_text(encoding="utf-8"))
+        value["plugins"][0]["marketplaceKind"] = kind
+        manifest.write_text(json.dumps(value), encoding="utf-8")
+        return root
+
+    def notice(self, root: Path, host: str = "claude-code") -> str | None:
+        with mock.patch.dict(os.environ, {"THEODORE_SKILL_DIR": str(root / "skills" / "pptx")}), \
+                mock.patch.object(install, "update_state", return_value={
+                    "plugin_latest": "0.5.32", "plugin_update": {"version": "0.5.32", "client": "99.0.0", "hosts": {}}}), \
+                mock.patch.object(install, "save_update_state"), \
+                mock.patch.object(core, "host_name", return_value=host), \
+                mock.patch.object(core, "plugin_version", return_value="0.5.13"):
+            return install.plugin_notice(daily=False)
+
+    def test_the_running_copy_is_known_as_the_accounts(self):
+        root = self.synced_row("account_marketplace")
+        with mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_ROOT": str(root)}):
+            self.assertEqual((core.synced_copy() or {}).get("marketplaceName"), "theodore-plugin")
+        cache = self.claude / "plugins" / "cache" / "theodore" / "theodore" / "0.5.32"
+        (cache / "skills" / "pptx").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"THEODORE_SKILL_DIR": str(cache / "skills" / "pptx")}):
+            self.assertIsNone(core.synced_copy(), "Theodore's own marketplace copy")
+        self.assertIsNone(core.synced_copy(), "no plugin folder named at all")
+
+    def test_the_notice_for_the_accounts_copy_names_claude_ais_step_not_a_command(self):
+        notice = self.notice(self.synced_row("account_marketplace"))
+        self.assertIsNotNone(notice)
+        self.assertNotIn("claude plugin update", notice)
+        self.assertNotIn("theodore@theodore", notice)
+        self.assertIn("Check for updates", notice)
+        self.assertIn("claude.ai", notice)
+
+    def test_an_organisations_copy_is_its_admins_to_re_sync(self):
+        notice = self.notice(self.synced_row("organization_marketplace"))
+        self.assertNotIn("claude plugin update", notice)
+        self.assertIn("admin", notice)
+        self.assertIn("Re-sync", notice)
+
+    def test_the_copy_from_theodores_marketplace_still_gets_the_command(self):
+        cache = self.claude / "plugins" / "cache" / "theodore" / "theodore" / "0.5.13"
+        (cache / "skills" / "pptx").mkdir(parents=True)
+        self.assertIn("claude plugin update theodore@theodore", self.notice(cache))
+
+    def test_below_the_minimum_the_accounts_copy_gets_claude_ais_step(self):
+        root = self.synced_row("account_marketplace")
+        with mock.patch.object(core, "plugin_version", return_value="0.5.13"), \
+                mock.patch.dict(os.environ, {"THEODORE_SKILL_DIR": str(root / "skills" / "pptx")}):
+            status = install.plugin_too_old("0.5.20")
+        self.assertEqual(status.name, "UPDATE_REQUIRED")
+        for text in (status.next_step, status.tell_user or ""):
+            self.assertNotIn("claude plugin update theodore", text)
+            self.assertNotIn("theodore@theodore", text)
+        self.assertIn("Check for updates", status.next_step)
+
+
 class ClaudeCodesCopies(Layout):
     def plugin_list(self, *ids: str):
         return mock.patch.object(host_commands, "_run", return_value=(0, json.dumps([{"id": i} for i in ids])))
