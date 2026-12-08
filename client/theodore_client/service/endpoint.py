@@ -824,6 +824,8 @@ class PipeListener:
         if timed_out:
             return None
         with self._lock:
+            if self._closed:
+                return None         # closed after the look above, with no accept() waiting: close() released it
             self._waiting = None
             try:
                 overlapped.GetOverlappedResult(True)

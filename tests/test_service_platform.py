@@ -359,6 +359,39 @@ class PipeListenerClosedDuringAccept(unittest.TestCase):
         self.assertIsNone(listener.accept(), "a closed listener accepts nothing")
         self.assert_each_handle_closed_once_and_none_made_after(events, marks["closed"])
 
+    def test_a_close_after_the_wait_ends_and_before_its_result_is_taken(self):
+        """A connect that came in (the wait signalled) and a close() from the hand-over's thread just after accept() has
+        looked whether it was closed: accept() hands out nothing, makes no instance, and the handle is closed once."""
+        events: list = []
+        listener, fake = self.listener(events)
+        fake.WaitForMultipleObjects = lambda objects, wait_all, ms: 0               # a client connected
+        marks = {}
+        real = listener._lock                                                      # noqa: SLF001
+
+        class Lock:
+            """The listener's lock; the second time accept() lets go of it (after the wait) the close comes."""
+            def __init__(self):
+                self.exits, self.armed = 0, True
+
+            def __enter__(self):
+                return real.__enter__()
+
+            def __exit__(self, *exc):
+                real.__exit__(*exc)
+                if self.armed and threading.current_thread() is threading.main_thread():
+                    self.exits += 1
+                    if self.exits == 2:
+                        self.armed = False
+                        closer = threading.Thread(target=listener.close)
+                        closer.start()
+                        closer.join(5)
+                        marks["closed"] = len(events)
+                return False
+        listener._lock = Lock()                                                     # noqa: SLF001
+        self.assertIsNone(listener.accept(), "nothing is handed out after the close")
+        self.assertIn("closed", marks)
+        self.assert_each_handle_closed_once_and_none_made_after(events, marks["closed"])
+
     def test_a_close_between_two_accepts(self):
         events: list = []
         listener, fake = self.listener(events)
