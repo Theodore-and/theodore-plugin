@@ -1861,8 +1861,11 @@ def _update_plugins(job: Job) -> None:
     state = install.update_state()
     latest = str(state.get("plugin_latest") or "")
     attempt = state.get("plugin_update") or {}
-    retry = dict(attempt.get("retry") or {}) if attempt.get("version") == latest else {}
-    results = dict(attempt.get("hosts") or {}) if attempt.get("version") == latest else {}
+    # Carried over only from this client's own attempt at this version: an older client's "updated" may be an exit 0
+    # that changed nothing, and its retry times would hold this client's job back.
+    ours = attempt.get("version") == latest and attempt.get("client") == __version__
+    retry = dict(attempt.get("retry") or {}) if ours else {}
+    results = dict(attempt.get("hosts") or {}) if ours else {}
     results.pop("launcher", None)
     record = _host_commands._host_record()
     now = int(core.now())
@@ -1948,7 +1951,7 @@ def _update_plugins(job: Job) -> None:
     finished = int(core.now())
     hosts = {k: results[k] for k in ("claude-code", "codex") if k in results}
     ok = bool(hosts) and all(v in ("current", "updated") for v in hosts.values())
-    install.save_update_state(plugin_update={**attempt, "version": latest, "ok": ok, "hosts": results, "retry": retry,
+    install.save_update_state(plugin_update={**attempt, "version": latest, "client": __version__, "ok": ok, "hosts": results, "retry": retry,
                                              "finished": finished, "next_check": min((r["at"] for r in retry.values()),
                                                                                      default=finished + install.DAY)})
     if updated:
@@ -1992,6 +1995,26 @@ def engine_update_job() -> int:
         return 78
 
 
+def _check_in_the_new_client(version_: str) -> None:
+    """After a switch, the new client's own update check, started now: the check that brought it leaves the plugin
+    update and the packs to it (install.client_switch_ahead), so they follow in the same session rather than at the
+    next command. It waits for that check to end (one check at a time); still running, the next entry point starts it
+    (the new client finds the check due: _checked_by_another_client). Never raises."""
+    try:
+        home = core.home()
+        target = home.client / version_
+        python = home.runtime_python()
+        if version_ == __version__ or core.read_text(home.client / "current.txt") != version_:
+            return                          # not switched (a pin, a floor, a newer document): nothing new to start
+        if python is None or not python.is_file() or not (target / "__main__.py").is_file():
+            return
+        check = Job(install.UPDATE_CHECK_JOB)
+        if check.wait(30):
+            check.spawn(["update", "--check-job"], client_dir=target, python=python)
+    except Exception as exc:  # noqa: BLE001  the next entry point checks anyway
+        core.log(f"client update: the new client's check not started ({exc.__class__.__name__}: {exc})")
+
+
 def client_update_job(version_: str, sha256: str, runtime_id: str | None = None, issued: str | None = None) -> int:
     job = Job("client-update")
     job.begin("client")
@@ -2000,6 +2023,7 @@ def client_update_job(version_: str, sha256: str, runtime_id: str | None = None,
             install.update_client(version_, sha256, runtime_id or None, float(issued) if issued else None, job=job)
             refresh_stable_launcher()       # the plugin that called may carry a newer launcher than <home>/bin's
         job.finish()
+        _check_in_the_new_client(version_)
         return 0
     except Exception as exc:
         job.fail(getattr(exc, "cause", None) or getattr(exc, "name", "INTERNAL"), str(getattr(exc, "summary", exc)))

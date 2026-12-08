@@ -440,5 +440,58 @@ class SetupBeforeSignIn(HomeCase):
             self.assertFalse(install.check_updates_when_due())
         spawn.assert_not_called()
 
+
+class BackgroundJobsWaitForTheNewClient(HomeCase):
+    """8 Dec, TR-NZM0AE and TR-2WVX89 (Windows, install 64b57798): client 0.5.13, started by plugin 0.5.32 before its own
+    switch, ran its packs job beside client 0.5.32's and failed with WinError 3 (the 0.5.13 installer takes no per-pack
+    lock: 802b914). The same order left Claude Code's plugin copy behind: the check that brings a client started the
+    plugin job in the client before it. A check that hands over to a newer client starts neither job; that client
+    checks at once and starts them in its own code."""
+
+    def check(self, client_version: str, **state):
+        from theodore_client import __version__
+        make_runtime(self.home)
+        install.save_update_state(**state)
+        manifest = {"server_time": iso(time.time()), "engine": {}, "packs": [{"id": "icons", "version": "1.0.0", "sha256": "a" * 64}],
+                    "client": {"version": client_version, "sha256": "b" * 64} if client_version else {}}
+        self.assertNotEqual(__version__, "99.0.0")
+        with (mock.patch.object(install, "fetch_channel_manifest", return_value=manifest),
+              mock.patch.object(install, "engine_artifact", return_value={}),     # no engine to change: the jobs alone
+              mock.patch.object(install, "refresh_plugin_latest"),
+              mock.patch.object(install, "start_plugin_update") as plugin,
+              mock.patch.object(install, "start_packs_job") as packs,
+              mock.patch.object(core.Job, "spawn") as spawn,
+              mock.patch.object(core.Job, "alive", return_value=False)):
+            install.check_updates(force=True, wait=0.0, timeout=1.0)
+        return plugin, packs, spawn
+
+    def test_a_check_that_hands_over_starts_no_packs_or_plugin_job_of_its_own(self):
+        plugin, packs, spawn = self.check("99.0.0")
+        self.assertEqual([c.args[0][:2] for c in spawn.call_args_list], [["update", "--client-job"]])
+        plugin.assert_not_called()
+        packs.assert_not_called()
+        self.assertEqual(install.published_packs(), ["icons"], "the packs are remembered for the new client")
+
+    def test_the_same_client_starts_both(self):
+        from theodore_client import __version__
+        plugin, packs, spawn = self.check(__version__)
+        spawn.assert_not_called()
+        plugin.assert_called_once()
+        packs.assert_called_once()
+
+    def test_a_switch_that_keeps_failing_leaves_the_work_to_this_client(self):
+        failed = [{"at": int(time.time()) - 60, "source": "client-update", "status": "RETRY", "cause": "NETWORK", "reason": "x"}]
+        plugin, packs, _spawn = self.check("99.0.0", failures=failed)
+        plugin.assert_called_once()
+        packs.assert_called_once()
+
+    def test_a_client_below_the_launchers_pin_is_no_hand_over(self):
+        with mock.patch.object(install, "pinned_client", return_value="100.0.0"):
+            plugin, packs, spawn = self.check("99.0.0")
+        spawn.assert_not_called()
+        plugin.assert_called_once()
+        packs.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

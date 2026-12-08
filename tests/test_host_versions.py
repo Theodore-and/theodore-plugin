@@ -581,5 +581,126 @@ class ClaudeCodesCopyIsUpdated(_Hosts):
         self.assertFalse(state["ok"])
 
 
+
+@unittest.skipIf(IS_WINDOWS, "the fake assistants are scripts with a shebang; Windows is proven on the rig")
+class PluginJobAfterTheClientSwitch(_Hosts):
+    """8 Dec, production: a Windows Claude Code on plugin 0.5.2 under client 0.5.31, a Mac on plugin 0.5.24 under client
+    0.5.32. The check that brings a new client starts the plugin job first, in the old client's code (Job.spawn runs the
+    calling client), so the job for a release ran as a client up to 0.5.27 wrote it: Claude Code skipped, or an exit 0
+    recorded as "updated", and the next try held a day away. The new client found that attempt current and did
+    nothing; the false "updated" also kept the skill load's notice quiet. An attempt by an older client (none named: a
+    client up to 0.5.32) is now due at once, and its results and retries are not carried into this client's job."""
+
+    def setUp(self):
+        super().setUp()
+        self.started = time.time()
+
+    def plant(self, copy: str, attempt_client: str | None = None, **env):
+        installed = self.claude_dir / "plugins" / "installed_plugins.json"
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.write_text(json.dumps({"version": 2, "plugins": {"theodore@theodore": [{"scope": "user", "version": copy}]}}))
+        claude = self.tool(self.bin, "claude", FAKE_CLAUDE_UPDATE)
+        commands = self.inside(**env)
+        install, core = commands.install, commands.core
+        core.write_json(self.box.home / "state" / "host-settings.json", {"claude_path": str(claude), "claude_registered": False})
+        core.write_json(self.plugin / "plugins" / "theodore" / ".claude-plugin" / "plugin.json", {"version": "0.5.32"})
+        old = {"version": "0.5.32", "ok": True, "hosts": {"claude-code": "updated", "theodore": "updated"}, "retry": {},
+               "finished": int(self.started), "next_check": int(self.started) + install.DAY}     # what a client <= 0.5.27 wrote
+        if attempt_client:
+            old["client"] = attempt_client
+        install.save_update_state(plugin_latest="0.5.32", plugin_update=old)
+        self.now = self.enterContext(mock.patch.object(core, "now", return_value=self.started))
+        self.spawn = self.enterContext(mock.patch.object(core.Job, "spawn"))
+        self.enterContext(mock.patch.object(commands, "install_plugin"))
+        self.enterContext(mock.patch.object(commands, "refresh_stable_launcher", return_value=None))
+        self.enterContext(mock.patch.object(install, "announce"))
+        return commands, install, core, installed
+
+    def copy_version(self, installed: Path) -> str:
+        return json.loads(installed.read_text())["plugins"]["theodore@theodore"][0]["version"]
+
+    def test_an_older_clients_attempt_is_due_at_once_and_the_new_client_updates_the_copy(self):
+        from theodore_client import __version__
+        commands, install, _core, installed = self.plant("0.5.27", FAKE_CLAUDE_UPDATE_TO="0.5.32")
+        self.assertTrue(install.plugin_update_due(install.update_state()), "the old client's day-long hold does not apply")
+        self.assertTrue(install.start_plugin_update())
+        started = install.update_state()["plugin_update"]
+        self.assertEqual(started["client"], __version__)
+        self.assertNotIn("hosts", started, "the old client's false \"updated\" is not carried")
+        self.assertEqual(commands.plugin_update_job(), 0)
+        state = install.update_state()["plugin_update"]
+        self.assertIn("claude plugin update theodore@theodore", self.calls())
+        self.assertEqual(state["hosts"]["claude-code"], "updated")
+        self.assertEqual(state["client"], __version__)
+        self.assertEqual(self.copy_version(installed), "0.5.32")
+
+    def test_a_0_5_24_copy_under_a_newer_client_catches_up_at_its_first_check(self):
+        commands, install, _core, installed = self.plant("0.5.24", FAKE_CLAUDE_UPDATE_TO="0.5.32")
+        self.assertTrue(install.start_plugin_update())
+        self.assertEqual(commands.plugin_update_job(), 0)
+        self.assertEqual(self.copy_version(installed), "0.5.32")
+
+    def test_the_false_updated_no_longer_keeps_the_notice_quiet(self):
+        commands, install, core, _installed = self.plant("0.5.27", FAKE_CLAUDE_MARKET="fail")
+        quiet = dict(directory_copy=mock.patch.object(core, "directory_copy", return_value=False),
+                     host=mock.patch.object(core, "host_name", return_value="claude-code"),
+                     version=mock.patch.object(core, "plugin_version", return_value="0.5.27"))
+        with quiet["directory_copy"], quiet["host"], quiet["version"]:
+            self.assertIsNotNone(install.plugin_notice(daily=False), "the older client's \"updated\" is not this client's")
+            self.assertTrue(install.start_plugin_update())
+            self.assertEqual(commands.plugin_update_job(), 0)
+            notice = install.plugin_notice(daily=False)
+        self.assertIsNotNone(notice)
+        self.assertIn("claude still reports 0.5.27 after update (expected 0.5.32)", notice)
+
+    def test_the_same_client_does_not_run_again_at_every_tick(self):
+        commands, install, _core, _installed = self.plant("0.5.27", FAKE_CLAUDE_UPDATE_TO="0.5.32")
+        self.assertTrue(install.start_plugin_update())
+        # killed before it wrote a result: the one-hour retry holds, by this client
+        self.assertFalse(install.plugin_update_due(install.update_state()))
+        self.now.return_value += install.PLUGIN_RETRY_S[0]
+        self.assertTrue(install.start_plugin_update())
+        self.assertEqual(commands.plugin_update_job(), 0)
+        for _tick in range(5):
+            self.now.return_value += 60
+            self.assertFalse(install.plugin_update_due(install.update_state()))
+            self.assertFalse(install.start_plugin_update())
+        self.assertEqual(self.spawn.call_count, 2)
+
+    def test_the_retry_spacing_holds_after_the_switch(self):
+        commands, install, _core, _installed = self.plant("0.5.27", FAKE_CLAUDE_MARKET="fail")
+        update = "claude plugin update theodore@theodore"
+        for count, delay in enumerate(install.PLUGIN_RETRY_S, start=1):
+            self.assertTrue(install.start_plugin_update())
+            self.assertEqual(commands.plugin_update_job(), 0)
+            state = install.update_state()["plugin_update"]
+            self.assertEqual(state["retry"]["claude-code"], {"count": count, "at": int(self.now.return_value) + delay})
+            self.assertEqual(self.calls().count(update), count)
+            self.now.return_value += delay - 1
+            self.assertFalse(install.start_plugin_update(), "the retry is bounded by the backoff")
+            self.now.return_value += 1
+        self.assertEqual(self.spawn.call_count, 3)
+
+    def test_a_newer_clients_attempt_is_not_redone_by_an_older_one(self):
+        _commands, install, _core, _installed = self.plant("0.5.27", attempt_client="99.0.0")
+        self.assertFalse(install.plugin_update_due(install.update_state()))
+        self.assertFalse(install.start_plugin_update())
+        self.spawn.assert_not_called()
+
+
+class PluginVersionReadFromTheCallingCopy(ClientCase):
+    """The version the platform records is the manifest's whole version string, read from the plugin folder of the
+    skill that called (Claude Code's cache/theodore/theodore/<version>/skills/pptx): 0.5.27 is never cut to 0.5.2."""
+
+    def test_the_cache_folder_shapes(self):
+        from theodore_client import core
+        for version in ("0.5.2", "0.5.27", "0.5.32"):
+            root = self.box.tmp / "claude" / "plugins" / "cache" / "theodore" / "theodore" / version
+            (root / "skills" / "pptx").mkdir(parents=True, exist_ok=True)
+            core.write_json(root / ".claude-plugin" / "plugin.json", {"name": "theodore", "version": version})
+            with mock.patch.dict(os.environ, {"THEODORE_SKILL_DIR": str(root / "skills" / "pptx")}):
+                self.assertEqual(core.plugin_version(), version)
+
+
 if __name__ == "__main__":
     unittest.main()

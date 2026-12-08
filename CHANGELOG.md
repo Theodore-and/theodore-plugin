@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- After the client updates itself, the plugin update runs again under the new client at once: an update started by
+  an older client no longer leaves Claude Code's copy of the plugin on an old version for up to a day, nor keeps
+  quiet that it could not be updated.
+- An update check that hands over to a newer client leaves the plugin update and the asset packs to that client, which
+  starts them at once: the older client no longer runs them beside the new one (a packs job that failed on Windows).
+
 ## 0.5.32
 
 - Codex: the welcome and the set-up questions come in one message, and Codex waits for the answers before it builds.
