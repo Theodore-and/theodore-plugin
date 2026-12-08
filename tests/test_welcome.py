@@ -298,7 +298,9 @@ class WelcomeAfterSignInByLink(ClientCase):
 
     def test_with_a_download_running_it_is_owed_and_the_first_status_that_says_ok_gives_it(self):
         job = self.setup_job_running()
-        _f, nxt, tell = self.assertStatus(self.sign_in_by_link(), "SETUP_IN_PROGRESS", 67)
+        # Exit 0: the sign-in succeeded and the download goes on by itself; a host marks any other exit as a failed
+        # command (a Windows install in the Claude app's Code tab, 8 Dec 2026). The status line still sends it to wait.
+        _f, nxt, tell = self.assertStatus(self.sign_in_by_link(), "SETUP_IN_PROGRESS", 0)
         self.assertEqual(tell, "TELL THE USER: Theodore is installed and is finishing a download in the background; this "
                                "takes a few minutes.")
         self.assertIn("status --wait 100", nxt)
@@ -320,7 +322,7 @@ class WelcomeAfterSignInByLink(ClientCase):
     def test_with_no_engine_the_sign_in_starts_the_set_up_job_and_leaves_the_welcome_owed(self):
         """Staging run of 0.4.8: after a sign-in by link the engine was not installed and nothing was fetching it."""
         shutil.rmtree(self.box.home / "engines")
-        _f, nxt, tell = self.assertStatus(self.sign_in_by_link(), "SETUP_IN_PROGRESS", 67)
+        _f, nxt, tell = self.assertStatus(self.sign_in_by_link(), "SETUP_IN_PROGRESS", 0)
         self.assertIn("status --wait 100", nxt)
         self.assertNotIn("Welcome", tell + nxt)
         self.assertTrue(self.state("state/welcome.json")["owed"])
