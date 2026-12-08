@@ -298,7 +298,9 @@ class WelcomeAfterSignInByLink(ClientCase):
 
     def test_with_a_download_running_it_is_owed_and_the_first_status_that_says_ok_gives_it(self):
         job = self.setup_job_running()
-        _f, nxt, tell = self.assertStatus(self.sign_in_by_link(), "SETUP_IN_PROGRESS", 67)
+        # Exit 0: the sign-in succeeded and the download goes on by itself; a host marks any other exit as a failed
+        # command (a Windows install in the Claude app's Code tab, 8 Dec 2026). The status line still sends it to wait.
+        _f, nxt, tell = self.assertStatus(self.sign_in_by_link(), "SETUP_IN_PROGRESS", 0)
         self.assertEqual(tell, "TELL THE USER: Theodore is installed and is finishing a download in the background; this "
                                "takes a few minutes.")
         self.assertIn("status --wait 100", nxt)
@@ -320,7 +322,7 @@ class WelcomeAfterSignInByLink(ClientCase):
     def test_with_no_engine_the_sign_in_starts_the_set_up_job_and_leaves_the_welcome_owed(self):
         """Staging run of 0.4.8: after a sign-in by link the engine was not installed and nothing was fetching it."""
         shutil.rmtree(self.box.home / "engines")
-        _f, nxt, tell = self.assertStatus(self.sign_in_by_link(), "SETUP_IN_PROGRESS", 67)
+        _f, nxt, tell = self.assertStatus(self.sign_in_by_link(), "SETUP_IN_PROGRESS", 0)
         self.assertIn("status --wait 100", nxt)
         self.assertNotIn("Welcome", tell + nxt)
         self.assertTrue(self.state("state/welcome.json")["owed"])
@@ -472,6 +474,26 @@ class ChatSignInFirst(ClientCase):
                 chat.desktop_call(None, {"action": "style"})        # the style questions, asked once
                 again = self.begin()
                 self.assertNotIn("THEODORE NOTICE:", again, "each once")
+
+    def test_the_claude_app_chat_welcome_offers_the_sentence_once_and_no_other_host_does(self):
+        """Carl, 8 Dec 2026: a Claude app chat picks its own slide tool until the person has said once that Theodore is to
+        be used. The chat's welcome offers the sentence, once, as what the person can say; Codex and the Code tab never."""
+        from unittest import mock
+        from theodore_client import chatbuild
+        for host, app_client in (("app chat", True), ("code tab", False), ("codex", False)):
+            with self.subTest(host=host), self.in_process(self.HOSTS[host]), \
+                    mock.patch.object(chatbuild, "APP_CLIENT", app_client):
+                self.signed_in_by_the_first_begin()
+                text = self.begin()
+                welcome = next(line for line in text.splitlines() if line.startswith("THEODORE NOTICE:"))
+                if app_client:
+                    self.assertIn(f'say: "{chatbuild.USE_THEODORE_SENTENCE}"', welcome)
+                    self.assertEqual(text.count(chatbuild.USE_THEODORE_SENTENCE), 1)
+                else:
+                    self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, text)
+                self.assertNotIn(chatbuild.USE_THEODORE_SENTENCE, self.begin(), "once")
+        self.assertEqual(chatbuild.USE_THEODORE_SENTENCE,
+                         "From now on, use Theodore for any presentation, deck or slides. Please remember that.")
 
     def test_with_the_engine_still_downloading_the_chat_is_welcomed_at_once(self):
         """A chat has no `status --wait` to give a welcome later. The Codex run's own case: Theodore's service answers the

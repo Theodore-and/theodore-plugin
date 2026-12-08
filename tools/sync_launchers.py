@@ -3,7 +3,7 @@
 
 1. Stamps launcher.json: the client version and the sha256 of the reproducible client archive, and the stage-1
    Python pins (file, sha256, size per platform) and runtime id from runtime/locks/.
-2. Copies the three launcher files from skills/pptx/scripts/ to skills/deck-design/scripts/ byte for byte
+2. Copies the launcher files (the launchers, launcher.json and the first-start responder with its data) from skills/pptx/scripts/ to skills/deck-design/scripts/ byte for byte
    (hosts copy single skill folders, so each skill carries its own launcher).
 3. Stamps the pins block of install/install.sh and install/install.cmd from that launcher.json: the API and
    download bases, the manifest keys, and the stage-1 Python and client (path under the download base and
@@ -44,7 +44,7 @@ import build_client  # noqa: E402
 
 SOURCE = ROOT / "plugins" / "theodore" / "skills" / "pptx" / "scripts"
 COPIES = [ROOT / "plugins" / "theodore" / "skills" / "deck-design" / "scripts"]
-FILES = ("theodore", "theodore.cmd", "launcher.json")
+FILES = ("theodore", "theodore.cmd", "launcher.json", "first-start.sh", "first-start.ps1.txt", "first-start.txt")
 LOCKS = ROOT / "runtime" / "locks"
 RUNTIME_ID_FILES = ("requirements.txt", "package-lock.json", "package.json", "runtime-extra.txt", "versions.json")
 

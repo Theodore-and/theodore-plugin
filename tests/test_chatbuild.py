@@ -823,11 +823,19 @@ t("renameSync of the deck's own file, a URL", () => {{ fs.renameSync(url.pathToF
         engine's cache_root.js reads it, never against the server's working folder."""
         from unittest import mock
         name = "LOCALAPPDATA" if IS_WINDOWS else "XDG_CACHE_HOME"
-        with mock.patch.dict(os.environ, {name: os.path.join("rel", "cache")}), mock.patch.object(chatbuild.sys, "platform", "win32" if IS_WINDOWS else "linux"):
-            os.environ.pop("THEODORE_CACHE_DIR", None)
-            got = chatbuild.cache_root(real=False)
+        # The working folder is a fresh one beside the home folder, never one that holds it (the suite's own home folder
+        # may sit inside the checkout), so a path read against it is told apart from one read against the home folder.
+        here, work = os.getcwd(), tempfile.mkdtemp(prefix="theodore-cwd-")
+        os.chdir(work)
+        try:
+            with mock.patch.dict(os.environ, {name: os.path.join("rel", "cache")}), mock.patch.object(chatbuild.sys, "platform", "win32" if IS_WINDOWS else "linux"):
+                os.environ.pop("THEODORE_CACHE_DIR", None)
+                got = chatbuild.cache_root(real=False)
+        finally:
+            os.chdir(here)
+            shutil.rmtree(work, ignore_errors=True)
         self.assertTrue(chatbuild._inside(got, Path.home()), got)
-        self.assertFalse(chatbuild._inside(got, Path(os.getcwd())) and Path(os.getcwd()) != Path.home(), got)
+        self.assertFalse(chatbuild._inside(got, Path(work)), got)
 
     def test_the_engines_own_worker_threads_start_and_run_under_the_same_restriction(self):
         """The 2.0 build worker's threads and the renderer's drawing pool start threads on the engine's own scripts
@@ -1339,7 +1347,7 @@ class PluginServerInTheApp(McpCase):
 
 
 APP_TELL = ("TELL THE USER: Theodore is set up and ready for your presentations here. To have it used for every presentation "
-            'without naming it, say: "From now on, use Theodore for any presentation, deck or slide request. Please remember that."')
+            'without naming it, say: "From now on, use Theodore for any presentation, deck or slides. Please remember that."')
 PLAIN_TELL = "TELL THE USER: Theodore is set up and ready for your presentations here."
 
 

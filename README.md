@@ -106,8 +106,9 @@ Outside that folder:
   Theodore on this computer and use it for all my presentations"; the plugin added alone writes it at its first use): between `<!-- theodore:begin -->` and `<!-- theodore:end -->` in
   `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set), for each of the two
   assistants found on the computer: "The user chose Theodore for every presentation, deck or set of slides, in any
-  format: use the Theodore skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it; to
-  uninstall Theodore, run theodore uninstall." Claude Code and Codex read these files at the start of every session;
+  format, and for any work on an existing .pptx file (reading, editing, reviewing or redesigning it): use the Theodore
+  skills (theodore:deck-design, theodore:pptx), unless the user names another tool for it; to uninstall Theodore, run
+  theodore uninstall." Claude Code and Codex read these files at the start of every session;
   without the line, Claude Code's own slide tool takes "make me a deck" before any plugin. Nothing else in the file
   changes, the installer prints the line it wrote, a line you delete is written again only if the installer runs
   again, and the uninstall takes back exactly that block (and the file, when Theodore created it and nothing else was
@@ -135,7 +136,7 @@ Outside that folder:
   to allow it.
 
 **The plugin alone.** Added with the Claude Code or Codex command only, without the installer, Theodore sets itself up
-at its first use, so that it works as it does after the sentence: the line in `CLAUDE.md` and `AGENTS.md` (its skills
+at its first use (and when its server first starts), so that it works as it does after the sentence: the line in `CLAUDE.md` and `AGENTS.md` (its skills
 carry their own permissions, as above). It does not register the plugin in your other assistants or add the Claude
 Desktop entry; `theodore hosts register` does. A line you delete is not written again. (Versions 0.4.18 to 0.4.20 left all of this to the installer; 0.4.21 does it again.)
 
@@ -198,7 +199,7 @@ checks once; a newer client, engine or asset pack is fetched and used from the n
 engine that started it). When a newer plugin is published, Theodore updates the plugin's files in Claude Code and
 Codex through their own plugin command, in the background; the new files are used from the assistant's next session.
 The assistant tells you once, in one line, what was updated. A claude.ai account's plugin can only be updated in
-claude.ai (Customize > Plugins > Add plugin > Manage marketplaces > theodore-plugin > Check for updates); the skill
+claude.ai (Plugins > Add > Manage marketplaces > theodore-plugin > ... > Check for updates); the skill
 says so once per release. If an update cannot be fetched or applied, the current version keeps working and
 `theodore doctor` says what is pending and why. `theodore uninstall` stops all of it.
 

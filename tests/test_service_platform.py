@@ -59,6 +59,10 @@ class PlatformCase(unittest.TestCase):
         (self.home / "state" / "update.json").write_text(json.dumps({"published_packs": [], "last_check": now,
                                                                      "last_attempt": now, "checked_session": "p1"}))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX", "THEODORE_"))}
+        user = self.tmp / "user"            # never the real home: `theodore mcp` writes the routing block at its first start
+        self.env.update({"HOME": str(user), "CLAUDE_CONFIG_DIR": str(user / ".claude"), "CODEX_HOME": str(user / ".codex")})
+        if IS_WINDOWS:
+            self.env["USERPROFILE"] = str(user)
         self.env.update({"THEODORE_HOME": str(self.home), "THEODORE_ENTITLEMENT": _token(), "THEODORE_CREDENTIAL_STORE": "file",
                          "THEODORE_SERVICE_LINGER_S": "2", "THEODORE_SERVICE_IDLE_S": "4", "THEODORE_SERVICE_HELLO_S": "1",
                          "THEODORE_SERVICE_WORKERS": "2"})
@@ -191,7 +195,13 @@ class Platform(PlatformCase):
             self.assertTrue(successor["endpoint"]["address"].startswith(r"\\.\pipe\theodore-"))
         after = json.loads(Collector.stdout(self.call(client, got, "after", ["echo", "new"])).splitlines()[0])
         self.assertEqual(after["argv"], ["echo", "new"])
-        self.assertTrue(self.gone(record["pid"], 15), "the old service left")
+        self.assertTrue(self.gone(record["pid"], 15), f"the old service left; its log:\n{self.log_of(record['pid'])}")
+
+    def log_of(self, pid: int) -> str:
+        """The service log's lines of one service (its pid in them) and of its workers, for a failure's message."""
+        log = self.home / "logs" / "service.log"
+        text = log.read_text(errors="replace") if log.exists() else "(no service.log)"
+        return "\n".join(text.splitlines()[-200:])
 
     def test_a_session_that_ends_during_a_hand_over_does_not_cancel_its_call(self):
         client, got = self.client()

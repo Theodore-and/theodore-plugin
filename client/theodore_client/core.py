@@ -136,6 +136,9 @@ class Status(Exception):
     cause, an API error code, an engine refusal code) for the usage counts; never a message."""
 
     cause: str | None = None
+    # The exit code when it is not the status's own: a status a command ends well with although its line says more is
+    # to come (welcome._owe: signed in, the download still running). Hosts mark every other exit as a failed command.
+    exit_code: int | None = None
 
     def __init__(self, name: str, summary: str, next_step: str, tell_user: str | None):
         super().__init__(summary)
@@ -143,6 +146,8 @@ class Status(Exception):
 
     @property
     def code(self) -> int:
+        if self.exit_code is not None:
+            return self.exit_code
         return EXIT[self.name] if self.name in EXIT else CLIENT_STATUSES[self.name]
 
     def render(self) -> str:
@@ -1093,6 +1098,29 @@ def directory_copy() -> bool:
     return any(root.parent.parent.name == "synced" and synced_from_directory(root.parent, root.name) for root in roots)
 
 
+def synced_copy() -> dict | None:
+    """The plugin running this command is a copy claude.ai synced from the person's Claude account into Claude Code
+    (plugins/synced/<bucket>/theodore, `theodore@synced`): its row in the bucket's manifest.json ({} when the row
+    cannot be read), else None. Such a copy has no marketplace in Claude Code: `claude plugin update` cannot reach it
+    ("synced from your claude.ai account with no marketplace backing", Claude Code 2.1.292), and it follows the copy
+    claude.ai keeps for the account, which claude.ai refreshes only when its marketplace syncs (8 Dec 2026: a Windows
+    Code tab ran 0.5.13 from such a copy while 0.5.32 was current). Read from the plugin's own folder, as
+    directory_copy. Never raises."""
+    roots = []
+    if os.environ.get("THEODORE_SKILL_DIR"):
+        roots.append(Path(os.environ["THEODORE_SKILL_DIR"]).parent.parent)
+    if os.environ.get("CLAUDE_PLUGIN_ROOT"):
+        roots.append(Path(os.environ["CLAUDE_PLUGIN_ROOT"]))
+    for root in roots:
+        if root.parent.parent.name != "synced":
+            continue
+        manifest = read_json(root.parent / "manifest.json")
+        plugins = manifest.get("plugins") if isinstance(manifest, dict) else None
+        rows = [p for p in plugins if isinstance(p, dict) and p.get("name") == root.name] if isinstance(plugins, list) else []
+        return rows[0] if rows else {}
+    return None
+
+
 def config() -> dict:
     """launcher.json: API and download bases, stage-1 pins, manifest keys. Read from <home>/bin, else beside us."""
     global _CONFIG
@@ -1773,13 +1801,14 @@ class Job:
         with contextlib.suppress(OSError):
             self.path.unlink()
 
-    def spawn(self, argv: list[str]) -> None:
-        """Start `theodore <argv>` detached from this process (it outlives the assistant's tool call)."""
+    def spawn(self, argv: list[str], *, client_dir: Path | None = None, python: Path | None = None) -> None:
+        """Start `theodore <argv>` detached from this process (it outlives the assistant's tool call): in this client's
+        code, or in the client of `client_dir` with the runtime's `python` (the client just switched to)."""
         home().ensure()
         run_id = str(time.time_ns())
         starting = {"pid": 0, "phase": "starting", "percent": 0, "started": int(time.time()), "run_id": run_id}
-        client_dir = Path(__file__).resolve().parent.parent
-        command = [sys.executable, "-I", str(client_dir), *argv]
+        client_dir = client_dir or Path(__file__).resolve().parent.parent
+        command = [str(python or sys.executable), "-I", str(client_dir), *argv]
         kwargs: dict = {"stdin": subprocess.DEVNULL, "env": {**os.environ, JOB_ENV: self.name, JOB_RUN_ENV: run_id},
                         "cwd": str(home().root)}
         # Publish the process identity before the child can begin, progress, or finish the record.

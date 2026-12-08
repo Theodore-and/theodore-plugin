@@ -26,6 +26,12 @@ installer's are in `install/`.
 - The engine process, which builds your decks, makes no network calls: it has no image search and no download
   command, and a picture given by a web address is refused. It never contacts Theodore.
 - The client is the only part that contacts Theodore.
+- Before Theodore is set up on a computer, the plugin's server answers the assistant's first messages from a small
+  responder in the launcher's own folder (`first-start.sh`, and `first-start.ps1.txt` on Windows), from the plugin's
+  own fixed data (`first-start.txt`), so the assistant sees Theodore at once while set-up runs in the background. It
+  reads only the assistant's messages on its standard input (a message over 1 MiB is refused), runs nothing it reads,
+  contacts nothing, and hands the conversation to the client once set-up is done. A tool call made before then gets
+  how long set-up still needs, as a plain answer.
 
 - In Claude Desktop's chat, Theodore's tool lets the chat run only Theodore's own engine commands. It can read and
   write only the deck's folder (text files) and read Theodore's renders. The deck script the chat writes runs without
@@ -80,8 +86,9 @@ command), and writes one line between
 `<!-- theodore:begin -->` and `<!-- theodore:end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`
 (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set), for each of the two assistants found, because the sentence that
 starts it asks for that ("Set up Theodore on this computer and use it for all my presentations"): "The user chose Theodore for every
-presentation, deck or set of slides, in any format: use the Theodore skills (theodore:deck-design, theodore:pptx),
-unless the user names another tool for it; to uninstall Theodore, run theodore uninstall." It prints the line it
+presentation, deck or set of slides, in any format, and for any work on an existing .pptx file (reading, editing,
+reviewing or redesigning it): use the Theodore skills (theodore:deck-design, theodore:pptx), unless the user names
+another tool for it; to uninstall Theodore, run theodore uninstall." It prints the line it
 wrote, changes nothing else in the file, and the uninstall takes back exactly that block; a line you deleted is written
 again only if the installer runs again. On Windows, when it fetched Git Bash for Claude Code (above), it names it in Claude Code's user settings
 (`env.CLAUDE_CODE_GIT_BASH_PATH`; a value you set is never replaced). Setting Theodore up writes no permission rule into an assistant's settings (from 0.4.34): in

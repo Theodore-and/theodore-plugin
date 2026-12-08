@@ -422,7 +422,12 @@ def _windows_cleanup(root: Path, names: list[str], keep_specimen_record: bool, s
         body += (f"$i = New-Object Diagnostics.ProcessStartInfo; $i.FileName = {text(cmd)}; "
                  f"$i.Arguments = {text(command[len(cmd) + 3:])}; $i.UseShellExecute = $false; $i.CreateNoWindow = $true; "
                  f"$i.WorkingDirectory = $env:THEODORE_CLEANUP_WORK; [void][Diagnostics.Process]::Start($i)")
-        launch = f'"{ps}" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {base64.b64encode(body.encode("utf-16-le")).decode("ascii")}'
+        launch = f'"{ps}" -NoProfile -NonInteractive -EncodedCommand {base64.b64encode(body.encode("utf-16-le")).decode("ascii")}'
+        # A console program WMI starts gets a console of its own, which Windows Terminal shows where it is the default
+        # terminal, -WindowStyle Hidden or not (rig, 8 Dec): conhost.exe --headless hosts it with no window instead.
+        conhost = os.path.join(system32, "conhost.exe")
+        if os.path.exists(conhost):
+            launch = f'"{conhost}" --headless {launch}'
         os.environ["THEODORE_CLEANUP"], os.environ["THEODORE_CLEANUP_DIR"] = launch, str(work)
         code, _out = host_commands._run(
             [ps, "-NoProfile", "-NonInteractive", "-Command",

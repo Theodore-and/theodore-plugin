@@ -1239,11 +1239,23 @@ def _newer(a: str, b: str) -> bool:
 PLUGIN_RETRY_S = (3600, 6 * 3600, DAY)
 
 
+def plugin_attempt_by_older_client(attempt: dict) -> bool:
+    """The recorded plugin attempt was made by an older client than this one (none named: a client up to 0.5.32, which
+    kept no such record). Its results and its retry time are that client's: the job it started ran that client's code,
+    so a client switch makes the job due at once (8 Dec: a Windows user's Claude Code stayed on plugin 0.5.27 under
+    client 0.5.31; the check that brought client 0.5.31 had started the plugin job in client 0.5.27, which skipped
+    Claude Code or took `claude plugin update`'s exit 0 as an update, then held the next try a day away). Older only,
+    as for the channel check: a newer client's attempt is never redone by an old one still draining."""
+    by = str(attempt.get("client") or "")
+    return not core._SEMVER.match(by) or core.version_key(by) < core.version_key(__version__)
+
+
 def plugin_update_due(state: dict) -> bool:
     latest = str(state.get("plugin_latest") or "")
     attempt = state.get("plugin_update") or {}
     return core._SEMVER.fullmatch(latest) is not None and (
-        attempt.get("version") != latest or core.now() >= float(attempt.get("next_check") or 0))
+        attempt.get("version") != latest or plugin_attempt_by_older_client(attempt)
+        or core.now() >= float(attempt.get("next_check") or 0))
 
 
 def start_plugin_update() -> bool:
@@ -1259,11 +1271,13 @@ def start_plugin_update() -> bool:
             observe_update_jobs()
             latest = state["plugin_latest"]
             attempt = state.get("plugin_update") or {}
-            if attempt.get("version") != latest:
-                attempt = {}
+            if attempt.get("version") != latest or attempt.get("client") != __version__:
+                attempt = {}            # another version's, or another client's: its results and retries are not this job's
             now = int(core.now())
-            # A job that is killed before it can schedule a retry gets a one-hour retry as well.
-            save_update_state(plugin_update={**attempt, "version": latest, "started": now, "next_check": now + PLUGIN_RETRY_S[0]})
+            # A job that is killed before it can schedule a retry gets a one-hour retry as well (by this client: it
+            # does not make the job due again at every tick).
+            save_update_state(plugin_update={**attempt, "version": latest, "client": __version__, "started": now,
+                                             "next_check": now + PLUGIN_RETRY_S[0]})
             job.spawn(["update", "--plugin-job"])
         return True
     except Exception as exc:
@@ -1273,11 +1287,32 @@ def start_plugin_update() -> bool:
         return False
 
 
+# A copy claude.ai synced into Claude Code from the person's Claude account follows claude.ai's copy of Theodore's
+# marketplace, which claude.ai refreshes only when that marketplace syncs: "Check for updates" (or "Sync automatically")
+# for a marketplace the person added, "Re-sync" by an admin for one their organisation added (code.claude.com/docs/en/
+# plugins/loading.md "Synced plugins"; claude.com/docs/plugins/overview.md "Get updates"; claude.com/docs/plugins/
+# admin.md). `claude plugin update` cannot reach it, so no command is named for it.
+ACCOUNT_MARKETPLACE_UPDATE = "Plugins > Add > Manage marketplaces > theodore-plugin > ... > Check for updates"
+ORG_MARKETPLACE_UPDATE = ("ask your Claude organisation's admin to re-sync Theodore's marketplace (Organization settings > "
+                          "Plugins & skills > Marketplaces > theodore-plugin > ... > Re-sync)")
+
+
+def synced_update_action(row: dict | None, then: str = "then start a new session") -> str:
+    """The step that brings a copy synced from claude.ai up to date, by who added its marketplace (the bucket's row:
+    marketplaceKind "account_marketplace" for the person's own; any other kind is their organisation's)."""
+    kind = str((row or {}).get("marketplaceKind") or "account_marketplace")
+    if kind != "account_marketplace":
+        return f"{ORG_MARKETPLACE_UPDATE}, {then}"
+    return f"in Claude (claude.ai or the Claude app): {ACCOUNT_MARKETPLACE_UPDATE}, {then}"
+
+
 def plugin_update_action(host: str | None = None) -> str:
     host = host or core.host_name()
     if host == "claude-web":
-        return ("in Claude: Customize > Plugins > Add plugin > Manage marketplaces > theodore-plugin > ... > Check for updates, "
-                "then start a new chat")
+        return f"in Claude: {ACCOUNT_MARKETPLACE_UPDATE}, then start a new chat"
+    synced = core.synced_copy()
+    if synced is not None:              # Claude Code (or any assistant) running the account's copy: no command reaches it
+        return synced_update_action(synced)
     if host == "claude-code":
         return "in Claude Code: run `claude plugin update theodore@theodore` (or /plugin > Marketplaces > theodore > Update), then start a new session"
     if host in ("codex", "chatgpt"):
@@ -1299,7 +1334,9 @@ def plugin_notice(daily: bool) -> str | None:
             return None
         done = state.get("plugin_update") or {}
         host = core.host_name()
-        reached = (done.get("hosts") or {}).get(host)
+        # An older client's result is not this one's (its "updated" may be an exit 0 that changed nothing): the job
+        # runs again under this client first, and its result decides.
+        reached = None if plugin_attempt_by_older_client(done) else (done.get("hosts") or {}).get(host)
         if done.get("version") == latest and reached in ("updated", "current"):
             return None                                   # the new files are there: they load at the next session
         if done.get("version") == latest and Job("plugin-update").alive():
@@ -1327,6 +1364,13 @@ def plugin_too_old(shim_min) -> Status:
                       "a new session once Claude has updated the plugin.",
                       "Theodore's plugin needs an update, which Claude installs by itself. Please try again in a new session a "
                       "little later.")
+    synced = core.synced_copy()
+    if synced is not None:              # `claude plugin update` cannot reach a copy synced from claude.ai
+        return Status("UPDATE_REQUIRED", f"the Theodore plugin {shim} is older than the minimum {shim_min}; this copy is synced "
+                                         "from the user's Claude account, which only claude.ai updates.",
+                      f"do not run claude plugin update. Tell the user the one step: {synced_update_action(synced)}; "
+                      "then run the same command again.",
+                      f"Theodore's plugin needs an update: {synced_update_action(synced)}.")
     return Status("UPDATE_REQUIRED", f"the Theodore plugin {shim} is older than the minimum {shim_min}.",
                   "update the plugin in the assistant (Claude Code: claude plugin update theodore@theodore; Codex: codex plugin marketplace upgrade theodore), start a new session, then run the same command again.",
                   "The Theodore plugin needs an update. I am updating it; a new session may be needed.")
@@ -1565,11 +1609,29 @@ def _record_channel_check(manifest: dict, attempt: dict, timeout: float) -> bool
         return False
     try:
         refresh_plugin_latest(timeout)
-        start_plugin_update()
+        if not client_switch_ahead(manifest):
+            start_plugin_update()       # else the new client starts it at its own first check, in its own code
     finally:
         enforce_restrictions(rules=rules)   # engine replacement, when possible, is decided below
         enforce_restrictions()             # include restrictions recorded during the plugin check
     return True
+
+
+def client_switch_ahead(manifest: dict) -> bool:
+    """This check is about to hand over to a newer client: the background jobs (the plugin update, the packs) are left to
+    that client, which checks at once by any entry point (_checked_by_another_client). A job started here would run this
+    client's code beside the new client's, by locks it does not know (8 Dec, TR-NZM0AE and TR-2WVX89: client 0.5.13,
+    started by plugin 0.5.32 before its own switch, ran its packs job beside client 0.5.32's and failed with WinError 3;
+    the plugin job for a release ran in the client before it, which left Claude Code's copy behind). Not while the
+    switch keeps failing (a client-update failure within a day): then this client goes on doing the work itself."""
+    client = manifest.get("client") or {}
+    version = str(client.get("version") or "")
+    if not (client.get("sha256") and core._SEMVER.match(version) and core.version_key(version) > core.version_key(__version__)):
+        return False
+    if below_pin(version, client):
+        return False
+    return not any(f.get("source") == "client-update" and core.now() - float(f.get("at") or 0) < DAY
+                   for f in update_state().get("failures") or [] if isinstance(f, dict))
 
 
 def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = UPDATE_CHECK_TIMEOUT_S) -> dict | None:
@@ -1662,7 +1724,10 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
             Job("client-update").wait(60)
             raise Status("RETRY", "the Theodore client was updated and must restart.", "run the same command again now.",
                          "Theodore updated itself; I am continuing.")
-    start_packs_job(manifest.get("packs") or [])
+    if client_switch_ahead(manifest):
+        remember_published_packs(manifest.get("packs") or [])     # the new client fetches them, at its first check
+    else:
+        start_packs_job(manifest.get("packs") or [])
     target = engine.get("version")
     issued = _manifest_time(manifest.get("server_time"))
     # Decide and act under one hold of the update lock: the floor read and cleared, the restrictions compared and the
@@ -2606,8 +2671,13 @@ def install_git(job: Job | None = None) -> Path:
     partial.mkdir(parents=True)
     if job:
         job.progress("unpacking Git Bash")
-    try:       # a 7-Zip self-extractor: -y answers yes, -o names the folder; no window
-        subprocess.run([str(archive), "-y", f"-o{partial}"], check=True, capture_output=True, timeout=900,
+    # A 7-Zip self-extractor (7zsfxmm): -y answers yes, -gm2 shows no extraction dialog, -nr unpacks only, -o names
+    # the folder. Left to itself it then runs its RunProgram, git-bash.exe --needs-console --hide post-install.bat: a
+    # new console (CREATE_NEW_CONSOLE) only asked to hide, which Windows Terminal shows where it is the default
+    # terminal (a Windows 11 install, 8 Dec 2026: terminals opened one after another during set-up). So -nr, and
+    # post-install.bat is run below by cmd in this job's hidden console.
+    try:
+        subprocess.run([str(archive), "-y", "-gm2", "-nr", f"-o{partial}"], check=True, capture_output=True, timeout=900,
                        stdin=subprocess.DEVNULL, creationflags=0x08000000 if IS_WINDOWS else 0)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         core.remove_tree(partial)
@@ -2615,11 +2685,29 @@ def install_git(job: Job | None = None) -> Path:
     if not (partial / "bin" / "bash.exe").is_file():
         core.remove_tree(partial)
         raise api.setup_failed("DISK", "Git Bash (PortableGit) was unpacked but bin\\bash.exe is missing")
+    _git_post_install(partial)
     core.write_atomic(partial / ".version", pin["version"] + "\n", 0o644)
     core.remove_tree(target)
     os.rename(partial, target)
     core.remove_tree(archive)
     return target / "bin" / "bash.exe"
+
+
+def _git_post_install(folder: Path) -> None:
+    """PortableGit's own post-install.bat (its /etc/post-install scripts, then it deletes itself), which its extractor
+    would have run in a console of its own: here cmd runs it in this process's console, hidden (CREATE_NO_WINDOW), with
+    its output captured. Git Bash works without it, so a failure is logged and the install goes on."""
+    script = folder / "post-install.bat"
+    if not IS_WINDOWS or not script.is_file():
+        return
+    cmd = (os.environ.get("SystemRoot") or r"C:\Windows").rstrip("\\/") + r"\System32\cmd.exe"
+    try:
+        done = subprocess.run([cmd, "/d", "/c", str(script)], capture_output=True, timeout=300, stdin=subprocess.DEVNULL,
+                              cwd=str(folder), creationflags=core.CREATE_NO_WINDOW)
+        if done.returncode != 0:
+            core.log(f"git: post-install.bat ended with {done.returncode}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        core.log(f"git: post-install.bat not run ({exc.__class__.__name__})")
 
 
 def powerpoint_registered() -> bool:

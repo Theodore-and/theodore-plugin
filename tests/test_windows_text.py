@@ -347,6 +347,80 @@ class BatchFiles(unittest.TestCase):
             self.assertTrue(path.read_bytes().isascii(), path)
 
 
+class NoWindowStarts(unittest.TestCase):
+    """No start on Windows may open a window. Windows Terminal, where it is the default terminal, shows the console a
+    program started by ShellExecute (or by WMI) gets, -WindowStyle Hidden or not (rig, 8 Dec). So a start either
+    redirects or shares a console with CreateNoWindow, or is conhost.exe --headless (which hosts its program's
+    console with no window); never WindowStyle, Start-Process, "start" or a bare ShellExecute."""
+    PLUGIN = support.ROOT / "plugins" / "theodore"
+    # The bounded installer child shares the user's console on purpose, so its welcome and statuses show.
+    SHARED_CONSOLE = {"install.cmd": 1}
+
+    def files(self):
+        found = [support.ROOT / "install" / "install.cmd", support.ROOT / "install" / "proxy-bootstrap.cmd"]
+        found += sorted(self.PLUGIN.rglob("*.cmd")) + sorted(self.PLUGIN.rglob("*.ps1.txt"))
+        found += sorted((support.ROOT / "install").glob("*.ps1.txt"))
+        client = support.ROOT / "client" / "theodore_client"
+        found += sorted(client.rglob("*.py")) + sorted(client.rglob("*.ps1.txt"))
+        return found
+
+    @staticmethod
+    def code(path):
+        """The file without its comment lines (rem / :: in batch, # in PowerShell and Python)."""
+        kept = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            bare = line.strip().lower()
+            if path.suffix == ".cmd" and (bare.startswith("rem ") or bare == "rem" or bare.startswith("::")):
+                continue
+            if path.suffix != ".cmd" and bare.startswith("#"):
+                continue
+            kept.append(line)
+        return "\n".join(kept)
+
+    def test_every_start_opens_no_window(self):
+        files = self.files()
+        self.assertGreater(len(files), 10)
+        for path in files:
+            text = self.code(path)
+            name = path.name
+            for bad in (r"WindowStyle", r"Start-Process", r"\bShellExecute(Ex)?W?\b"):
+                self.assertIsNone(re.search(bad, text, re.I | re.M), f"{path}: {bad}")
+            if path.suffix == ".cmd":  # cmd's own start command
+                self.assertIsNone(re.search(r"(^\s*|[&|(]\s*|\)\s*)@?start(\s|$)", text, re.I | re.M), f"{path}: start")
+            for match in re.finditer(r"UseShellExecute\s*=\s*\$true", text, re.I):
+                self.assertIn("--headless", text[max(0, match.start() - 600):match.start()], f"{path}: ShellExecute without conhost --headless")
+            for match in re.finditer(r"Win32_Process\b.{0,80}Create|process call create", text, re.I | re.S):
+                around = text[max(0, match.start() - 1500):match.end() + 300]
+                self.assertIn("--headless", around, f"{path}: a WMI start without conhost --headless")
+            shared = 0
+            for match in re.finditer(r"UseShellExecute\s*=\s*\$false", text, re.I):
+                if not re.match(r"[^\n]{0,80}CreateNoWindow\s*=\s*\$true", text[match.end():]):
+                    shared += 1
+            self.assertEqual(self.SHARED_CONSOLE.get(name, 0) if path.parent.name == "install" else 0, shared,
+                             f"{path}: a ProcessStartInfo without CreateNoWindow")
+            if path.suffix == ".py":
+                self.assertTrue("os.startfile" not in text or name == "account.py", f"{path}: os.startfile")
+
+    def test_a_self_extractor_only_unpacks(self):
+        """PortableGit's self-extractor runs git-bash.exe in a new console after unpacking (its RunProgram), which
+        Windows Terminal shows: every call of a self-extractor (-y with -o<folder>) unpacks only (-nr), silently (-gm2)."""
+        found = 0
+        for path in sorted((support.ROOT / "client" / "theodore_client").rglob("*.py")):
+            text = self.code(path)
+            for match in re.finditer(r'\[[^\]\n]*"-y"[^\]\n]*f"-o\{', text):
+                found += 1
+                self.assertIn('"-nr"', match.group(0), f"{path}: a self-extractor that runs its RunProgram")
+                self.assertIn('"-gm2"', match.group(0), f"{path}: a self-extractor with its dialog")
+        self.assertGreaterEqual(found, 1)
+
+    def test_the_guard_catches_a_hidden_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "x.cmd"
+            sample.write_text('rem WindowStyle in a remark is fine\n"%PWSH%" -WindowStyle Hidden -Command "x"\n', encoding="utf-8")
+            self.assertIn("WindowStyle", self.code(sample))
+            self.assertNotIn("remark", self.code(sample))
+
+
 class DesktopEntry(unittest.TestCase):
     def entry(self, home: str) -> dict:
         from theodore_client import desktop

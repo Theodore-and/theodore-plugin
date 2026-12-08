@@ -176,29 +176,36 @@ if errorlevel 1 goto :connector_required
 :start_job
 if not exist "%HOME_DIR%\logs" mkdir "%HOME_DIR%\logs" 2>nul
 rem The job must not inherit this command's output: a caller that reads to the end of our output (every assistant
-rem does) would otherwise wait for the whole download. "start /b" passes every inheritable handle on. PowerShell's
-rem Start-Process goes through ShellExecute, which passes none; where PowerShell is missing or blocked, WMI creates
-rem the process (it inherits nothing either, and not our environment, so the home goes as an argument, by its short
-rem name). Where neither works, setup runs in the foreground of this call, said in one line first: never "start /b",
-rem whose job would inherit our output and hold the caller until the download ends without saying so.
+rem does) would otherwise wait for the whole download. "start /b" passes every inheritable handle on, and so does any
+rem CreateProcess .NET makes (UseShellExecute false, CreateNoWindow included); ShellExecute passes none. And it must
+rem open no window: a console program started by ShellExecute, even Hidden, is shown by Windows Terminal where it is the
+rem default terminal (rig, 8 Dec). So the job is conhost.exe --headless (no window, no console of its own to hand to a
+rem terminal) running cmd, started by ShellExecute (.NET's, not the Start-Process cmdlet: a module's cmdlet in a new
+rem profile first scans every installed module, 25 s on GitHub's hosted Windows). cmd reads the command from
+rem THEODORE_JOB_RUN, so no path passes through conhost's or cmd's quoting. Where PowerShell is missing or blocked,
+rem WMI creates the same conhost (it inherits nothing either, and not our environment, so the home goes as an
+rem argument, by its short name). Where neither works, setup runs in the foreground of this call, said in one line
+rem first: never "start /b", whose job would inherit our output and hold the caller until the download ends.
 rem THEODORE_TEST_STARTER=wmic skips PowerShell and =none skips both, for the tests.
 set "THEODORE_JOB_LAUNCHER=%LAUNCHER%"
 set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
 if /i "%THEODORE_TEST_STARTER%"=="wmic" goto :start_wmic
 if /i "%THEODORE_TEST_STARTER%"=="none" goto :start_foreground
 if not exist "%PWSH%" goto :start_wmic
-"%PWSH%" -NoProfile -NonInteractive -Command "Start-Process -WindowStyle Hidden -FilePath $env:THEODORE_JOB_LAUNCHER -ArgumentList __bootstrap" <nul >nul 2>&1
+if not exist "%SYS32%\conhost.exe" goto :start_foreground
+"%PWSH%" -NoProfile -NonInteractive -Command "$d = [Environment]::SystemDirectory; [Environment]::SetEnvironmentVariable('THEODORE_JOB_RUN', [string][char]34 + $env:THEODORE_JOB_LAUNCHER + [string][char]34 + ' __bootstrap'); $s = [Diagnostics.ProcessStartInfo]::new([IO.Path]::Combine($d, 'conhost.exe'), ('--headless ' + [IO.Path]::Combine($d, 'cmd.exe') + ' /d /c %%THEODORE_JOB_RUN%%')); $s.UseShellExecute = $true; $null = [Diagnostics.Process]::Start($s)" <nul >nul 2>&1
 if not errorlevel 1 goto :started
 :start_wmic
 set "WMIC=%SYS32%\wbem\WMIC.exe"
 if not exist "%WMIC%" goto :start_foreground
+if not exist "%SYS32%\conhost.exe" goto :start_foreground
 set "SHORT_L="
 set "SHORT_H="
 for %%I in ("%LAUNCHER%") do set "SHORT_L=%%~sI"
 for %%I in ("%HOME_DIR%") do set "SHORT_H=%%~sI"
 if not "%SHORT_L: =%"=="%SHORT_L%" goto :start_foreground
 if not "%SHORT_H: =%"=="%SHORT_H%" goto :start_foreground
-"%WMIC%" process call create "cmd.exe /d /c %SHORT_L% __bootstrap %SHORT_H%" 2>nul | "%SYS32%\findstr.exe" /c:"ReturnValue = 0" >nul 2>&1 || goto :start_foreground
+"%WMIC%" process call create "conhost.exe --headless cmd.exe /d /c %SHORT_L% __bootstrap %SHORT_H%" 2>nul | "%SYS32%\findstr.exe" /c:"ReturnValue = 0" >nul 2>&1 || goto :start_foreground
 rem Proof that the job really started (it holds job.lock open); otherwise the plain start below.
 set /a WMI_WAIT=0
 :wmic_wait
@@ -230,12 +237,58 @@ call :check_ready
 if defined READY goto :run_client
 goto :progress_status
 
-rem The MCP server's standard output carries only the protocol: setup reports to standard error, then the server starts
-rem once the client is there.
+rem The MCP server answers at once (8 Dec 2026): first-start.ps1.txt beside this file, run as in-memory PowerShell text,
+rem answers initialize and tools/list from static data (first-start.txt), starts the set-up behind its first answer, and
+rem hands the session to the client once a tool is called and the runtime's first part is there: THEODORE_MCP_ADOPT
+rem names the messages it read, and the client reads on from the same input (PowerShell reads it one byte at a time).
+rem Before, the set-up ran first and a new computer's first answer came after 34 to 49 s, past Claude Code's 30.
+rem Without it (its files missing, no PowerShell, a constrained language mode or a policy that stops it, a folder with
+rem a host record, THEODORE_FIRST_START=0, or a case it leaves to the client) the path below serves as before.
+:mcp_not_ready
+if "%THEODORE_FIRST_START%"=="0" goto :mcp_legacy
+if not exist "%SELF_DIR%\first-start.ps1.txt" goto :mcp_legacy
+if not exist "%SELF_DIR%\first-start.txt" goto :mcp_legacy
+if exist "%HOME_DIR%\state\host-settings.json" goto :mcp_legacy
+set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%PWSH%" goto :mcp_legacy
+if not exist "%HOME_DIR%\state" mkdir "%HOME_DIR%\state" 2>nul
+set "THEODORE_FS_DIR=%SELF_DIR%"
+set "THEODORE_FS_HOME=%HOME_DIR%"
+set "THEODORE_FS_LAUNCHER=%SELF%"
+set "THEODORE_FS_ADOPT=%HOME_DIR%\state\mcp-adopt-%RANDOM%%RANDOM%.txt"
+del /f /q "%THEODORE_FS_ADOPT%" "%THEODORE_FS_ADOPT%.read" >nul 2>&1
+set "THEODORE_FS_FOR="
+call :fs_for %*
+"%PWSH%" -NoLogo -NoProfile -NonInteractive -InputFormat None -Command "$ErrorActionPreference='Stop'; if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 11 }; . ([ScriptBlock]::Create([IO.File]::ReadAllText([IO.Path]::Combine($env:THEODORE_FS_DIR, 'first-start.ps1.txt'))))"
+set "FS_RC=%ERRORLEVEL%"
+rem The responder makes <adopt file>.read before it reads its first byte. Once it has read, the path below would wait
+rem for an initialize the host already sent (a session that looks connected but is dead): it is taken only with the
+rem hand-over file, and a responder that stopped without one (killed, or failed) ends the session instead.
+set "FS_READ="
+if exist "%THEODORE_FS_ADOPT%.read" set "FS_READ=1"
+del /f /q "%THEODORE_FS_ADOPT%.read" >nul 2>&1
+if "%FS_RC%"=="0" exit /b 0
+if not exist "%THEODORE_FS_ADOPT%" goto :mcp_no_adopt
+if "%FS_RC%"=="10" goto :mcp_adopt
+if not "%FS_RC%"=="12" goto :mcp_no_adopt
+set "THEODORE_MCP_ADOPT=%THEODORE_FS_ADOPT%"
+goto :mcp_legacy
+:mcp_no_adopt
+del /f /q "%THEODORE_FS_ADOPT%" >nul 2>&1
+if defined FS_READ exit /b 1
+goto :mcp_legacy
+:mcp_adopt
+set "THEODORE_MCP_ADOPT=%THEODORE_FS_ADOPT%"
+call :check_ready
+if defined READY goto :run_client
+del /f /q "%THEODORE_FS_ADOPT%" >nul 2>&1
+exit /b 1
+rem The path before the responder: the MCP server's standard output carries only the protocol: setup reports to
+rem standard error, then the server starts once the client is there.
 rem Claude Code (it names itself in CLAUDE_CODE_ENTRYPOINT) gives a server about 30 s: the runtime's first part gets 20 s.
 rem The Claude app starts a Claude account's plugin server for its chats and Cowork without that variable and gives it
 rem 120 s (its 7.37095.0 code), and there nothing else sets Theodore up: the first part gets 80 s there.
-:mcp_not_ready
+:mcp_legacy
 if defined CLAUDE_CODE_ENTRYPOINT goto :mcp_setup_code
 if not defined THEODORE_BOOTSTRAP_WAIT set "THEODORE_BOOTSTRAP_WAIT=80"
 call "%%SELF%%" setup --wait 1 1>&2
@@ -245,6 +298,7 @@ call "%%SELF%%" setup --wait 20 1>&2
 :mcp_setup_done
 call :check_ready
 if defined READY goto :run_client
+if defined THEODORE_MCP_ADOPT del /f /q "%THEODORE_MCP_ADOPT%" >nul 2>&1
 exit /b 1
 
 :run_client
@@ -264,6 +318,16 @@ call exit /b %%ERRORLEVEL%%
 rem =====================================================================================================================
 rem Subroutines
 rem =====================================================================================================================
+
+:fs_for
+rem THEODORE_FS_FOR: the word after the first --for, as the client reads its arguments (none when --for is the last).
+if "%~1"=="" exit /b 0
+if "%~1"=="--for" goto :fs_for_found
+shift
+goto :fs_for
+:fs_for_found
+set "THEODORE_FS_FOR=%~2"
+exit /b 0
 
 :jget
 rem %1 key, %2 file. launcher.json is flat on purpose: one "key": value per line. Result in JV.
@@ -385,7 +449,10 @@ exit /b 0
 
 :sweep_specimens
 rem The expired ones (recorded more than an hour ago or dated ahead, or untouched for an hour), before the bootstrap.
+rem With no record and no such folder there is nothing to sweep, and no PowerShell starts (on a new computer its first
+rem cmdlets scan every installed module: 25 s on GitHub's hosted Windows, 8 Dec).
 set "SPLEFT="
+if not exist "%HOME_DIR%\state\specimens.txt" if not exist "%TEMP%\theodore-specimens-*" if not exist "%LOCALAPPDATA%\Theodore\Cache\specimens\theodore-specimens-*" exit /b 0
 call :ps_specimens expired
 exit /b 0
 
@@ -491,7 +558,7 @@ rem A fixed command dot-sources the helper in memory, including on Windows with 
 set "PX_RUNNER=$ErrorActionPreference='Stop'; $lines=[IO.File]::ReadAllLines($env:SELF); $name=$env:PX_HELPER+'.ps1';"
 set "PX_RUNNER=%PX_RUNNER% $first=[Array]::IndexOf($lines,('rem --- begin '+$name+' ---')); $last=[Array]::IndexOf($lines,('rem --- end '+$name+' ---')); if($first -lt 0 -or $last -le ($first+1)){throw 'Missing proxy helper'};"
 set "PX_RUNNER=%PX_RUNNER% $ms=if($env:PX_HELPER -eq 'proxy-resolve'){8500}else{[int]$env:PX_LIMIT*1000+1000}; $q=[char]34;"
-set "PX_RUNNER=%PX_RUNNER% $i=[Diagnostics.ProcessStartInfo]::new($env:PWSH,('-NoLogo -NoProfile -NonInteractive -Command '+$q+'. ([ScriptBlock]::Create($env:PX_CODE))'+$q)); $i.UseShellExecute=$false; $i.RedirectStandardOutput=$true;"
+set "PX_RUNNER=%PX_RUNNER% $i=[Diagnostics.ProcessStartInfo]::new($env:PWSH,('-NoLogo -NoProfile -NonInteractive -Command '+$q+'. ([ScriptBlock]::Create($env:PX_CODE))'+$q)); $i.UseShellExecute=$false; $i.CreateNoWindow=$true; $i.RedirectStandardOutput=$true;"
 set "PX_RUNNER=%PX_RUNNER% $env:PX_CODE=[string]::Join([string][char]10,[string[]]$lines[($first+1)..($last-1)])+[char]10;"
 set "PX_RUNNER=%PX_RUNNER% $p=[Diagnostics.Process]::Start($i); $out=$p.StandardOutput.ReadToEndAsync(); $rc=28; try { if($p.WaitForExit($ms)){ $rc=$p.ExitCode; [Console]::Write($out.Result) } else { $p.Kill(); $p.WaitForExit() } } finally { $p.Dispose() }; exit $rc"
 exit /b 0

@@ -1157,7 +1157,14 @@ class ThroughTheLauncher(unittest.TestCase):
         done = subprocess.run(["/bin/sh", str(box.launcher), "mcp"], env={**box.env, "THEODORE_BOOTSTRAP_WAIT": "1"},
                               input=b"", capture_output=True, timeout=120)
         self.assertEqual(done.stdout, b"", "the protocol stream gets no status")
+        self.assertEqual(done.returncode, 0, "the first-start responder: the input ended, so the session did")
+        # The path before the responder (THEODORE_FIRST_START=0) sets up first and says so on standard error only.
+        done = subprocess.run(["/bin/sh", str(box.launcher), "mcp"], env={**box.env, "THEODORE_BOOTSTRAP_WAIT": "1",
+                                                                          "THEODORE_FIRST_START": "0"},
+                              input=b"", capture_output=True, timeout=120)
+        self.assertEqual(done.stdout, b"", "the protocol stream gets no status")
         self.assertIn(b"THEODORE ", done.stderr)
+        box.wait_jobs()
 
 
 @unittest.skipUnless(IS_WINDOWS, "the batch launcher")

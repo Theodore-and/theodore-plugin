@@ -356,6 +356,37 @@ def _claude_plugin_version(claude: str) -> str | None:
     return None
 
 
+def _claude_synced_version(claude: str) -> str | None:
+    """The version of the copy of Theodore that Claude Code holds synced from the person's Claude account
+    (`theodore@synced`, from a marketplace that account or its organisation added: core.synced_copy), None when it holds
+    none or only Claude's plugin directory's, which Claude updates by itself. Asked of `claude plugin list --json` (its
+    row's version), else read from the synced folder's manifest."""
+    if _claude_directory_copy():
+        return None
+    code, out = _run([claude, "plugin", "list", "--json"], timeout=60)
+    if code == 0:
+        with contextlib.suppress(ValueError):
+            rows = json.loads(out)
+            if isinstance(rows, list):
+                ours = [row for row in rows if isinstance(row, dict) and row.get("id") == SYNCED_ID]
+                version = _installed_version(ours)
+                if version:
+                    return version
+    root = _claude_settings_path().parent / "plugins" / "synced"
+    try:
+        buckets = [child for child in root.iterdir() if child.is_dir()]
+    except OSError:
+        return None
+    found = []
+    for bucket in buckets:
+        plugins = core.read_json(bucket / "manifest.json").get("plugins")
+        if isinstance(plugins, list) and any(isinstance(p, dict) and p.get("name") == "theodore" for p in plugins):
+            version = str(core.read_json(bucket / "theodore" / ".claude-plugin" / "plugin.json").get("version") or "")
+            if core._SEMVER.fullmatch(version):
+                found.append(version)
+    return min(found, key=core.version_key) if found else None
+
+
 def _codex_plugin_version(codex: str, cli: dict) -> str | None:
     """The installed version reported by Codex. Empty means installed with unknown version, None means absent."""
     installed = False
@@ -887,6 +918,52 @@ def _claude_skills_take_back(record: dict, left: list[str]) -> None:
         record[CLAUDE_SKILLS_KEY] = kept
 
 
+def _claude_install(claude: str, record: dict, cfg: dict, plugin_dir: Path, local: bool = False, *,
+                    copy_skills: bool = True) -> str:
+    """Install Theodore's plugin in Claude Code from Theodore's own marketplace (theodore@theodore), recording in
+    `record` what the registration added to its settings, for the uninstall; where that fails, Theodore's skills are
+    copied into Claude Code's skill folder instead (copy_skills). The line to report."""
+    settings_path = _claude_settings_path()
+    before_file, before = settings_path.exists(), _load_settings(settings_path) or {}
+    market_before = _listed([claude, "plugin", "marketplace", "list"])
+    url = str(cfg.get("marketplace_url") or "")
+    local_marketplace = (plugin_dir / ".claude-plugin" / "marketplace.json").exists()
+    code, out = 1, ""
+    if local and local_marketplace:
+        _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=20)
+        code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=20)
+    if code != 0 and url:
+        code, out = _run([claude, "plugin", "install", "theodore", "--marketplace", url], timeout=60)
+    if code != 0 and url:
+        _run([claude, "plugin", "marketplace", "add", url], timeout=60)
+        code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
+    if code != 0 and local_marketplace and not local:
+        _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=60)
+        code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
+    copied = None if code == 0 or not copy_skills else _claude_skills_copy(record, plugin_dir)
+    line = ("claude-code: registered" if code == 0 else copied if copied else
+            f"claude-code: FAILED ({out.splitlines()[-1] if out else 'no output'})")
+    if code == 0 and record.get(CLAUDE_SKILLS_KEY):     # the plugin now: its copied skills would be listed twice
+        _claude_skills_take_back(record, [])
+    if code == 0:           # what the registration itself added to the settings file
+        after = _load_settings(settings_path) or {}
+        record.setdefault("claude_registered", True)       # "not ours" (False) is never overwritten
+        record.setdefault("claude_added_marketplace", not market_before)
+        record["path"] = str(settings_path)
+        entries = record.get("claude_entries") or {}        # the entries it added, with their values
+        for parent, key in (("extraKnownMarketplaces", "theodore"), ("enabledPlugins", "theodore@theodore")):
+            was, now = before.get(parent), after.get(parent)
+            if isinstance(now, dict) and key in now and not (isinstance(was, dict) and key in was):
+                entries.setdefault(parent, {}).setdefault(key, now[key])
+        if entries:
+            record["claude_entries"] = entries
+        record["created_keys"] = sorted(set(record.get("created_keys") or []) | {k for k in after if k not in before})
+        record["file_created"] = bool(record.get("file_created")) or (not before_file and settings_path.exists())
+        if record["file_created"]:
+            record["file_identity"] = _identity(settings_path)
+    return line
+
+
 def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> list[str]:
     """Register the plugin in Claude Code and Codex when they are on this computer, and write the lines naming Theodore
     in their instructions. One line per assistant ("... FAILED (...)" when it did not work); prints nothing. Done, the
@@ -907,44 +984,7 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
             record.setdefault("claude_registered", False)          # there before Theodore's own: not ours to remove
             record.setdefault("claude_added_marketplace", False)
         else:
-            settings_path = _claude_settings_path()
-            before_file, before = settings_path.exists(), _load_settings(settings_path) or {}
-            market_before = _listed([claude, "plugin", "marketplace", "list"])
-            url = str(cfg.get("marketplace_url") or "")
-            local_marketplace = (plugin_dir / ".claude-plugin" / "marketplace.json").exists()
-            code, out = 1, ""
-            if local and local_marketplace:
-                _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=20)
-                code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=20)
-            if code != 0 and url:
-                code, out = _run([claude, "plugin", "install", "theodore", "--marketplace", url], timeout=60)
-            if code != 0 and url:
-                _run([claude, "plugin", "marketplace", "add", url], timeout=60)
-                code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
-            if code != 0 and local_marketplace and not local:
-                _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=60)
-                code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
-            copied = None if code == 0 else _claude_skills_copy(record, plugin_dir)
-            lines.append("claude-code: registered" if code == 0 else copied if copied else
-                         f"claude-code: FAILED ({out.splitlines()[-1] if out else 'no output'})")
-            if code == 0 and record.get(CLAUDE_SKILLS_KEY):     # the plugin now: its copied skills would be listed twice
-                _claude_skills_take_back(record, [])
-            if code == 0:           # what the registration itself added to the settings file
-                after = _load_settings(settings_path) or {}
-                record.setdefault("claude_registered", True)       # "not ours" (False) is never overwritten
-                record.setdefault("claude_added_marketplace", not market_before)
-                record["path"] = str(settings_path)
-                entries = record.get("claude_entries") or {}        # the entries it added, with their values
-                for parent, key in (("extraKnownMarketplaces", "theodore"), ("enabledPlugins", "theodore@theodore")):
-                    was, now = before.get(parent), after.get(parent)
-                    if isinstance(now, dict) and key in now and not (isinstance(was, dict) and key in was):
-                        entries.setdefault(parent, {}).setdefault(key, now[key])
-                if entries:
-                    record["claude_entries"] = entries
-                record["created_keys"] = sorted(set(record.get("created_keys") or []) | {k for k in after if k not in before})
-                record["file_created"] = bool(record.get("file_created")) or (not before_file and settings_path.exists())
-                if record["file_created"]:
-                    record["file_identity"] = _identity(settings_path)
+            lines.append(_claude_install(claude, record, cfg, plugin_dir, local))
     elif _claude_has_theodore():
         lines.append("claude-code: already registered")                # by Claude Code itself; its command is not needed
     elif core.host_name() == "claude-code" and not core.cloud_sandbox():

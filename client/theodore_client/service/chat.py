@@ -132,6 +132,7 @@ def _engine_runner(version, directory, args, folder, env, stdin_text):
                         {"t": "call", "id": f"{outer.id}.engine", "tool": "pptx", "args": list(args), "cwd": str(folder),
                          "images": False})
     inner.cancelled = outer.cancelled
+    inner.thread = threading.get_ident()     # where the call waits, for a lost or slow call's report (stack_lines)
     overlay = {k: ("" if v is None else v) for k, v in (ctx.env or {}).items()}
     stdin = {"encoding": "utf-8", "data": stdin_text} if stdin_text else None
     result = _SERVICE.pool.run_confined(inner, version, list(args), overlay, stdin, str(folder), env)

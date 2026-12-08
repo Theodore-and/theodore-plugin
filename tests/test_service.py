@@ -785,6 +785,124 @@ class EngineStack(unittest.TestCase):
         self.assertTrue("engine stack (c1, 60 s into the call): x".startswith(workers.ENGINE_STACK_PREFIX))
 
 
+class WorkerEnd(unittest.TestCase):
+    """TR-KKC3RF (8 Dec 2026): "worker lost in render: the engine ended (exit 1); elapsed 633 s; last stack: not known".
+    A chat's call (run_confined) filed no engine stack, its inner call no thread, and nothing said whether the worker
+    ended of its own accord or was ended from outside."""
+
+    def worker(self):
+        from types import SimpleNamespace
+
+        from theodore_client.service import workers
+        w = workers.Worker.__new__(workers.Worker)
+        w.engine_stack, w.crash_rows, w.said_end, w.lost = None, [], None, None
+        w.pool = SimpleNamespace(service=SimpleNamespace(log=lambda *_a: None))
+        return w
+
+    def test_a_worker_gone_without_its_end_line_is_said_to_have_been_ended_from_outside(self):
+        w = self.worker()
+        self.assertIn("ended from outside", w.end_note())
+        w._note_stderr("engine worker 4242 ends (exit 0)")                       # noqa: SLF001
+        self.assertEqual(w.end_note(), "the worker said its end (exit 0)")
+        w.lost = "was stopped: the Theodore service ended"
+        self.assertEqual(w.end_note(), "", "a stop the service made says so itself")
+
+    def test_a_native_crash_leaves_its_stack_names_only(self):
+        w = self.worker()
+        for line in ("Windows fatal exception: access violation", "", "Current thread 0x00001a2c (most recent call first):",
+                     '  File "C:\\Users\\someone\\AppData\\Local\\Theodore\\engine\\pictures.py", line 207 in _node',
+                     '  File "C:\\Users\\someone\\AppData\\Local\\Theodore\\engine\\render_cmd.py", line 59 in _full_pictures'):
+            w._note_stderr(line)                                                 # noqa: SLF001
+        stack = w.last_stack()
+        self.assertEqual(stack, "engine stack (crash): Windows fatal exception: access violation: "
+                                "pictures.py:207 _node <- render_cmd.py:59 _full_pictures")
+        self.assertNotIn("someone", stack)
+        self.assertEqual(w.end_note(), "the worker crashed (faulthandler)")
+
+    def test_the_engines_last_words_on_its_standard_error_are_its_stack(self):
+        w = self.worker()
+        w._note_stderr("engine stack (worker, ended by MemoryError): serve.py:900 serve <- serve.py:1400 _serve_or_say")  # noqa: SLF001
+        self.assertTrue(w.last_stack().startswith("engine stack (worker, ended by MemoryError)"))
+
+    def test_a_chats_lost_call_files_the_engine_stack_and_how_it_ended(self):
+        from types import SimpleNamespace
+
+        from theodore_client import faults
+        from theodore_client.service import workers
+        w = self.worker()
+        w.engine_stack = "engine stack (c3, 540 s into the call): [call thread] pictures.py:207 _node <- render_cmd.py:59 x"
+        w._committed, w.lost_next = False, None
+        said, queued = [], []
+        call = SimpleNamespace(out=lambda text, *_a: said.append(text), stack_lines=lambda: "workers.py:600 _wait_done",
+                               tool="pptx")
+        original = faults.queue
+        faults.queue = lambda *args: queued.append(args)
+        try:
+            workers._answer_lost(call, w, ["render", "/d/parts/s01"], "ended (exit 1)", False, time.monotonic() - 633)   # noqa: SLF001
+        finally:
+            faults.queue = original
+        self.assertIn("Last engine stack: [call thread] pictures.py:207 _node", said[0])
+        summary = queued[0][0]
+        self.assertIn("worker lost in render: the engine ended (exit 1); elapsed 633 s; last stack: workers:600 _wait_done", summary)
+        self.assertIn("last engine stack: [call thread] pictures:207 _node", summary)
+        self.assertIn("ended from outside", summary)
+
+    def test_a_new_call_does_not_inherit_an_earlier_calls_stack(self):
+        import inspect
+
+        from theodore_client.service import workers
+        self.assertIn("self.engine_stack = None", inspect.getsource(workers.Worker.run))
+
+    def test_a_chats_engine_call_carries_its_thread_for_the_report(self):
+        import inspect
+
+        from theodore_client.service import chat
+        self.assertIn("inner.thread = threading.get_ident()", inspect.getsource(chat._engine_runner))   # noqa: SLF001
+
+
+class ConfinedQueue(unittest.TestCase):
+    """TR-1WFRKW (8 Dec 2026): a chat's folder has one worker, and every call of that chat queued for it without a limit:
+    behind a stuck render, zooms and applies timed out in the assistant for minutes. Now they queue in order and one
+    behind a call past what its kind takes is answered 75 (busy) at once."""
+
+    def test_a_chat_call_behind_a_render_past_its_bound_is_answered_busy(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from theodore_client.service import workers
+        pool = workers.Pool.__new__(workers.Pool)
+        pool.keys = workers._KeyLock()                                              # noqa: SLF001
+        logged = []
+        pool.service = SimpleNamespace(log=logged.append)
+        pool._oneshot = lambda version: False                                       # noqa: SLF001
+        inside, free = threading.Event(), threading.Event()
+        group = f"{workers.CHAT_GROUP}9.9.9:/chat/folder"
+
+        def stuck():
+            with pool.keys.held(group, "render", 0.2):
+                inside.set()
+                free.wait(30)
+
+        threading.Thread(target=stuck, daemon=True).start()
+        self.assertTrue(inside.wait(5))
+        time.sleep(0.2 + workers.KEY_GRACE_S * 0 + 0.1)
+        said = []
+        call = SimpleNamespace(out=lambda text, *_a: said.append(text))
+        acquired = mock.Mock(side_effect=AssertionError("it waited for the chat's worker"))
+        with mock.patch.object(workers, "KEY_GRACE_S", 0.0), \
+                mock.patch.object(workers.Spec, "resident", return_value=True), \
+                mock.patch.object(workers.Pool, "_acquire", acquired, create=True):
+            try:
+                started = time.monotonic()
+                result = pool.run_confined(call, "9.9.9", ["render", "/chat/folder/deck", "--zoom", "1"], {}, None,
+                                           "/chat/folder", {})
+            finally:
+                free.set()
+        self.assertEqual(result, (75, []))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn("engine is busy", said[0])
+
+
 class RemovedHome(unittest.TestCase):
     """A home removed under a running service stays removed (the coordinator, 25 Nov: Lifecycle's removed-home test
     failed once under load). A write already on its way when the folder went (a sign-in record, a lock, a log line, an

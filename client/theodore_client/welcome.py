@@ -316,15 +316,20 @@ def welcome(engine_downloading: bool = False) -> int:
 
 
 def _owe() -> Status:
-    """The welcome left owed while the runtime or engine downloads: the first `status` that says OK gives it."""
+    """The welcome left owed while the runtime or engine downloads: the first `status` that says OK gives it.
+    `login --finish` ends with it after a sign-in that worked, so it exits 0: a host marks any other exit as a failed
+    command (a Windows install in the Claude app's Code tab, 8 Dec 2026: exit 67 shown as failed, the next status OK).
+    Its line still says SETUP_IN_PROGRESS and its next step still sends the assistant to `status --wait`."""
     _remember({"owed": True})
-    return Status("SETUP_IN_PROGRESS",
-                  "Theodore is installed and signed in; the rest of its runtime and its engine are still "
-                  "downloading in the background, which goes on after this installer has ended.",
-                  f"run {quoted_launcher()} status --wait 100 (it returns as soon as the download is done), again "
-                  "while it says SETUP_IN_PROGRESS; when it says OK, its answer holds a short welcome for the "
-                  "user. Meanwhile, tell the user only the line below.",
-                  "Theodore is installed and is finishing a download in the background; this takes a few minutes.")
+    owe = Status("SETUP_IN_PROGRESS",
+                 "Theodore is installed and signed in; the rest of its runtime and its engine are still "
+                 "downloading in the background, which goes on by itself.",
+                 f"run {quoted_launcher()} status --wait 100 (it returns as soon as the download is done), again "
+                 "while it says SETUP_IN_PROGRESS; when it says OK, its answer holds a short welcome for the "
+                 "user. Meanwhile, tell the user only the line below.",
+                 "Theodore is installed and is finishing a download in the background; this takes a few minutes.")
+    owe.exit_code = 0
+    return owe
 
 
 def after_sign_in(signed: Status, chat: bool = False) -> Status:
@@ -366,6 +371,9 @@ def chat_welcome(tool: str) -> str | None:
         state = studio_state()
         said = " ".join(line for line in (WELCOME, None if state in ("on", "off") else studio_sentence(state),
                                           packs_sentence()) if line)
+        from . import chatbuild
+        if chatbuild.APP_CLIENT:        # the Claude app's chats: the sentence the person can say, once, with the welcome
+            said += " " + chatbuild.USE_THEODORE_TIP
         ask = ""
         if state in ("on", "off"):
             ask = (f" Then, unless you already asked it in this conversation, ask the user one question with your question "

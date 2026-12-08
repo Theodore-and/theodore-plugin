@@ -641,7 +641,9 @@ class Relay:
 
     # --- messages from the host -----------------------------------------------------------------------------------------
 
-    def handle(self, message: dict) -> None:
+    def handle(self, message: dict, answered: bool = False) -> None:
+        """One message from the host. `answered`: an initialize the launcher's first-start responder already answered
+        (ADOPT_ENV): everything it sets up happens, and nothing is written."""
         method, ident = message.get("method"), message.get("id")
         is_request = "id" in message and method is not None
         if method is None:
@@ -659,9 +661,11 @@ class Relay:
             instructions = CODEX_INSTRUCTIONS if FOR_HOST == CODEX and BLOCKED is None else chat_instructions()
             if instructions:
                 result["instructions"] = instructions
-            self.write({"jsonrpc": "2.0", "id": ident, "result": result})
+            if not answered:
+                self.write({"jsonrpc": "2.0", "id": ident, "result": result})
             if BLOCKED is None and not SILENT:
                 self.warm()
+                first_start_instructions()
             else:
                 self.names_known.set()
             return
@@ -796,6 +800,98 @@ class _LocalClient:
         self.deliver(frame)
 
 
+def first_start_instructions() -> None:
+    """Lever 2 of the first-start fix (8 Dec 2026): at the first server start on this computer, the same line the
+    installer and the first guide, skill or doctor run write (host_commands.ensure_instructions, routing.ensure), so the
+    next session's first request already names Theodore. Once per home: the record in state/host-settings.json is the
+    key (routing.never_written), and a line the person removed is never written again (routing.ensure keeps that
+    choice); uninstall takes it back with the rest of the record. Behind the answer, in its own thread, and never the
+    reason a server fails. Called after initialize is answered: this session's instructions were decided before it."""
+    def run() -> None:
+        try:
+            from . import routing
+            if not routing.never_written():
+                return
+            from . import host_commands
+            host_commands.ensure_instructions()
+        except Exception as exc:  # noqa: BLE001  a convenience, never the server's failure
+            core.log(f"mcp: instructions line not written ({exc.__class__.__name__}: {exc})")
+    threading.Thread(target=run, name="relay-first-start-line", daemon=True).start()
+
+
+# The launcher's first-start responder (scripts/first-start.sh and first-start.ps1.txt beside the launcher) answers
+# initialize and tools/list from static data while Theodore sets itself up, and hands the session over to this server
+# when a tool is called and the runtime is there: it reads the host's input one byte at a time, so nothing after the
+# messages it read is lost, and names in this variable a file holding those messages. Its format, one per line:
+#   theodore-adopt 1        the format
+#   listed 0|1              the responder answered tools/list (a later names list is then announced as changed)
+#   init <message>          the initialize it answered: replayed with nothing written
+#   msg <message>           a message it did not answer (the pending call): handled as if it had come on the input
+# The responders hand a session only to a client with this exact line (first-start.sh and .ps1.txt look for it).
+ADOPT_ENV = "THEODORE_MCP_ADOPT"
+ADOPT_MAX_BYTES = 4 * 1024 * 1024
+_ADOPT_NAME = re.compile(r"mcp-adopt-[0-9]{1,12}\.txt")
+
+
+def adopted_messages() -> tuple[list[tuple[bool, bytes]], bool]:
+    """The messages the responder passed on ([(answered, line)]) and whether it answered tools/list. Only a file of
+    the responder's name in this home's state folder is read, and it is removed once read; anything else: none."""
+    raw = os.environ.pop(ADOPT_ENV, "")
+    if not raw:
+        return [], False
+    from pathlib import Path
+    try:
+        path = Path(raw)
+        state = core.home().state.resolve()
+        if not _ADOPT_NAME.fullmatch(path.name) or path.resolve().parent != state or path.is_symlink():
+            core.log(f"mcp: adopt file refused ({path.name[:60]})")
+            return [], False
+        with path.open("rb") as handle:
+            data = handle.read(ADOPT_MAX_BYTES + 1)
+        with contextlib.suppress(OSError):
+            path.unlink()
+    except OSError as exc:
+        core.log(f"mcp: adopt file not read ({exc.__class__.__name__})")
+        return [], False
+    if len(data) > ADOPT_MAX_BYTES:
+        return [], False
+    lines = data.split(b"\n")
+    if not lines or lines[0].strip() != b"theodore-adopt 1":
+        return [], False
+    messages: list[tuple[bool, bytes]] = []
+    listed = False
+    for line in lines[1:]:
+        kind, _, rest = line.rstrip(b"\r").partition(b" ")
+        if kind == b"listed":
+            listed = rest.strip() == b"1"
+        elif kind in (b"init", b"msg") and rest.strip():
+            messages.append((kind == b"init", rest))
+    return messages, listed
+
+
+def _receive(relay: Relay, line: bytes, answered: bool = False) -> None:
+    """One line of the host's input (or one the responder passed on)."""
+    line = line.strip()
+    if not line:
+        return
+    try:
+        message = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        relay.write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+        return
+    for item in (message if isinstance(message, list) else [message]):
+        if isinstance(item, dict):
+            try:
+                relay.handle(item, answered=answered and item.get("method") == "initialize")
+            except Exception as exc:  # noqa: BLE001  one message never ends the relay
+                core.log(f"mcp: {exc.__class__.__name__}: {exc}")
+                if "id" in item and item.get("method"):
+                    relay.write({"jsonrpc": "2.0", "id": item.get("id"), "result": _text(
+                        core.internal(f"{exc.__class__.__name__}: {exc}").render(), error=True)})
+        else:
+            relay.write({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
+
+
 def serve(stdin=None, stdout=None, blocked=None, for_host: str | None = None, plugin_root: str | None = None) -> int:
     """Read JSON-RPC messages until the input ends. Our standard output carries only protocol messages."""
     global BLOCKED, FOR, FOR_HOST, PLUGIN_ROOT
@@ -817,27 +913,16 @@ def serve(stdin=None, stdout=None, blocked=None, for_host: str | None = None, pl
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text(str(os.getpid()), encoding="utf-8")
     relay = Relay(out, core.home().root)
+    adopted, listed = adopted_messages()
     try:
+        if adopted:
+            core.log(f"mcp: took over from the first-start responder ({len(adopted)} message(s), list {'answered' if listed else 'not asked'})")
+        if listed:                      # the host holds the static list: names that come later are a change
+            relay.listed_once = True
+        for answered, line in adopted:
+            _receive(relay, line, answered)
         for line in raw_in:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError):
-                relay.write({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
-                continue
-            for item in (message if isinstance(message, list) else [message]):
-                if isinstance(item, dict):
-                    try:
-                        relay.handle(item)
-                    except Exception as exc:  # noqa: BLE001  one message never ends the relay
-                        core.log(f"mcp: {exc.__class__.__name__}: {exc}")
-                        if "id" in item and item.get("method"):
-                            relay.write({"jsonrpc": "2.0", "id": item.get("id"), "result": _text(
-                                core.internal(f"{exc.__class__.__name__}: {exc}").render(), error=True)})
-                else:
-                    relay.write({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
+            _receive(relay, line)
     finally:
         relay.close()
         if marker:

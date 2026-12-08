@@ -1861,8 +1861,11 @@ def _update_plugins(job: Job) -> None:
     state = install.update_state()
     latest = str(state.get("plugin_latest") or "")
     attempt = state.get("plugin_update") or {}
-    retry = dict(attempt.get("retry") or {}) if attempt.get("version") == latest else {}
-    results = dict(attempt.get("hosts") or {}) if attempt.get("version") == latest else {}
+    # Carried over only from this client's own attempt at this version: an older client's "updated" may be an exit 0
+    # that changed nothing, and its retry times would hold this client's job back.
+    ours = attempt.get("version") == latest and attempt.get("client") == __version__
+    retry = dict(attempt.get("retry") or {}) if ours else {}
+    results = dict(attempt.get("hosts") or {}) if ours else {}
     results.pop("launcher", None)
     record = _host_commands._host_record()
     now = int(core.now())
@@ -1906,7 +1909,28 @@ def _update_plugins(job: Job) -> None:
         except Status as status:
             result("theodore", f"its copy could not be refreshed: {status.summary}"[:200])
 
-    if claude_version is None:
+    # Claude Code with no copy from Theodore's marketplace but an older one synced from the person's Claude account
+    # (8 Dec: a Windows Code tab on 0.5.13 so, while 0.5.32 was current): `claude plugin update` cannot reach that copy
+    # and claude.ai brings it up to date only when its marketplace syncs. Theodore installs its own copy, as the set-up
+    # does, which Claude Code loads in place of the synced one (an installed marketplace plugin outranks a synced one of
+    # the same name: code.claude.com/docs/en/plugins/loading.md, "Name conflicts") and the job keeps current from then
+    # on; the synced copy is turned off (_claude_code_one_copy). Not where Theodore's own copy was there once and is
+    # gone (the person took it out) or Theodore was unregistered: the notice names claude.ai's step there.
+    synced = _host_commands._claude_synced_version(claude) if claude and claude_version is None else None
+    if synced and latest and install._newer(latest, synced) and "claude_registered" not in record \
+            and not _host_commands._hosts_unregistered_path().exists():
+        if due("claude-code"):
+            job.progress("installing Theodore's own copy in Claude Code beside the account's")
+            line = _host_commands._claude_install(claude, record, core.config(), plugin, copy_skills=False)
+            _host_commands._save_host_record(record)
+            _host_commands._claude_code_one_copy()
+            installed = _host_commands._claude_plugin_version(claude)
+            if installed and not install._newer(latest, installed):
+                result("claude-code", "updated")
+            else:
+                result("claude-code", f"its copy synced from claude.ai is {synced}, and Theodore's own could not be added "
+                                      f"({line.removeprefix('claude-code: ')})"[:300])
+    elif claude_version is None:
         results.pop("claude-code", None)
         retry.pop("claude-code", None)
     elif latest and claude_version and not install._newer(latest, claude_version):
@@ -1948,7 +1972,7 @@ def _update_plugins(job: Job) -> None:
     finished = int(core.now())
     hosts = {k: results[k] for k in ("claude-code", "codex") if k in results}
     ok = bool(hosts) and all(v in ("current", "updated") for v in hosts.values())
-    install.save_update_state(plugin_update={**attempt, "version": latest, "ok": ok, "hosts": results, "retry": retry,
+    install.save_update_state(plugin_update={**attempt, "version": latest, "client": __version__, "ok": ok, "hosts": results, "retry": retry,
                                              "finished": finished, "next_check": min((r["at"] for r in retry.values()),
                                                                                      default=finished + install.DAY)})
     if updated:
@@ -1992,6 +2016,26 @@ def engine_update_job() -> int:
         return 78
 
 
+def _check_in_the_new_client(version_: str) -> None:
+    """After a switch, the new client's own update check, started now: the check that brought it leaves the plugin
+    update and the packs to it (install.client_switch_ahead), so they follow in the same session rather than at the
+    next command. It waits for that check to end (one check at a time); still running, the next entry point starts it
+    (the new client finds the check due: _checked_by_another_client). Never raises."""
+    try:
+        home = core.home()
+        target = home.client / version_
+        python = home.runtime_python()
+        if version_ == __version__ or core.read_text(home.client / "current.txt") != version_:
+            return                          # not switched (a pin, a floor, a newer document): nothing new to start
+        if python is None or not python.is_file() or not (target / "__main__.py").is_file():
+            return
+        check = Job(install.UPDATE_CHECK_JOB)
+        if check.wait(30):
+            check.spawn(["update", "--check-job"], client_dir=target, python=python)
+    except Exception as exc:  # noqa: BLE001  the next entry point checks anyway
+        core.log(f"client update: the new client's check not started ({exc.__class__.__name__}: {exc})")
+
+
 def client_update_job(version_: str, sha256: str, runtime_id: str | None = None, issued: str | None = None) -> int:
     job = Job("client-update")
     job.begin("client")
@@ -2000,6 +2044,7 @@ def client_update_job(version_: str, sha256: str, runtime_id: str | None = None,
             install.update_client(version_, sha256, runtime_id or None, float(issued) if issued else None, job=job)
             refresh_stable_launcher()       # the plugin that called may carry a newer launcher than <home>/bin's
         job.finish()
+        _check_in_the_new_client(version_)
         return 0
     except Exception as exc:
         job.fail(getattr(exc, "cause", None) or getattr(exc, "name", "INTERNAL"), str(getattr(exc, "summary", exc)))

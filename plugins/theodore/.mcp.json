@@ -6,7 +6,8 @@
         "mcp",
         "--plugin-root",
         "${CLAUDE_PLUGIN_ROOT}"
-      ]
+      ],
+      "alwaysLoad": true
     }
   }
 }

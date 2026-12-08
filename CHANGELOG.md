@@ -1,5 +1,31 @@
 # Changes
 
+## 0.5.34
+
+- Plugin added alone: the line in Claude Code's instructions is written when the server first starts, once.
+- After the client updates itself, the plugin update runs again under the new client at once: an update started by
+  an older client no longer leaves Claude Code's copy of the plugin on an old version for up to a day, nor keeps
+  quiet that it could not be updated.
+- An update check that hands over to a newer client leaves the plugin update and the asset packs to that client, which
+  starts them at once: the older client no longer runs them beside the new one (a packs job that failed on Windows).
+- Theodore's two skills say what they deliver: the slides skill is the user's choice for every presentation, deck or
+  set of slides, in any format, and delivers an editable PowerPoint file; the design skill is the method for those decks.
+- The line Theodore writes in your assistants' instructions also covers any work on an existing .pptx file (reading,
+  editing, reviewing or redesigning it); an existing install gets the new line at its next Theodore command.
+- A copy of the plugin synced from claude.ai that is out of date is replaced by Theodore's own copy in Claude Code, and
+  the update notice gives claude.ai's own update step instead of a command that cannot work there.
+- The welcome in the Claude app's chats offers the sentence that has Claude use Theodore for every presentation.
+- A chat's Theodore commands no longer wait without end behind one that is stuck: they answer that Theodore is busy, and a
+  command that is lost says where the engine was and how it ended.
+
+## 0.5.33
+
+(0.5.33 was never released on its own; it ships inside 0.5.34.)
+
+- On a new computer, Theodore answers Claude Code, Codex and the app at once while it sets itself up, so the first
+  request already sees it; a tool called before set-up is done gets a short status instead of waiting.
+- On Windows, setting up opens no terminal window.
+
 ## 0.5.32
 
 - Codex: the welcome and the set-up questions come in one message, and Codex waits for the answers before it builds.
