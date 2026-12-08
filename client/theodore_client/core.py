@@ -1778,13 +1778,14 @@ class Job:
         with contextlib.suppress(OSError):
             self.path.unlink()
 
-    def spawn(self, argv: list[str]) -> None:
-        """Start `theodore <argv>` detached from this process (it outlives the assistant's tool call)."""
+    def spawn(self, argv: list[str], *, client_dir: Path | None = None, python: Path | None = None) -> None:
+        """Start `theodore <argv>` detached from this process (it outlives the assistant's tool call): in this client's
+        code, or in the client of `client_dir` with the runtime's `python` (the client just switched to)."""
         home().ensure()
         run_id = str(time.time_ns())
         starting = {"pid": 0, "phase": "starting", "percent": 0, "started": int(time.time()), "run_id": run_id}
-        client_dir = Path(__file__).resolve().parent.parent
-        command = [sys.executable, "-I", str(client_dir), *argv]
+        client_dir = client_dir or Path(__file__).resolve().parent.parent
+        command = [str(python or sys.executable), "-I", str(client_dir), *argv]
         kwargs: dict = {"stdin": subprocess.DEVNULL, "env": {**os.environ, JOB_ENV: self.name, JOB_RUN_ENV: run_id},
                         "cwd": str(home().root)}
         # Publish the process identity before the child can begin, progress, or finish the record.

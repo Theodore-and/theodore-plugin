@@ -1239,11 +1239,23 @@ def _newer(a: str, b: str) -> bool:
 PLUGIN_RETRY_S = (3600, 6 * 3600, DAY)
 
 
+def plugin_attempt_by_older_client(attempt: dict) -> bool:
+    """The recorded plugin attempt was made by an older client than this one (none named: a client up to 0.5.32, which
+    kept no such record). Its results and its retry time are that client's: the job it started ran that client's code,
+    so a client switch makes the job due at once (8 Dec: a Windows user's Claude Code stayed on plugin 0.5.27 under
+    client 0.5.31; the check that brought client 0.5.31 had started the plugin job in client 0.5.27, which skipped
+    Claude Code or took `claude plugin update`'s exit 0 as an update, then held the next try a day away). Older only,
+    as for the channel check: a newer client's attempt is never redone by an old one still draining."""
+    by = str(attempt.get("client") or "")
+    return not core._SEMVER.match(by) or core.version_key(by) < core.version_key(__version__)
+
+
 def plugin_update_due(state: dict) -> bool:
     latest = str(state.get("plugin_latest") or "")
     attempt = state.get("plugin_update") or {}
     return core._SEMVER.fullmatch(latest) is not None and (
-        attempt.get("version") != latest or core.now() >= float(attempt.get("next_check") or 0))
+        attempt.get("version") != latest or plugin_attempt_by_older_client(attempt)
+        or core.now() >= float(attempt.get("next_check") or 0))
 
 
 def start_plugin_update() -> bool:
@@ -1259,11 +1271,13 @@ def start_plugin_update() -> bool:
             observe_update_jobs()
             latest = state["plugin_latest"]
             attempt = state.get("plugin_update") or {}
-            if attempt.get("version") != latest:
-                attempt = {}
+            if attempt.get("version") != latest or attempt.get("client") != __version__:
+                attempt = {}            # another version's, or another client's: its results and retries are not this job's
             now = int(core.now())
-            # A job that is killed before it can schedule a retry gets a one-hour retry as well.
-            save_update_state(plugin_update={**attempt, "version": latest, "started": now, "next_check": now + PLUGIN_RETRY_S[0]})
+            # A job that is killed before it can schedule a retry gets a one-hour retry as well (by this client: it
+            # does not make the job due again at every tick).
+            save_update_state(plugin_update={**attempt, "version": latest, "client": __version__, "started": now,
+                                             "next_check": now + PLUGIN_RETRY_S[0]})
             job.spawn(["update", "--plugin-job"])
         return True
     except Exception as exc:
@@ -1299,7 +1313,9 @@ def plugin_notice(daily: bool) -> str | None:
             return None
         done = state.get("plugin_update") or {}
         host = core.host_name()
-        reached = (done.get("hosts") or {}).get(host)
+        # An older client's result is not this one's (its "updated" may be an exit 0 that changed nothing): the job
+        # runs again under this client first, and its result decides.
+        reached = None if plugin_attempt_by_older_client(done) else (done.get("hosts") or {}).get(host)
         if done.get("version") == latest and reached in ("updated", "current"):
             return None                                   # the new files are there: they load at the next session
         if done.get("version") == latest and Job("plugin-update").alive():
@@ -1565,11 +1581,29 @@ def _record_channel_check(manifest: dict, attempt: dict, timeout: float) -> bool
         return False
     try:
         refresh_plugin_latest(timeout)
-        start_plugin_update()
+        if not client_switch_ahead(manifest):
+            start_plugin_update()       # else the new client starts it at its own first check, in its own code
     finally:
         enforce_restrictions(rules=rules)   # engine replacement, when possible, is decided below
         enforce_restrictions()             # include restrictions recorded during the plugin check
     return True
+
+
+def client_switch_ahead(manifest: dict) -> bool:
+    """This check is about to hand over to a newer client: the background jobs (the plugin update, the packs) are left to
+    that client, which checks at once by any entry point (_checked_by_another_client). A job started here would run this
+    client's code beside the new client's, by locks it does not know (8 Dec, TR-NZM0AE and TR-2WVX89: client 0.5.13,
+    started by plugin 0.5.32 before its own switch, ran its packs job beside client 0.5.32's and failed with WinError 3;
+    the plugin job for a release ran in the client before it, which left Claude Code's copy behind). Not while the
+    switch keeps failing (a client-update failure within a day): then this client goes on doing the work itself."""
+    client = manifest.get("client") or {}
+    version = str(client.get("version") or "")
+    if not (client.get("sha256") and core._SEMVER.match(version) and core.version_key(version) > core.version_key(__version__)):
+        return False
+    if below_pin(version, client):
+        return False
+    return not any(f.get("source") == "client-update" and core.now() - float(f.get("at") or 0) < DAY
+                   for f in update_state().get("failures") or [] if isinstance(f, dict))
 
 
 def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = UPDATE_CHECK_TIMEOUT_S) -> dict | None:
@@ -1662,7 +1696,10 @@ def check_updates(*, force: bool = False, wait: float = 15.0, timeout: float = U
             Job("client-update").wait(60)
             raise Status("RETRY", "the Theodore client was updated and must restart.", "run the same command again now.",
                          "Theodore updated itself; I am continuing.")
-    start_packs_job(manifest.get("packs") or [])
+    if client_switch_ahead(manifest):
+        remember_published_packs(manifest.get("packs") or [])     # the new client fetches them, at its first check
+    else:
+        start_packs_job(manifest.get("packs") or [])
     target = engine.get("version")
     issued = _manifest_time(manifest.get("server_time"))
     # Decide and act under one hold of the update lock: the floor read and cleared, the restrictions compared and the
