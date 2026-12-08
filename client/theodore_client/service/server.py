@@ -37,6 +37,7 @@ API_FRESH_S = 60.0                # a session opening later than this after them
 HANDOVER_CAP_S = 900.0             # a hand-over waits for calls in flight at most this long (a stuck call)
 LOG_MAX = 1 << 20
 HANDOVER_ENV = "THEODORE_HANDOVER_FROM"      # set in the successor a hand-over starts: the old service's pid
+HANDOVER_START_WAIT_S = 15.0                 # the successor's start: within the 15 s others wait for the start lock
 
 
 def system_folder(folder: str) -> bool:
@@ -565,7 +566,11 @@ class Service:
             endpoint.remove_service_json(self.home, self.pid)
             if self.sessions.relays():
                 try:
-                    endpoint.ensure(self.home, start=True, env={**os.environ, HANDOVER_ENV: str(self.pid)})[1].close()
+                    # A successor's first start on a fresh Windows disk took ~10 s (rig 2, 8 Dec 2026: Defender scans
+                    # the new client) against the 5 s a command waits; a hand-over waits up to the 15 s a command
+                    # waits for the start lock.
+                    endpoint.ensure(self.home, start=True, wait=HANDOVER_START_WAIT_S,
+                                    env={**os.environ, HANDOVER_ENV: str(self.pid)})[1].close()
                 except Exception as exc:  # noqa: BLE001  the clients start one themselves when they reconnect
                     self.log(f"hand-over: successor not started ({exc})")
             self.broadcast({"t": "notify", "method": "theodore/reconnect", "params": {"reason": "update"}})
