@@ -2606,8 +2606,13 @@ def install_git(job: Job | None = None) -> Path:
     partial.mkdir(parents=True)
     if job:
         job.progress("unpacking Git Bash")
-    try:       # a 7-Zip self-extractor: -y answers yes, -o names the folder; no window
-        subprocess.run([str(archive), "-y", f"-o{partial}"], check=True, capture_output=True, timeout=900,
+    # A 7-Zip self-extractor (7zsfxmm): -y answers yes, -gm2 shows no extraction dialog, -nr unpacks only, -o names
+    # the folder. Left to itself it then runs its RunProgram, git-bash.exe --needs-console --hide post-install.bat: a
+    # new console (CREATE_NEW_CONSOLE) only asked to hide, which Windows Terminal shows where it is the default
+    # terminal (a Windows 11 install, 8 Dec 2026: terminals opened one after another during set-up). So -nr, and
+    # post-install.bat is run below by cmd in this job's hidden console.
+    try:
+        subprocess.run([str(archive), "-y", "-gm2", "-nr", f"-o{partial}"], check=True, capture_output=True, timeout=900,
                        stdin=subprocess.DEVNULL, creationflags=0x08000000 if IS_WINDOWS else 0)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         core.remove_tree(partial)
@@ -2615,11 +2620,29 @@ def install_git(job: Job | None = None) -> Path:
     if not (partial / "bin" / "bash.exe").is_file():
         core.remove_tree(partial)
         raise api.setup_failed("DISK", "Git Bash (PortableGit) was unpacked but bin\\bash.exe is missing")
+    _git_post_install(partial)
     core.write_atomic(partial / ".version", pin["version"] + "\n", 0o644)
     core.remove_tree(target)
     os.rename(partial, target)
     core.remove_tree(archive)
     return target / "bin" / "bash.exe"
+
+
+def _git_post_install(folder: Path) -> None:
+    """PortableGit's own post-install.bat (its /etc/post-install scripts, then it deletes itself), which its extractor
+    would have run in a console of its own: here cmd runs it in this process's console, hidden (CREATE_NO_WINDOW), with
+    its output captured. Git Bash works without it, so a failure is logged and the install goes on."""
+    script = folder / "post-install.bat"
+    if not IS_WINDOWS or not script.is_file():
+        return
+    cmd = (os.environ.get("SystemRoot") or r"C:\Windows").rstrip("\\/") + r"\System32\cmd.exe"
+    try:
+        done = subprocess.run([cmd, "/d", "/c", str(script)], capture_output=True, timeout=300, stdin=subprocess.DEVNULL,
+                              cwd=str(folder), creationflags=core.CREATE_NO_WINDOW)
+        if done.returncode != 0:
+            core.log(f"git: post-install.bat ended with {done.returncode}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        core.log(f"git: post-install.bat not run ({exc.__class__.__name__})")
 
 
 def powerpoint_registered() -> bool:

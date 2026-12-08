@@ -401,6 +401,18 @@ class NoWindowStarts(unittest.TestCase):
             if path.suffix == ".py":
                 self.assertTrue("os.startfile" not in text or name == "account.py", f"{path}: os.startfile")
 
+    def test_a_self_extractor_only_unpacks(self):
+        """PortableGit's self-extractor runs git-bash.exe in a new console after unpacking (its RunProgram), which
+        Windows Terminal shows: every call of a self-extractor (-y with -o<folder>) unpacks only (-nr), silently (-gm2)."""
+        found = 0
+        for path in sorted((support.ROOT / "client" / "theodore_client").rglob("*.py")):
+            text = self.code(path)
+            for match in re.finditer(r'\[[^\]\n]*"-y"[^\]\n]*f"-o\{', text):
+                found += 1
+                self.assertIn('"-nr"', match.group(0), f"{path}: a self-extractor that runs its RunProgram")
+                self.assertIn('"-gm2"', match.group(0), f"{path}: a self-extractor with its dialog")
+        self.assertGreaterEqual(found, 1)
+
     def test_the_guard_catches_a_hidden_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             sample = Path(tmp) / "x.cmd"

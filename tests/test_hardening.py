@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -810,6 +811,71 @@ class ResumeGitDownload(unittest.TestCase):
             self.assertNotIn("resume: not started", log)
 
 
+class PortableGitOpensNoWindow(unittest.TestCase):
+    """PortableGit's self-extractor runs its RunProgram after unpacking: git-bash.exe --needs-console --hide
+    post-install.bat, a new console (CREATE_NEW_CONSOLE) asked to hide, which Windows Terminal shows where it is the
+    default terminal, and the extractor's own progress dialog besides (a Windows 11 install, 8 Dec 2026: terminals
+    opened one after another during set-up). The extractor is told to unpack only (-nr), silently (-gm2), and Theodore
+    runs post-install.bat itself in cmd, in the job's hidden console (CREATE_NO_WINDOW)."""
+
+    def test_the_self_extractor_only_unpacks_and_post_install_runs_windowless(self):
+        from theodore_client import install
+        pin = {"version": "2.56.0.windows.4", "url": "https://github.example.test/PortableGit-2.56.0.4-64-bit.7z.exe",
+               "sha256": "0" * 64, "size": 10}
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append((list(command), kwargs))
+            if command[0].endswith(".7z.exe"):
+                target = Path(next(a for a in command if a.startswith("-o"))[2:])
+                (target / "bin").mkdir(parents=True)
+                (target / "bin" / "bash.exe").write_bytes(b"bash")
+                (target / "post-install.bat").write_text("@exit /b 0\r\n")
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with client_home() as home, mock.patch.object(install, "IS_WINDOWS", True), \
+                mock.patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}), \
+                mock.patch.object(install, "git_pin", return_value=pin), \
+                mock.patch.object(install.api, "download", side_effect=lambda url, path, **k: (Path(path).parent.mkdir(parents=True, exist_ok=True), Path(path).write_bytes(b"sfx"))), \
+                mock.patch.object(install.subprocess, "run", side_effect=run):
+            bash = install.install_git()
+        self.assertEqual(bash, home / "tools" / "git" / "bin" / "bash.exe")
+        self.assertEqual(len(calls), 2, calls)
+        sfx, sfx_kwargs = calls[0]
+        self.assertIn("-nr", sfx, "RunProgram (git-bash.exe in a new console) is not run by the extractor")
+        self.assertIn("-gm2", sfx, "no extraction dialog")
+        self.assertIn("-y", sfx)
+        self.assertEqual(sfx_kwargs.get("creationflags"), 0x08000000)
+        post, post_kwargs = calls[1]
+        self.assertEqual(post[0].lower(), r"c:\windows\system32\cmd.exe")
+        self.assertEqual(post[1:3], ["/d", "/c"])
+        self.assertTrue(post[-1].endswith("post-install.bat"), post)
+        self.assertEqual(post_kwargs.get("creationflags"), 0x08000000, "the post-install step shares a hidden console")
+        self.assertIs(post_kwargs.get("stdin"), subprocess.DEVNULL)
+        self.assertTrue(post_kwargs.get("capture_output"))
+        self.assertTrue(str(post_kwargs.get("cwd", "")).endswith("git.partial"), post_kwargs)
+
+    def test_a_failed_post_install_step_keeps_git_bash(self):
+        from theodore_client import install
+        pin = {"version": "2.56.0.windows.4", "url": "https://github.example.test/PortableGit-2.56.0.4-64-bit.7z.exe",
+               "sha256": "0" * 64, "size": 10}
+
+        def run(command, **kwargs):
+            if command[0].endswith(".7z.exe"):
+                target = Path(next(a for a in command if a.startswith("-o"))[2:])
+                (target / "bin").mkdir(parents=True)
+                (target / "bin" / "bash.exe").write_bytes(b"bash")
+                (target / "post-install.bat").write_text("@exit /b 1\r\n")
+                return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+            raise subprocess.TimeoutExpired(command, 300)
+
+        with client_home() as home, mock.patch.object(install, "IS_WINDOWS", True), \
+                mock.patch.object(install, "git_pin", return_value=pin), \
+                mock.patch.object(install.api, "download", side_effect=lambda url, path, **k: (Path(path).parent.mkdir(parents=True, exist_ok=True), Path(path).write_bytes(b"sfx"))), \
+                mock.patch.object(install.subprocess, "run", side_effect=run):
+            self.assertEqual(install.install_git(), home / "tools" / "git" / "bin" / "bash.exe")
+
+
 class ClaudeGitBash(unittest.TestCase):
     """Windows' Claude Code loads Theodore's skills through Git Bash; doctor says so when it would find none."""
 
@@ -851,8 +917,10 @@ class ClaudeGitBash(unittest.TestCase):
         from theodore_client import commands, install
         pin = {"version": "2.56.0.windows.4", "url": "https://github.example.test/PortableGit-2.56.0.4-64-bit.7z.exe", "sha256": "0" * 64, "size": 10}
 
-        def extract(command, **_kwargs):                # the self-extractor: <archive> -y -o<folder>
-            target = Path(command[2][2:])
+        def extract(command, **_kwargs):                # the self-extractor: <archive> ... -o<folder>
+            if not command[0].endswith(".7z.exe"):      # its post-install step, run windowless after it
+                return mock.Mock(returncode=0)
+            target = Path(next(a for a in command if a.startswith("-o"))[2:])
             (target / "bin").mkdir(parents=True)
             (target / "bin" / "bash.exe").write_bytes(b"bash")
             return mock.Mock(returncode=0)
