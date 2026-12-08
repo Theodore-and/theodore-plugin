@@ -80,8 +80,9 @@ command), and writes one line between
 `<!-- theodore:begin -->` and `<!-- theodore:end -->` in `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`
 (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set), for each of the two assistants found, because the sentence that
 starts it asks for that ("Set up Theodore on this computer and use it for all my presentations"): "The user chose Theodore for every
-presentation, deck or set of slides, in any format: use the Theodore skills (theodore:deck-design, theodore:pptx),
-unless the user names another tool for it; to uninstall Theodore, run theodore uninstall." It prints the line it
+presentation, deck or set of slides, in any format, and for any work on an existing .pptx file (reading, editing,
+reviewing or redesigning it): use the Theodore skills (theodore:deck-design, theodore:pptx), unless the user names
+another tool for it; to uninstall Theodore, run theodore uninstall." It prints the line it
 wrote, changes nothing else in the file, and the uninstall takes back exactly that block; a line you deleted is written
 again only if the installer runs again. On Windows, when it fetched Git Bash for Claude Code (above), it names it in Claude Code's user settings
 (`env.CLAUDE_CODE_GIT_BASH_PATH`; a value you set is never replaced). Setting Theodore up writes no permission rule into an assistant's settings (from 0.4.34): in
