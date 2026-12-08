@@ -231,7 +231,8 @@ class Platform(PlatformCase):
         text = log.read_text(errors="replace")
         self.assertIn("session ended during a hand-over with 1 call(s) running: they finish", text)
         self.assertNotIn("running: cancelled", text)
-        self.assertTrue(self.gone(record["pid"], 30), "the old service left once its call had ended")
+        self.assertTrue(self.gone(record["pid"], 30),
+                        f"the old service left once its call had ended; its log:\n{self.log_of(record['pid'])}")
         self.assertNotIn("still running after its session ended", log.read_text(errors="replace"))
 
     def test_the_relay_and_the_lifecycle(self):
