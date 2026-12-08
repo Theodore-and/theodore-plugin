@@ -194,6 +194,15 @@ class Endpoint(ServiceCase):
         time.sleep(0.3)
         self.assertEqual(got.frames["d1"][-1]["code"], "BAD_CALL")
 
+    def test_a_service_that_comes_up_clears_the_start_failed_mark(self):
+        # A start that came up after its starter stopped waiting (rig 2, 8 Dec 2026): the mark it left would stop the
+        # next hand-over from starting a successor for ten minutes.
+        run = self.box.home / "state" / "run"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "start-failed").write_text(str(int(time.time())))
+        self.service()
+        self.assertFalse((run / "start-failed").exists())
+
 
 class Pool(ServiceCase):
     def test_warm_worker_env_overlay_and_out_of_order(self):
