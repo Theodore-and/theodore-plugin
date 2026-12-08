@@ -1,0 +1,324 @@
+# Theodore's first-start responder for Windows (Windows PowerShell 5.1): the plugin's MCP server while Theodore is not
+# set up on this computer. The same contract as first-start.sh beside it, which says why it exists; read that first.
+#
+# Run only by theodore.cmd beside it, in its `mcp` branch, as in-memory command text (never as a script file, so no
+# execution policy applies, and a .txt that nothing runs by a double-click):
+#   powershell.exe -NoLogo -NoProfile -NonInteractive -InputFormat None -Command "...[ScriptBlock]::Create(...)..."
+# -InputFormat None: PowerShell itself reads nothing of the host's input (without it, it waits for the input to end).
+# Inputs, from the environment theodore.cmd sets: THEODORE_FS_DIR (this folder), THEODORE_FS_HOME (Theodore's folder),
+# THEODORE_FS_LAUNCHER (theodore.cmd, for its own `setup`), THEODORE_FS_ADOPT (the hand-over file), THEODORE_FS_FOR
+# (the word after --for, when one follows).
+# Exit: 0 the input ended; 10 hand over (THEODORE_MCP_ADOPT); 11 nothing read, nothing served (theodore.cmd's own path,
+# as before: also a constrained language mode, which stops this text before it reads anything); 12 hand over a session
+# whose messages were read but whose answers this text could not finish (theodore.cmd's own path, then the client).
+#
+# Trust: it reads only its standard input, one byte at a time (so the client reads on from where it stopped), and the
+# files above. Nothing it reads is evaluated or used as a command or a path: a message is parsed by .NET's
+# JavaScriptSerializer into data, a line over 1 MiB is refused (the rest of it is read and dropped), and only the id is
+# ever written back, serialised again as the client's server writes it. Answers are UTF-8 without a BOM, one a line.
+
+$ErrorActionPreference = 'Stop'
+$fsHome = $env:THEODORE_FS_HOME
+$fsDir = $env:THEODORE_FS_DIR
+$fsLauncher = $env:THEODORE_FS_LAUNCHER
+$fsAdopt = $env:THEODORE_FS_ADOPT
+$fsFor = [string]$env:THEODORE_FS_FOR
+$maxLine = 1048576
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$utf8Strict = New-Object System.Text.UTF8Encoding($false, $true)
+if (-not $fsHome -or -not $fsDir -or -not $fsLauncher -or -not $fsAdopt) { exit 11 }
+# Theodore's own entry in the Claude app (--for claude-desktop) depends on the app's account; a folder with a host
+# record may hold the person's choice about the instructions line: the client decides both.
+if ($fsFor -eq 'claude-desktop') { exit 11 }
+if (Test-Path -LiteralPath (Join-Path $fsHome 'state\host-settings.json')) { exit 11 }
+
+try {
+    $data = @{}
+    foreach ($line in [IO.File]::ReadAllLines((Join-Path $fsDir 'first-start.txt'), $utf8)) {
+        $cut = $line.IndexOf(' ')
+        if ($cut -gt 0 -and -not $line.StartsWith('#')) { $data[$line.Substring(0, $cut)] = $line.Substring($cut + 1) }
+    }
+    foreach ($key in 'protocols', 'init-code', 'init-chat', 'init-plain', 'init-codex', 'tools-plugin', 'tools-chat') {
+        if (-not $data.ContainsKey($key)) { exit 11 }
+    }
+    $conf = [IO.File]::ReadAllText((Join-Path $fsDir 'launcher.json'), $utf8)
+    $found = [regex]::Match($conf, '"stage1_client_version"\s*:\s*"([A-Za-z0-9.+-]+)"')
+    if (-not $found.Success) { exit 11 }
+    $version = $found.Groups[1].Value
+    Add-Type -AssemblyName System.Web.Extensions
+    $json = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $json.MaxJsonLength = 4 * $maxLine
+    $stdin = [Console]::OpenStandardInput(1)
+    $stdout = [Console]::OpenStandardOutput()
+    $started = (Get-Process -Id $PID).StartTime
+} catch {
+    exit 11
+}
+
+$logs = Join-Path $fsHome 'logs'
+function Write-FsLog([string]$text) {
+    try {
+        if (-not (Test-Path -LiteralPath $logs)) { $null = New-Item -ItemType Directory -Path $logs -Force }
+        $stamp = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        [IO.File]::AppendAllText((Join-Path $logs 'first-start.log'), "$stamp first-start[$PID]: $text`n", $utf8)
+    } catch { }
+}
+function Get-FsMs { [int]([DateTime]::Now - $started).TotalMilliseconds }
+
+function Write-FsAnswer([string]$text) {
+    $bytes = $utf8.GetBytes($text + "`n")
+    $stdout.Write($bytes, 0, $bytes.Length)
+    $stdout.Flush()
+}
+
+# One line of input as bytes, without its line feed; $null at the end of the input. $script:fsLong: it passed the cap.
+function Read-FsLine {
+    $script:fsLong = $false
+    $buffer = New-Object System.IO.MemoryStream
+    $one = New-Object byte[] 1
+    while ($true) {
+        $n = $stdin.Read($one, 0, 1)
+        if ($n -le 0) {
+            if ($buffer.Length -eq 0 -and -not $script:fsLong) { return $null }
+            break
+        }
+        if ($one[0] -eq 10) { break }
+        if ($buffer.Length -lt $maxLine + 1) { $buffer.WriteByte($one[0]) } else { $script:fsLong = $true }
+    }
+    if ($buffer.Length -gt $maxLine) { $script:fsLong = $true }
+    $bytes = $buffer.ToArray()
+    if ($bytes.Length -gt 0 -and $bytes[$bytes.Length - 1] -eq 13) { $bytes = $bytes[0..($bytes.Length - 2)] }
+    if ($bytes.Length -eq 0) { return ,([byte[]]@()) }
+    return ,([byte[]]$bytes)
+}
+
+# A JSON value written as the client's server writes it (json.dumps, ensure_ascii False, compact): the id only.
+function ConvertTo-FsJson($value) {
+    if ($null -eq $value) { return 'null' }
+    if ($value -is [bool]) { if ($value) { return 'true' } else { return 'false' } }
+    if ($value -is [string]) {
+        $out = New-Object System.Text.StringBuilder
+        $null = $out.Append('"')
+        foreach ($c in $value.ToCharArray()) {
+            switch ([int]$c) {
+                34 { $null = $out.Append('\"') }
+                92 { $null = $out.Append('\\') }
+                10 { $null = $out.Append('\n') }
+                13 { $null = $out.Append('\r') }
+                9 { $null = $out.Append('\t') }
+                8 { $null = $out.Append('\b') }
+                12 { $null = $out.Append('\f') }
+                default {
+                    if ([int]$c -lt 32) { $null = $out.Append(('\u{0:x4}' -f [int]$c)) } else { $null = $out.Append($c) }
+                }
+            }
+        }
+        $null = $out.Append('"')
+        return $out.ToString()
+    }
+    if ($value -is [int] -or $value -is [long] -or $value -is [decimal] -or $value -is [double]) {
+        return ([IFormattable]$value).ToString($null, [Globalization.CultureInfo]::InvariantCulture)
+    }
+    return 'null'
+}
+
+function Get-FsString($map, [string]$key) {
+    if ($map -is [System.Collections.Generic.IDictionary[string, object]] -and $map.ContainsKey($key) -and $map[$key] -is [string]) {
+        return [string]$map[$key]
+    }
+    return $null
+}
+
+function Test-FsReady {
+    try {
+        $rt = ([IO.File]::ReadAllText((Join-Path $fsHome 'runtime\current.txt'))).Trim()
+        $cv = ([IO.File]::ReadAllText((Join-Path $fsHome 'client\current.txt'))).Trim()
+        if (-not $rt -or -not $cv) { return $false }
+        return (Test-Path -LiteralPath (Join-Path $fsHome "runtime\$rt\python\python.exe")) -and
+               (Test-Path -LiteralPath (Join-Path $fsHome "client\$cv\__main__.py"))
+    } catch { return $false }
+}
+function Test-FsJobAlive { # the job keeps job.lock open, so a second writer is refused (theodore.cmd's :job_alive)
+    $lock = Join-Path $fsHome 'state\bootstrap\job.lock'
+    if (-not (Test-Path -LiteralPath $lock)) { return $false }
+    try { $f = [IO.File]::Open($lock, 'Append', 'Write', 'ReadWrite'); $f.Dispose(); return $false } catch { return $true }
+}
+
+$script:fsInit = $null          # the initialize line's bytes, once read
+$script:fsInitAnswered = $false
+$script:fsListed = $false
+$script:fsPending = $null
+
+function Exit-FsAdopt([int]$code) { # write the hand-over file (the messages read) and exit with code
+    try {
+        $file = New-Object System.IO.MemoryStream
+        $head = $utf8.GetBytes("theodore-adopt 1`nlisted " + $(if ($script:fsListed) { '1' } else { '0' }) + "`n")
+        $file.Write($head, 0, $head.Length)
+        if ($null -ne $script:fsInit) {
+            $kind = $utf8.GetBytes($(if ($script:fsInitAnswered) { 'init ' } else { 'msg ' }))
+            $file.Write($kind, 0, $kind.Length); $file.Write($script:fsInit, 0, $script:fsInit.Length); $file.WriteByte(10)
+        }
+        if ($null -ne $script:fsPending) {
+            $kind = $utf8.GetBytes('msg ')
+            $file.Write($kind, 0, $kind.Length); $file.Write($script:fsPending, 0, $script:fsPending.Length); $file.WriteByte(10)
+        }
+        [IO.File]::WriteAllBytes($fsAdopt + '.part', $file.ToArray())
+        Move-Item -LiteralPath ($fsAdopt + '.part') -Destination $fsAdopt -Force
+    } catch {
+        Write-FsLog 'the hand-over file could not be written'
+        exit 12
+    }
+    Write-FsLog "hand-over to the client after $(Get-FsMs) ms (exit $code)"
+    exit $code
+}
+
+$script:fsSetupStarted = $false
+function Start-FsSetup { # the launcher's own set-up, detached: ShellExecute passes on no handle of this session
+    if ($script:fsSetupStarted) { return }
+    $script:fsSetupStarted = $true
+    try {
+        $env:THEODORE_BOOTSTRAP_WAIT = '0'
+        Start-Process -WindowStyle Hidden -FilePath $fsLauncher -ArgumentList 'setup', '--wait', '1'
+    } catch { Write-FsLog "set-up not started: $($_.Exception.GetType().Name)" }
+}
+
+function Get-FsSetupStatus { # the launcher's three-line status of the set-up, at once (its job is already running)
+    $env:THEODORE_BOOTSTRAP_WAIT = '0'
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $info.Arguments = '/d /c ""' + $fsLauncher + '" setup --wait 1"'
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = $utf8
+    $info.StandardErrorEncoding = $utf8
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $process.StandardInput.Close()
+        $out = $process.StandardOutput.ReadToEndAsync()
+        $err = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(20000)) { $process.Kill(); return '' }
+        return ($out.Result + $err.Result)
+    } finally { $process.Dispose() }
+}
+
+$script:fsLastStatus = [DateTime]::MinValue
+function Invoke-FsToolCall($idText, [string]$tool) {
+    $budget = 25; $queued = 5
+    if ($env:THEODORE_FIRST_START_WAIT -match '^[0-9]{1,3}$') { $budget = [int]$env:THEODORE_FIRST_START_WAIT; $queued = 1 }   # tests
+    if (([DateTime]::Now - $script:fsLastStatus).TotalSeconds -le 1.5) { $budget = $queued }     # queued behind a call just answered
+    Start-FsSetup
+    $waited = 0
+    while (-not (Test-FsReady) -and $waited -lt $budget) {
+        if ((Test-Path -LiteralPath (Join-Path $fsHome 'state\bootstrap\failed')) -and -not (Test-FsJobAlive)) { break }
+        Start-Sleep -Seconds 1
+        $waited++
+    }
+    if (Test-FsReady) { Exit-FsAdopt 10 }
+    $status = ''
+    try { $status = Get-FsSetupStatus } catch { $status = '' }
+    if (Test-FsReady) { Exit-FsAdopt 10 }
+    $status = $status.Replace("`r`n", "`n").Trim().Replace('run the same command again', 'call the same Theodore tool again')
+    if (-not $status) {
+        $status = "THEODORE SETUP_IN_PROGRESS: Theodore is setting itself up on this computer.`nNEXT: call the same Theodore tool again in 20 seconds. Do not use another slide tool meanwhile.`nTELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
+    }
+    $text = ConvertTo-FsJson $status
+    Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + ',"result":{"content":[{"type":"text","text":' + $text + '}]}}')
+    $script:fsLastStatus = [DateTime]::Now
+    $first = $status.Split("`n")[0]
+    if ($first.Length -gt 120) { $first = $first.Substring(0, 120) }
+    Write-FsLog "tool $tool answered before set-up was ready, after $waited s: $first"
+}
+
+$tools = $data['tools-plugin']
+Write-FsLog "started (for $(if ($fsFor) { $fsFor } else { 'plugin' }))"
+try {
+    while ($true) {
+        $bytes = Read-FsLine
+        if ($null -eq $bytes) { break }
+        if ($script:fsLong) {
+            Write-FsAnswer '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"message too long"}}'
+            continue
+        }
+        try { $text = $utf8Strict.GetString($bytes) } catch { $text = $null }
+        if ($null -ne $text -and $text.Trim().Length -eq 0) { continue }       # blank: skipped, as by the client
+        $message = $null
+        if ($null -ne $text) { try { $message = $json.DeserializeObject($text) } catch { $message = $null; $text = $null } }
+        if ($null -eq $text) {
+            Write-FsAnswer '{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}'
+            continue
+        }
+        if (-not ($message -is [System.Collections.Generic.IDictionary[string, object]])) {
+            Write-FsAnswer '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}}'
+            continue
+        }
+        if (-not $message.ContainsKey('method') -or $null -eq $message['method']) { continue }    # not a request
+        $method = [string]$message['method']
+        $hasId = $message.ContainsKey('id')
+        $idText = 'null'
+        if ($hasId) { $idText = ConvertTo-FsJson $message['id'] }
+        $params = $null
+        if ($message.ContainsKey('params')) { $params = $message['params'] }
+        if ($method -eq 'initialize') {
+            $script:fsInit = $bytes
+            $info = $null
+            if ($params -is [System.Collections.Generic.IDictionary[string, object]] -and $params.ContainsKey('clientInfo')) { $info = $params['clientInfo'] }
+            $client = Get-FsString $info 'name'
+            if ($null -eq $client) { $client = '' }
+            if ($client.Length -gt 100) { $client = $client.Substring(0, 100) }
+            $lower = $client.ToLowerInvariant()
+            $app = $lower.StartsWith('local-agent-mode') -or ($lower.Contains('claude') -and -not $lower.StartsWith('claude-code'))
+            if ($fsFor -eq 'codex') {
+                if ($app) { Exit-FsAdopt 12 }        # the app's account decides (mcp._client_mode): the client answers
+                $template = $data['init-codex']; $tools = $data['tools-chat']
+            } elseif ($app) {
+                $template = $data['init-chat']; $tools = $data['tools-chat']
+            } elseif ($client -ceq 'claude-code') {
+                $template = $data['init-code']
+            } else {
+                $template = $data['init-plain']
+            }
+            $protocols = $data['protocols'].Split(' ')
+            $asked = Get-FsString $params 'protocolVersion'
+            $protocol = $protocols[0]
+            if ($null -ne $asked -and $protocols -ccontains $asked) { $protocol = $asked }
+            $answer = $template
+            foreach ($pair in @(@('@ID@', $idText), @('@PROTOCOL@', $protocol), @('@VERSION@', $version))) {
+                $at = $answer.IndexOf($pair[0], [StringComparison]::Ordinal)
+                $answer = $answer.Substring(0, $at) + $pair[1] + $answer.Substring($at + $pair[0].Length)
+            }
+            Write-FsAnswer $answer
+            $script:fsInitAnswered = $true
+            $safe = [regex]::Replace($client, '[^A-Za-z0-9._:/ -]', '')
+            if ($safe.Length -gt 60) { $safe = $safe.Substring(0, 60) }
+            Write-FsLog "initialize answered in $(Get-FsMs) ms after PowerShell started (client $safe, for $(if ($fsFor) { $fsFor } else { 'plugin' }))"
+            Start-FsSetup
+        } elseif ($method -eq 'ping') {
+            if ($hasId) { Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + ',"result":{}}') }
+        } elseif ($method -eq 'tools/list') {
+            if ($hasId) {
+                $at = $tools.IndexOf('@ID@', [StringComparison]::Ordinal)
+                Write-FsAnswer ($tools.Substring(0, $at) + $idText + $tools.Substring($at + 4))
+                $script:fsListed = $true
+            }
+        } elseif ($method -eq 'tools/call') {
+            if ($hasId) {
+                $script:fsPending = $bytes
+                $tool = Get-FsString $params 'name'
+                Invoke-FsToolCall $idText $(if ($tool) { [regex]::Replace($tool, '[^A-Za-z0-9_-]', '') } else { '?' })
+                $script:fsPending = $null
+            }
+        } elseif ($method.StartsWith('notifications/')) {
+        } elseif ($hasId) {
+            Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + ',"error":{"code":-32601,"message":' + (ConvertTo-FsJson ('method not found: ' + $method)) + '}}')
+        }
+    }
+} catch {
+    Write-FsLog "stopped: $($_.Exception.GetType().Name)"
+    if ($null -ne $script:fsInit -or $null -ne $script:fsPending) { Exit-FsAdopt 12 }
+    exit 12
+}
+Write-FsLog "input ended after $(Get-FsMs) ms"
+exit 0

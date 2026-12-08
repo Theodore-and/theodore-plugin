@@ -148,6 +148,7 @@ class FirstRun(LauncherCase):
         self.api.dl_delay = 12.0                        # the first part's downloads take about 25 s in all
         command = cmd_command(str(self.box.launcher), "mcp") if IS_WINDOWS else ["/bin/sh", str(self.box.launcher), "mcp"]
         env = {k: v for k, v in self.box.env.items() if k not in ("CLAUDE_CODE_ENTRYPOINT", "THEODORE_BOOTSTRAP_WAIT")}
+        env["THEODORE_FIRST_START"] = "0"           # the path before the first-start responder (test_first_start: the responder)
         proc = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 cwd=str(self.box.tmp))
         self.addCleanup(lambda: proc.poll() is None and proc.kill())

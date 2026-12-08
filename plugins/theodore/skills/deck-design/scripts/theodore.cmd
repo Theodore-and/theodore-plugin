@@ -230,12 +230,44 @@ call :check_ready
 if defined READY goto :run_client
 goto :progress_status
 
-rem The MCP server's standard output carries only the protocol: setup reports to standard error, then the server starts
-rem once the client is there.
+rem The MCP server answers at once (8 Dec 2026): first-start.ps1.txt beside this file, run as in-memory PowerShell text,
+rem answers initialize and tools/list from static data (first-start.txt), starts the set-up behind its first answer, and
+rem hands the session to the client once a tool is called and the runtime's first part is there: THEODORE_MCP_ADOPT
+rem names the messages it read, and the client reads on from the same input (PowerShell reads it one byte at a time).
+rem Before, the set-up ran first and a new computer's first answer came after 34 to 49 s, past Claude Code's 30.
+rem Without it (its files missing, no PowerShell, a constrained language mode or a policy that stops it, a folder with
+rem a host record, THEODORE_FIRST_START=0, or a case it leaves to the client) the path below serves as before.
+:mcp_not_ready
+if "%THEODORE_FIRST_START%"=="0" goto :mcp_legacy
+if not exist "%SELF_DIR%\first-start.ps1.txt" goto :mcp_legacy
+if not exist "%SELF_DIR%\first-start.txt" goto :mcp_legacy
+if exist "%HOME_DIR%\state\host-settings.json" goto :mcp_legacy
+set "PWSH=%SYS32%\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%PWSH%" goto :mcp_legacy
+if not exist "%HOME_DIR%\state" mkdir "%HOME_DIR%\state" 2>nul
+set "THEODORE_FS_DIR=%SELF_DIR%"
+set "THEODORE_FS_HOME=%HOME_DIR%"
+set "THEODORE_FS_LAUNCHER=%SELF%"
+set "THEODORE_FS_ADOPT=%HOME_DIR%\state\mcp-adopt-%RANDOM%%RANDOM%.txt"
+set "THEODORE_FS_FOR="
+call :fs_for %*
+"%PWSH%" -NoLogo -NoProfile -NonInteractive -InputFormat None -Command "$ErrorActionPreference='Stop'; if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 11 }; . ([ScriptBlock]::Create([IO.File]::ReadAllText([IO.Path]::Combine($env:THEODORE_FS_DIR, 'first-start.ps1.txt'))))"
+set "FS_RC=%ERRORLEVEL%"
+if "%FS_RC%"=="0" exit /b 0
+if "%FS_RC%"=="10" goto :mcp_adopt
+if "%FS_RC%"=="12" set "THEODORE_MCP_ADOPT=%THEODORE_FS_ADOPT%"
+goto :mcp_legacy
+:mcp_adopt
+set "THEODORE_MCP_ADOPT=%THEODORE_FS_ADOPT%"
+call :check_ready
+if defined READY goto :run_client
+exit /b 1
+rem The path before the responder: the MCP server's standard output carries only the protocol: setup reports to
+rem standard error, then the server starts once the client is there.
 rem Claude Code (it names itself in CLAUDE_CODE_ENTRYPOINT) gives a server about 30 s: the runtime's first part gets 20 s.
 rem The Claude app starts a Claude account's plugin server for its chats and Cowork without that variable and gives it
 rem 120 s (its 7.37095.0 code), and there nothing else sets Theodore up: the first part gets 80 s there.
-:mcp_not_ready
+:mcp_legacy
 if defined CLAUDE_CODE_ENTRYPOINT goto :mcp_setup_code
 if not defined THEODORE_BOOTSTRAP_WAIT set "THEODORE_BOOTSTRAP_WAIT=80"
 call "%%SELF%%" setup --wait 1 1>&2
@@ -245,6 +277,7 @@ call "%%SELF%%" setup --wait 20 1>&2
 :mcp_setup_done
 call :check_ready
 if defined READY goto :run_client
+if defined THEODORE_MCP_ADOPT del /f /q "%THEODORE_MCP_ADOPT%" >nul 2>&1
 exit /b 1
 
 :run_client
@@ -264,6 +297,16 @@ call exit /b %%ERRORLEVEL%%
 rem =====================================================================================================================
 rem Subroutines
 rem =====================================================================================================================
+
+:fs_for
+rem THEODORE_FS_FOR: the word after the first --for, as the client reads its arguments (none when --for is the last).
+if "%~1"=="" exit /b 0
+if "%~1"=="--for" goto :fs_for_found
+shift
+goto :fs_for
+:fs_for_found
+set "THEODORE_FS_FOR=%~2"
+exit /b 0
 
 :jget
 rem %1 key, %2 file. launcher.json is flat on purpose: one "key": value per line. Result in JV.

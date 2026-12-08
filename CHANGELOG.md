@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- A fresh computer's first deck request reaches Theodore: the plugin's server answers Claude Code, Codex and the app's
+  chats at once while set-up runs, instead of after up to 50 seconds, when the assistant had already chosen another
+  tool. A Theodore tool called during set-up says how long it still needs.
+- Plugin added alone: the line in Claude Code's instructions is written when the server first starts, once.
+
 ## 0.5.32
 
 - Codex: the welcome and the set-up questions come in one message, and Codex waits for the answers before it builds.

@@ -135,7 +135,7 @@ Outside that folder:
   to allow it.
 
 **The plugin alone.** Added with the Claude Code or Codex command only, without the installer, Theodore sets itself up
-at its first use, so that it works as it does after the sentence: the line in `CLAUDE.md` and `AGENTS.md` (its skills
+at its first use (and when its server first starts), so that it works as it does after the sentence: the line in `CLAUDE.md` and `AGENTS.md` (its skills
 carry their own permissions, as above). It does not register the plugin in your other assistants or add the Claude
 Desktop entry; `theodore hosts register` does. A line you delete is not written again. (Versions 0.4.18 to 0.4.20 left all of this to the installer; 0.4.21 does it again.)
 

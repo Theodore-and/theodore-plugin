@@ -782,7 +782,12 @@ class HostLimits(unittest.TestCase):
             self.assertIn(". ([ScriptBlock]::Create($env:PX_CODE))", runner, path.name)
             self.assertNotRegex(runner, r"(?i)\$env:WORK|-ExecutionPolicy\b", path.name)
             self.assertNotRegex(batch, r"(?i)(?<!\S)-File\b", path.name)
-            self.assertNotRegex(before + after, r"(?i)\.ps1", path.name)
+            # The one other PowerShell text, the first-start responder, is a .txt read as command text too (test_first_start).
+            rest = (before + after).replace("first-start.ps1.txt", "first-start text")
+            self.assertNotRegex(rest, r"(?i)\.ps1", path.name)
+            if "first-start.ps1.txt" in before:
+                self.assertIn(". ([ScriptBlock]::Create([IO.File]::ReadAllText([IO.Path]::Combine($env:THEODORE_FS_DIR, "
+                              "'first-start.ps1.txt'))))", before)
 
     def test_manifests_agree(self):
         claude = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
@@ -806,7 +811,11 @@ class HostLimits(unittest.TestCase):
         # being complete for the program (contract C0-2: W2m, W4; Claude Code 2.1.330 in the app's package).
         self.assertEqual(json.loads((PLUGIN / ".mcp.json").read_text()),
                          {"mcpServers": {"theodore": {"command": "${CLAUDE_PLUGIN_ROOT}/scripts/theodore",
-                                                      "args": ["mcp", "--plugin-root", "${CLAUDE_PLUGIN_ROOT}"]}}})
+                                                      "args": ["mcp", "--plugin-root", "${CLAUDE_PLUGIN_ROOT}"],
+                                                      # Its tools are listed at start, not deferred behind tool search, so a
+                                                      # fresh user's first turn sees Theodore (fix/instant-first-start; an
+                                                      # unknown key is ignored by older Claude Code: ci/alwaysload-check.*).
+                                                      "alwaysLoad": True}}})
         front = PLUGIN / "scripts"
         self.assertTrue((front / "theodore.cmd").is_file(), "the Windows command beside it, which PATHEXT finds")
         self.assertTrue((front / "theodore").read_text().startswith("#!/bin/sh\n"))

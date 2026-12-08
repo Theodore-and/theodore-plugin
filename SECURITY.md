@@ -26,6 +26,12 @@ installer's are in `install/`.
 - The engine process, which builds your decks, makes no network calls: it has no image search and no download
   command, and a picture given by a web address is refused. It never contacts Theodore.
 - The client is the only part that contacts Theodore.
+- Before Theodore is set up on a computer, the plugin's server answers the assistant's first messages from a small
+  responder in the launcher's own folder (`first-start.sh`, and `first-start.ps1.txt` on Windows), from the plugin's
+  own fixed data (`first-start.txt`), so the assistant sees Theodore at once while set-up runs in the background. It
+  reads only the assistant's messages on its standard input (a message over 1 MiB is refused), runs nothing it reads,
+  contacts nothing, and hands the conversation to the client once set-up is done. A tool call made before then gets
+  how long set-up still needs, as a plain answer.
 
 - In Claude Desktop's chat, Theodore's tool lets the chat run only Theodore's own engine commands. It can read and
   write only the deck's folder (text files) and read Theodore's renders. The deck script the chat writes runs without
