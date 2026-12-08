@@ -9,6 +9,8 @@
   longer blocks Theodore's skills in every session.
 - Set-up inside a conversation (the Code tab, Claude Code, Codex) gives the link to add Theodore in Claude instead of
   opening Claude's add window over the session.
+- The link to add Theodore in Claude now says to quit and reopen the Claude app if it is open, so new Cowork sessions
+  use Theodore.
 - The sign-in link shown is the one the login waits for.
 
 ## 0.5.34
