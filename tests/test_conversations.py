@@ -681,7 +681,7 @@ class TheHookLine(unittest.TestCase):
         if isinstance(payload, str):
             payload = payload.encode("utf-8")
         done = self.run_hook(self.workspace_hook, payload=payload, shell=shell or [self.bash()],
-                             PATH=str(self.tmp / "no-programs"), timeout=5, cpu=cpu, **env)
+                             PATH=str(self.tmp / "no-programs"), timeout=30, cpu=cpu, **env)   # CPU is the bound (fe6fcf9)
         self.assertEqual((done.returncode, done.stderr), (0, b""))
         if allow:
             self.assertEqual(json.loads(done.stdout), {"hookSpecificOutput": {

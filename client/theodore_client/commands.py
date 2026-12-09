@@ -1787,6 +1787,10 @@ def update(action: str, value: str | None) -> int:
     now_current = install.current_engine()
     target = manifest.get("engine", {}).get("version")
     if now_current != target:
+        if pinned := install.pins().get("engine"):
+            raise Status("OK", f"engine pinned to {pinned}; channel offers {target}, which is not installed while the pin holds.",
+                         f"to update, run {launcher} update --unpin, then {launcher} update --apply; otherwise nothing to do.",
+                         f"Theodore is pinned to version {pinned}, so it is not updating.")
         failed = install.update_state().get("failed") or {}
         if failed.get("version") == target:
             raise Status("RETRY", f"engine {target} failed its self-test ({failed.get('reason', 'unknown')}); engine {now_current} stays in use.",
