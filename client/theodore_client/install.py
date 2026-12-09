@@ -2727,8 +2727,11 @@ def _git_post_install(folder: Path) -> None:
     try:
         done = subprocess.run([cmd, "/d", "/c", str(script)], capture_output=True, timeout=300, stdin=subprocess.DEVNULL,
                               cwd=str(folder), creationflags=core.CREATE_NO_WINDOW)
-        if done.returncode != 0:
-            core.log(f"git: post-install.bat ended with {done.returncode}")
+        # The script deletes itself as its last step, and cmd, finding its batch file gone, then ends with 1: that is
+        # its normal end (rig 2, 9 Dec 2026). Only a script still there after the run is a failure worth a line.
+        if done.returncode != 0 and script.is_file():
+            tail = (done.stderr or done.stdout or b"").decode("utf-8", "replace").strip()[-300:]
+            core.log(f"git: post-install.bat ended with {done.returncode} and is still there: {tail}")
     except (OSError, subprocess.SubprocessError) as exc:
         core.log(f"git: post-install.bat not run ({exc.__class__.__name__})")
 

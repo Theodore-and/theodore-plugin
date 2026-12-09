@@ -1094,6 +1094,28 @@ class PortableGitUnpack(unittest.TestCase):
         self.assertEqual(post_kwargs.get("creationflags"), 0x08000000)
 
 
+    def test_post_install_that_deletes_itself_is_a_normal_end_and_one_left_failing_is_logged(self):
+        """post-install.bat deletes itself as its last step, and cmd, its batch file gone, then ends with 1: a normal
+        end, so nothing is logged (rig 2, 9 Dec 2026, where every install logged "ended with 1"). A script that fails
+        and is still there is logged with its output."""
+        from theodore_client import core, install
+        for deletes, expect_line in ((True, False), (False, True)):
+            with self.subTest(deletes=deletes):
+                lines = []
+
+                def run(command, **kwargs):
+                    if _sfx_argv(command)[0].endswith(".7z.exe"):
+                        (portable_git_sfx(command) / "post-install.bat").write_text("@exit /b 1\r\n")
+                        return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+                    if deletes:
+                        Path(command[3]).unlink()
+                    return mock.Mock(returncode=1, stdout=b"", stderr=b"The batch file cannot be found.")
+
+                with portable_git_install(run) as home, mock.patch.object(core, "log", side_effect=lines.append):
+                    self.assertEqual(install.install_git(), home / "tools" / "git" / "bin" / "bash.exe")
+                post = [line for line in lines if "post-install.bat" in line]
+                self.assertEqual(bool(post), expect_line, post)
+
 class ClaudeGitBash(unittest.TestCase):
     """Windows' Claude Code loads Theodore's skills through Git Bash; doctor says so when it would find none."""
 
