@@ -1817,7 +1817,12 @@ class HotPath(LauncherCase):
         self.api.issue_activation_code("ABCD-1234")
         self.assertStatus(self.run_launcher("login", "--code", "ABCD-1234"), "OK", 0)       # sets up and signs in
         self.box.wait_jobs(600)
-        guide = self.run_launcher("guide", "pptx", timeout=600)      # installs the engine when the set-up did not
+        for _ in range(10):         # SETUP_IN_PROGRESS (67) is the set-up's "again shortly", as an agent reads it
+            guide = self.run_launcher("guide", "pptx", timeout=600)      # installs the engine when the set-up did not
+            if guide.returncode != 67:
+                break
+            self.box.wait_jobs(600)
+            time.sleep(2)
         self.assertEqual(guide.returncode, 0, guide.stdout[-2000:] + guide.stderr)
         self.box.wait_jobs(600)
         self.log = self.box.tmp / "started.log"
