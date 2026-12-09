@@ -33,6 +33,14 @@ The hosts' limits it holds the plugin to:
 | Codex (`codex-mcp-client`) | 10 s | 10 s (it waits for start-up) | 60 s |
 | Claude app chat (`claude-ai`) | 120 s | 120 s | 120 s |
 
+On Windows the workflow first runs Claude Code's cold session once on the fresh runner (`l1 --fresh-only`) and shows its
+time as information, with no limit: the first Windows PowerShell start after boot takes 1.5 to 20 s on GitHub's
+Windows (p50 2.1 s, p90 3.5 s, 76 runners on 9 Dec), which is Windows, not Theodore. Then it starts Windows PowerShell
+once, as on a computer that has been on a while, and L1 runs; its turn-one limit holds that warmed measure (the first
+session after the warm-up: 1.6 to 2.0 s). L1's `--info-from` carries the information row into its record. Claude Code's
+cold session runs alone (a person's Claude Code starts one Theodore server); the other hosts, the skills and onboarding
+start once its tools are listed.
+
 Checks per host: cold and warm initialize time; instructions in `initialize`; the host's tools in `tools/list`; tools
 listed by turn one (cold and warm); a call made before set-up is ready gets a non-error answer in time (a set-up status,
 or the client's own answer once the runtime came); the call after the hand-over is the client's own answer in the same
