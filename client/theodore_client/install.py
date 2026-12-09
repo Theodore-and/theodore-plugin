@@ -2715,13 +2715,23 @@ def _hidden_startupinfo():
     return info
 
 
+GIT_POST_INSTALL_WAIT_S = 60.0
+
+
 def _git_post_install(folder: Path) -> None:
     """PortableGit's own post-install.bat (its /etc/post-install scripts, then it deletes itself), which the extractor's
-    RunProgram normally runs and consumes. Left behind, cmd runs it in this process's console, hidden
-    (CREATE_NO_WINDOW), with its output captured. Git Bash works without it, so a failure is logged and the install
-    goes on."""
+    RunProgram normally runs and consumes. That run is detached (git-bash.exe returns at once), so the script can still
+    be there when the extractor has exited: it is given GIT_POST_INSTALL_WAIT_S to finish and delete itself, or both
+    ran it at once and one ended with 1 (rig 3, 9 Dec 2026). Left behind after that, cmd runs it in this process's
+    console, hidden (CREATE_NO_WINDOW), with its output captured. Git Bash works without it, so a failure is logged and
+    the install goes on."""
     script = folder / "post-install.bat"
-    if not IS_WINDOWS or not script.is_file():
+    if not IS_WINDOWS:
+        return
+    deadline = time.monotonic() + GIT_POST_INSTALL_WAIT_S
+    while script.is_file() and time.monotonic() < deadline:
+        time.sleep(0.25)
+    if not script.is_file():
         return
     cmd = (os.environ.get("SystemRoot") or r"C:\Windows").rstrip("\\/") + r"\System32\cmd.exe"
     try:

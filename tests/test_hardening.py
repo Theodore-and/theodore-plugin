@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1086,13 +1087,33 @@ class PortableGitUnpack(unittest.TestCase):
                 return mock.Mock(returncode=0, stdout=b"", stderr=b"")
             raise subprocess.TimeoutExpired(command, 300)
 
-        with portable_git_install(run) as home:
+        with portable_git_install(run) as home, mock.patch.object(install, "GIT_POST_INSTALL_WAIT_S", 0.3):
             self.assertEqual(install.install_git(), home / "tools" / "git" / "bin" / "bash.exe")
         post, post_kwargs = calls[1]
         self.assertEqual(post[0].lower(), r"c:\windows\system32\cmd.exe")
         self.assertEqual(post[1:3], ["/d", "/c"])
         self.assertEqual(post_kwargs.get("creationflags"), 0x08000000)
 
+
+    def test_post_install_the_extractor_still_runs_is_not_run_a_second_time(self):
+        """RunProgram's git-bash returns at once, so post-install.bat can still be there when the extractor exits. It is
+        waited for while it finishes and deletes itself, never run again beside it (rig 3, 9 Dec 2026: both ran it and
+        one ended with 1)."""
+        from theodore_client import install
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            if _sfx_argv(command)[0].endswith(".7z.exe"):
+                script = portable_git_sfx(command) / "post-install.bat"
+                script.write_text("@exit /b 0\r\n")
+                threading.Timer(0.5, script.unlink).start()     # RunProgram's own run, finishing a moment later
+                return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with portable_git_install(run) as home, mock.patch.object(install, "GIT_POST_INSTALL_WAIT_S", 10.0):
+            self.assertEqual(install.install_git(), home / "tools" / "git" / "bin" / "bash.exe")
+        self.assertEqual(len(calls), 1, f"post-install.bat was run again beside RunProgram's own run: {calls[1:]}")
 
 class ClaudeGitBash(unittest.TestCase):
     """Windows' Claude Code loads Theodore's skills through Git Bash; doctor says so when it would find none."""
