@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.43
+
+- `update --apply` on a pinned engine says it is pinned and how to update, instead of reporting that an update is
+  still downloading.
+
 ## 0.5.42
 
 - An engine update that finds this computer's licence expired renews it and tries again, instead of failing as an
