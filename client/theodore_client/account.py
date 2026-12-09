@@ -454,17 +454,21 @@ def _open_browser(url: str, *, wait_s: float | None = None) -> bool:
         return False
 
 
-def login_start(reason: str = "this computer is not signed in to Theodore.", open_browser: bool = False, link: bool = False) -> Status:
-    """Begin browser approval (or reuse the pending one) and return SIGN_IN_REQUIRED carrying the URL. The browser is
-    opened only when the user asked for it (`login --open`); everything else, the installers included, prints the link
-    for the assistant to relay. In an assistant's cloud workspace the link is given only when asked for (`login`,
-    `login --start`, `link`): every other answer there is the cloud pass's (workspace_sign_in_status)."""
-    if not link and not open_browser and cloud_pass_route():
-        return workspace_sign_in_status(revoked=reason != NOT_SIGNED_IN)
+DEVICE_LOCK_S = 60.0     # a device request is one call; a second caller waits for it rather than making its own
+
+
+def _pending_device_request() -> dict | Status:
+    """The unexpired pending browser sign-in from state/device.json, or a new one asked for and written there. One
+    request per home at a time, under the device lock: two callers at once (the first-start responder and the client's
+    mcp at the hand-over, or two tool calls) each found no pending request and each asked for one, so the link shown
+    was not the one device.json kept and `login --finish` waited on a code nobody approved (0.5.35, 8 Dec). The second
+    caller now waits, re-reads device.json and shows the same link."""
     pending_path = core.home().state / "device.json"
-    pending = core.read_json(pending_path)
-    fresh = False
-    if not pending.get("device_code") or core.now() >= float(pending.get("expires_at") or 0):
+    core.home().ensure()
+    with core.lock("device", timeout=DEVICE_LOCK_S):
+        pending = core.read_json(pending_path)
+        if pending.get("device_code") and pending.get("url") and core.now() < float(pending.get("expires_at") or 0):
+            return pending
         body = {"client_id": DEVICE_CLIENT_ID, **device_metadata()}
         try:
             answer = api.call_json("device_code", body=body)
@@ -477,9 +481,23 @@ def login_start(reason: str = "this computer is not signed in to Theodore.", ope
                    "url": answer.get("verification_uri_complete") or answer.get("verification_uri"),
                    "interval": int(answer.get("interval") or 5),
                    "expires_at": core.now() + int(answer.get("expires_in") or 900)}
-        core.home().ensure()
         core.write_json(pending_path, pending, 0o600)
-        fresh = True
+        return pending
+
+
+def login_start(reason: str = "this computer is not signed in to Theodore.", open_browser: bool = False, link: bool = False) -> Status:
+    """Begin browser approval (or reuse the pending one) and return SIGN_IN_REQUIRED carrying the URL. The browser is
+    opened only when the user asked for it (`login --open`); everything else, the installers included, prints the link
+    for the assistant to relay. In an assistant's cloud workspace the link is given only when asked for (`login`,
+    `login --start`, `link`): every other answer there is the cloud pass's (workspace_sign_in_status)."""
+    if not link and not open_browser and cloud_pass_route():
+        return workspace_sign_in_status(revoked=reason != NOT_SIGNED_IN)
+    try:
+        pending = _pending_device_request()
+    except Status as busy:          # the lock: another process is asking for one this minute
+        return busy
+    if isinstance(pending, Status):
+        return pending
     opened = _open_browser(pending["url"]) if open_browser else False
     if core.cloud_sandbox() and not opened:
         # A cloud chat's workspace is a machine of its own (on claude.ai a new one for every chat), so each one is

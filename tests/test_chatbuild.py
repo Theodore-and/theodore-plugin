@@ -1601,3 +1601,90 @@ class TaughtCommands(unittest.TestCase):
             except core.Status as status:
                 refused[verb] = f"{where}: {status.summary}"
         self.assertEqual(refused, {}, "taught by the texts, refused by the chat tool")
+
+
+class LicenceCopyUnderConcurrentCommands(unittest.TestCase):
+    """Cowork on Windows, 8 Dec 2026 (TR-Q87K4G, TR-9MSYFB, TR-N62YB2): a render stopped with "Theodore is not signed in
+    on this computer" and the same command worked seconds later. A chat's commands run side by side, and each one
+    removed the licence copy and wrote it again while another's engine read it."""
+
+    def setUp(self):
+        import threading
+        self.threading = threading
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        saved = os.environ.get("THEODORE_HOME")
+        os.environ["THEODORE_HOME"] = str(self.tmp / ".theodore")
+        core._HOME = None
+
+        def restore():
+            if saved is None:
+                os.environ.pop("THEODORE_HOME", None)
+            else:
+                os.environ["THEODORE_HOME"] = saved
+            core._HOME = None
+        self.addCleanup(restore)
+        self.main = self.tmp / ".theodore" / "state" / "entitlement.json"
+        self.main.parent.mkdir(parents=True)
+        self.licences = [json.dumps({"entitlement_token": letter * 4000}).encode() for letter in "ab"]
+        self.main.write_bytes(self.licences[0])
+        self.copy = chatbuild.sandbox_home() / "state" / "entitlement.json"
+
+    def test_a_command_making_the_copy_never_leaves_it_missing_or_half_written_for_another(self):
+        chatbuild._prepare_sandbox()
+        stop, bad = self.threading.Event(), []
+
+        def engine_reading():
+            while not stop.is_set():
+                try:
+                    seen = self.copy.read_bytes()
+                except FileNotFoundError:
+                    bad.append("missing")
+                    continue
+                except PermissionError:         # Windows: the moment of the replace; the engine's read retries it
+                    continue
+                if seen not in self.licences:
+                    bad.append(f"{len(seen)} bytes")
+        reader = self.threading.Thread(target=engine_reading)
+        reader.start()
+        try:
+            for turn in range(400):
+                if turn % 50 == 0:              # the main licence renewed now and then
+                    self.main.write_bytes(self.licences[(turn // 50) % 2])
+                chatbuild._prepare_sandbox()
+        finally:
+            stop.set()
+            reader.join()
+        self.assertEqual(bad[:5], [])
+        self.assertEqual(self.copy.read_bytes(), self.main.read_bytes(), "it follows the main licence")
+        self.assertEqual([p.name for p in self.copy.parent.iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_no_main_licence_no_copy(self):
+        chatbuild._prepare_sandbox()
+        self.main.unlink()
+        chatbuild._prepare_sandbox()
+        self.assertFalse(self.copy.exists())
+
+    def test_the_copy_goes_with_the_last_engine_process_not_the_first(self):
+        from unittest import mock
+        release = {name: self.threading.Event() for name in ("first", "second")}
+        started = self.threading.Semaphore(0)
+
+        def run(directory, args, folder, env, stdin_text, began):
+            started.release()
+            release[args[0]].wait(10)
+            return 0, ""
+        chatbuild._prepare_sandbox()
+        with mock.patch.object(chatbuild, "_engine_process_run", run):
+            threads = [self.threading.Thread(target=chatbuild._engine_process, args=(None, [name], None, {}, None, 0.0))
+                       for name in ("first", "second")]
+            for thread in threads:
+                thread.start()
+            started.acquire(timeout=10)
+            started.acquire(timeout=10)
+            release["first"].set()
+            threads[0].join(10)
+            self.assertTrue(self.copy.exists(), "the second command's engine still reads it")
+            release["second"].set()
+            threads[1].join(10)
+        self.assertFalse(self.copy.exists(), "and it goes with the last")

@@ -145,6 +145,21 @@ class SignIn(ClientCase):
         self.assertStatus(self.client("login", "--finish", "--wait", "5"), "OK", 0)
         self.assertFalse((self.box.home / "state" / "device.json").exists())
 
+    def test_two_sign_ins_at_once_make_one_device_request_and_show_its_link(self):
+        # Seen on 0.5.35 (Windows rig, 8 Dec): the first-start responder and the client's mcp each found no pending
+        # sign-in and each asked for one within a second; the answer showed code A, device.json kept code B, the
+        # person approved A and `login --finish` waited on B. One request per home, made under a lock, and every
+        # caller shows the link device.json holds.
+        from concurrent.futures import ThreadPoolExecutor
+        self.api.device_code_delay = 1.0
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _i: self.client("login", "--start"), range(2)))
+        self.assertEqual(len(self.api.devices), 1, "one device request per home")
+        url = self.state("state/device.json")["url"]
+        for result in results:
+            _first, nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+            self.assertIn(url, nxt)
+
     def test_denied_approval_starts_over(self):
         self.client("login", "--start")
         self.api.approve_device(deny=True)

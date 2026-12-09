@@ -305,6 +305,9 @@ def account_plugin_present() -> bool:
 # (lane chat-reach, 3 Dec 2026); the cloud pass changes this sentence when it ships.
 CHATS_REACH = ("In the Claude app's chats and Projects it works while the app is open on this computer{update}. A file "
                "attached to a chat is not reachable yet: name the folder it is in.")
+# Measured 8 Dec 2026 (rig 3, Windows app): Cowork sessions started after the add but before the app was opened again
+# made Claude's own slides; after a quit and reopen, the same request used Theodore. Said only with the add.
+REOPEN_AFTER_ADD = " (then, if the Claude app is open, quit and reopen it)"
 SYNC_STEP = ("in Claude, Plugins > Add > Manage marketplaces, then turn on Sync automatically for theodore-plugin")
 
 
@@ -342,8 +345,8 @@ def open_add_window(host: str | None, code_tab: bool) -> bool:
 def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
     """What the set-up, `hosts register` and doctor tell the person about the Claude app's chats and Projects, or None
     when the app is not on this computer. Those chats run in Anthropic's cloud; Theodore's entry in the app's file
-    reaches them only after the app is opened again, Theodore's plugin on the person's Claude account from the app's
-    next plugin sync, with no restart. So until the app's signed-in account has the plugin, the sentence carries the one
+    reaches them only after the app is opened again, and so does Theodore's plugin added to the person's Claude account
+    while the app runs (REOPEN_AFTER_ADD). So until the app's signed-in account has the plugin, the sentence carries the one
     link that adds it (lane chat-reach: the first outside user set up in the Code tab, made his deck two hours later in
     a Project chat, and that chat had no Theodore at all). The welcome also names the presses when it opened a window
     or can offer Claude's card. Once the account has the plugin, the sentence says what the chats reach and how to
@@ -355,7 +358,8 @@ def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
             link = add_window_link()
             update = ", once you add it to your Claude account: "
             if card:
-                update += f"press Add on Theodore's card, then Continue if Claude asks ({link} if no card is shown)"
+                update += (f"press Add on Theodore's card, then Continue if Claude asks ({link} if no card is shown)"
+                           + REOPEN_AFTER_ADD)
             elif opened and LISTING_LINK is None:
                 update += ("in the Claude window that just opened, wait a few seconds, then press Sync, Add Theodore and "
                            f"Continue ({PLUGIN_LINK} if it did not open)")
@@ -363,7 +367,7 @@ def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
                 update += ("in the Claude window that just opened, press Add, then Continue if Claude asks "
                            f"({LISTING_LINK} if it did not open)")
             else:
-                return CHATS_REACH.format(update=update + link).replace(f"{link}. A file", f"{link} A file")
+                return CHATS_REACH.format(update=update + link + REOPEN_AFTER_ADD)
             return CHATS_REACH.format(update=update)
         if account_plugin_from_directory():
             return CHATS_REACH.format(update="")      # Claude keeps a directory copy up to date: no step for the person

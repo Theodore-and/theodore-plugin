@@ -2676,8 +2676,11 @@ def install_git(job: Job | None = None) -> Path:
     # new console (CREATE_NEW_CONSOLE) only asked to hide, which Windows Terminal shows where it is the default
     # terminal (a Windows 11 install, 8 Dec 2026: terminals opened one after another during set-up). So -nr, and
     # post-install.bat is run below by cmd in this job's hidden console.
+    # -o comes FIRST: PortableGit's extractor (a 7z Setup SFX) reads its switches only up to the first it does not know,
+    # so with -gm2 or -nr before it, -o was never read and it unpacked into <staging>\PortableGit beside the archive
+    # (0.5.33 to 0.5.36: Git Bash installed for no one; a GitHub Windows runner, 9 Dec 2026).
     try:
-        subprocess.run([str(archive), "-y", "-gm2", "-nr", f"-o{partial}"], check=True, capture_output=True, timeout=900,
+        subprocess.run([str(archive), f"-o{partial}", "-y", "-gm2", "-nr"], check=True, capture_output=True, timeout=900,
                        stdin=subprocess.DEVNULL, creationflags=0x08000000 if IS_WINDOWS else 0)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         core.remove_tree(partial)

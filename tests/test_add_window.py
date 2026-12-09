@@ -63,20 +63,20 @@ class TheSetUpsAddWindow(AppCase):
         self.assertIs(core.read_json(self.marker).get("opened"), True)
 
     @APP_ONLY
-    def test_the_code_tab_opens_the_window_once_and_says_the_presses(self):
+    def test_the_code_tab_is_never_taken_out_of_its_session_it_gets_the_link(self):
+        """Rig 3, 0.5.34 staging (8 Dec 2026): set-up opened the add window, which took the person mid-job out of their
+        Code session into Chat > Plugins. An assistant's conversation gets the link as a line and nothing opens."""
         self.app()
-        _first, nxt, tell = self.welcome({**CODE_TAB, **self.opener})
-        self.assertIn(f"{STEPS} ({LINK} if it did not open)", tell)
-        self.assertIn("give the link in it exactly as written", nxt)
-        self.assertOpenedOnce()
-
-        _first, _nxt, tell = self.welcome({**CODE_TAB, **self.opener})
-        self.assertIn(FALLBACK, tell)
-        self.assertNotIn("just opened", tell)
+        for env in (CODE_TAB, ASSISTANT):
+            _first, nxt, tell = self.welcome({**env, **self.opener})
+            self.assertIn(FALLBACK, tell)
+            self.assertNotIn("just opened", tell)
+            self.assertIn("give the link in it exactly as written", nxt)
         _first, nxt, _tell = self.assertStatus(self.client("doctor", env=self.opener), "OK", 0)
         self.assertIn(FALLBACK, nxt)
-        self.assertNotIn("just opened", nxt)
-        self.assertEqual(self.urls(), [CHAT_MODE, APP_LINK])
+        time.sleep(0.5)                         # an opener is detached: give one a moment to show up
+        self.assertEqual(self.urls(), [])
+        self.assertFalse(self.marker.exists())
 
     @APP_ONLY
     def test_a_person_in_a_terminal_gets_the_window_and_the_presses_too(self):
@@ -113,9 +113,10 @@ class TheSetUpsAddWindow(AppCase):
     @APP_ONLY
     def test_no_browser_leaves_the_link_and_records_that_nothing_opened(self):
         self.app()
-        _first, _nxt, tell = self.welcome({**CODE_TAB, "THEODORE_NO_BROWSER": "1"})
-        self.assertIn(FALLBACK, tell)
-        self.assertNotIn("just opened", tell)
+        result = self.client("welcome", "--downloading", env={"THEODORE_NO_BROWSER": "1"})     # a person in a terminal
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(FALLBACK, result.stdout)
+        self.assertNotIn("just opened", result.stdout)
         self.assertEqual(self.urls(), [])
         self.assertIs(core.read_json(self.marker).get("opened"), False)
 

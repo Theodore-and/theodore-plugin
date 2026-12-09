@@ -241,8 +241,10 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     studio_ = studio_state()
     launcher = quoted_launcher()
     card = desktop.LISTING_LINK is not None and _in_code_tab() and not desktop.account_plugin_present()
-    opened = desktop.open_add_window(host, _in_code_tab())
-    chats = desktop.chats_sentence(opened=opened, card=card)
+    # Inside an assistant's conversation nothing is opened: the Code tab is the Claude app itself, and opening its add
+    # window took a person mid-job out of their session into Chat > Plugins (rig 3, 0.5.34 staging, 8 Dec 2026). The
+    # welcome gives the link as a line; only a person who ran the installer in a terminal gets the window (below).
+    chats = desktop.chats_sentence(opened=False, card=card)
 
     # Studio on or off is the person's own answer to one question (STUDIO_QUESTION), not a sentence of the welcome.
     said_studio = studio_sentence(studio_) if studio_ not in ("on", "off") else None
