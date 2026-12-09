@@ -224,7 +224,9 @@ class SetupTimeline(unittest.TestCase):
         (home / "staging").mkdir()
         (home / "staging" / "stage1-python.tar.gz").write_bytes(b"x")
         (home / "runtime" / "rt1.stage1").mkdir(parents=True)
-        time.sleep(0.5)
+        deadline = time.monotonic() + 10      # the watch samples every 0.2 s; a loaded runner may start it late
+        while not {"download stage1-python.tar.gz", "unpack runtime/rt1.stage1"} <= watch.seen.keys() and time.monotonic() < deadline:
+            time.sleep(0.05)
         (home / "staging" / "stage1-python.tar.gz").unlink()
         (home / "runtime" / "rt1.stage1").rmdir()
         (home / "runtime" / "rt1" / ".parts").mkdir(parents=True)

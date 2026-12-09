@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.42
+
+- An engine update that finds this computer's licence expired renews it and tries again, instead of failing as an
+  internal error and waiting hours before the next try. When the licence cannot be used, `update --apply` says so and
+  what to do, instead of reporting that the update is still downloading.
+
 ## 0.5.40
 
 - On Windows, Git Bash's finishing step no longer leaves a false failure line in Theodore's log.

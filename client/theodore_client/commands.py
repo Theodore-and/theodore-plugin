@@ -1776,6 +1776,7 @@ def update(action: str, value: str | None) -> int:
                                 "Theodore is up to date." if same else f"A Theodore update ({latest}) is available and will install itself."))
     install.save_update_state(held=None, failed=None)
     packs_before = {p: (i.get("status"), i.get("version")) for p, i in install.packs_state().items()}
+    asked_at = int(core.now())
     try:
         manifest = install.check_updates(force=True, wait=240.0, timeout=20.0)
     except install.StaleDocument as stale:
@@ -1790,6 +1791,8 @@ def update(action: str, value: str | None) -> int:
         if failed.get("version") == target:
             raise Status("RETRY", f"engine {target} failed its self-test ({failed.get('reason', 'unknown')}); engine {now_current} stays in use.",
                          "continue with the current engine; do not retry more than once a day.", f"A Theodore update did not pass its checks, so I am staying on version {now_current}.")
+        if refused := _engine_update_refused(asked_at, target, now_current):
+            raise refused
         raise Status("SETUP_IN_PROGRESS", f"engine {target} is still downloading.", "run the same command again in 30 seconds.",
                      "Theodore is downloading an update.")
     changed = now_current != current
@@ -1983,6 +1986,26 @@ def _update_plugins(job: Job) -> None:
     if updated:
         install.announce("plugin", latest)
     core.log(f"plugin update to {latest}: {results}")
+
+
+def _engine_update_refused(asked_at: int, target: str, now_current: str | None) -> Status | None:
+    """The answer for an engine update this `update --apply` started and that ended on a status of its own (a licence
+    the engine refused at its self-test, TR-95QHFB): that status, never "still downloading" asked again forever."""
+    install.observe_update_jobs()
+    failures = [f for f in install.update_state().get("failures") or [] if isinstance(f, dict)
+                and f.get("source") == "engine-update" and int(f.get("at") or 0) >= asked_at]
+    if not failures:
+        return None
+    failure = failures[-1]
+    status, reason = str(failure.get("status") or "RETRY"), str(failure.get("reason") or "unknown")
+    code = re.search(r"\b(entitlement_[a-z_]+)\b", reason)
+    if status == "NO_ENTITLEMENT" and code and code.group(1) != "entitlement_expired":
+        return install._refusal_status(code.group(1))
+    if status not in core.EXIT or status in ("OK", "INTERNAL", "SETUP_IN_PROGRESS"):
+        status = "RETRY"
+    return Status(status, f"engine {target} was not installed ({reason}); engine {now_current or 'none'} stays in use.",
+                  "run the same command again now; if the same answer comes back, continue with the current engine.",
+                  "A Theodore update could not be installed just now; the current version keeps working.")
 
 
 def _stale_status(stale) -> Status:
