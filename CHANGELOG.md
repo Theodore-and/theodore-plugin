@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.40
+
+- On Windows, Git Bash's finishing step no longer leaves a false failure line in Theodore's log.
+
 ## 0.5.38
 
 - On Windows, Git Bash for Claude Code now installs with no window, and also when Theodore was added as a plugin
