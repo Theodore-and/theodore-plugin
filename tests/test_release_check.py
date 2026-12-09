@@ -257,5 +257,79 @@ class Masks(unittest.TestCase):
         self.assertNotIn("abcdefghijklmnop", masked)
 
 
+class TurnOneOnWindows(unittest.TestCase):
+    """The turn-one row holds the warmed measure to 5 s; the fresh runner's first PowerShell start (1.5 to 20 s on
+    GitHub's Windows, 9 Dec) is shown as information only."""
+
+    def test_information_is_one_value_or_p50_and_p90(self):
+        self.assertEqual(release_check.ms_summary([3594]), "3594 ms")
+        self.assertEqual(release_check.ms_summary([1000, 2000, 3000, 4000, 5000]), "p50 3000 ms, p90 4600 ms over 5 samples")
+        self.assertEqual(release_check.ms_summary([]), "no sample")
+
+    def test_an_information_row_is_never_a_failure(self):
+        import tempfile
+        rec = release_check.Record("l1", Path(tempfile.mkdtemp()), {})
+        rec.info("code", "fresh runner: first cold session, tools listed", [22125])
+        self.assertEqual(rec.rows[0]["result"], "INFO")
+        self.assertEqual(rec.rows[0]["ms"], 22125)
+        self.assertEqual(rec.failed(), [])
+
+    def test_rows_from_the_fresh_record_are_carried_into_l1(self):
+        import tempfile
+        out = Path(tempfile.mkdtemp())
+        (out / "record.json").write_text(json.dumps({"checks": [
+            {"host": "code", "check": "fresh runner", "result": "INFO", "ms": 6156, "detail": "6156 ms"},
+            {"host": "code", "check": "something else", "result": "PASS", "ms": 1, "detail": ""}]}))
+        rec = release_check.Record("l1", Path(tempfile.mkdtemp()), {})
+        release_check.carry_information(rec, out / "record.json")
+        self.assertEqual([r["check"] for r in rec.rows], ["fresh runner"])
+        release_check.carry_information(rec, out / "missing.json")   # no fresh record (not Windows): nothing, no error
+        self.assertEqual(len(rec.rows), 1)
+
+    def test_the_code_hosts_cold_session_runs_alone(self):
+        import tempfile
+        import threading
+        import time
+        from argparse import Namespace
+        spans, lock = {}, threading.Lock()
+
+        def span(name, seconds):
+            t = time.monotonic()
+            time.sleep(seconds)
+            with lock:
+                spans[name] = (t, time.monotonic())
+
+        def fake_start(rec, host, root, work, plant=None, ready_timeout=300.0, quick=False, cold_done=None):
+            span(f"cold-{host}", 0.3)
+            if cold_done is not None:
+                cold_done.set()
+            time.sleep(0.3)          # the rest of the host's run may overlap the others
+
+        saved = (release_check.l1_start, release_check.l1_skills, release_check.l1_onboarding, release_check.stop_strays)
+        release_check.l1_start = fake_start
+        release_check.l1_skills = lambda rec, root, plant=None: span("skills", 0.05)
+        release_check.l1_onboarding = lambda rec, host, plant=None: span(f"onboarding-{host}", 0.05)
+        release_check.stop_strays = lambda root: None
+        try:
+            release_check.run_l1(Namespace(plugin=str(release_check.PLUGIN), hosts="codex,code,chat", control=False,
+                                           skip_onboarding=False, ready_timeout=1.0, out=tempfile.mkdtemp(), info_from=None))
+        finally:
+            (release_check.l1_start, release_check.l1_skills, release_check.l1_onboarding, release_check.stop_strays) = saved
+        start, end = spans.pop("cold-code")
+        self.assertEqual(len(spans), 6)   # codex, chat, the skills, three onboardings
+        for name, (s, e) in spans.items():
+            with self.subTest(name):
+                self.assertTrue(e <= start or s >= end, f"{name} overlaps the code host's cold session")
+
+    def test_the_workflow_measures_fresh_then_warms_powershell_then_runs_l1(self):
+        text = (ROOT / ".github" / "workflows" / "release-check.yml").read_text()
+        fresh = text.index("l1 --fresh-only")
+        warm = text.index("powershell -NoProfile -NonInteractive -Command exit")
+        l1 = text.index("python ci/release_check.py l1 --plugin")
+        self.assertLess(fresh, warm)
+        self.assertLess(warm, l1)
+        self.assertIn("--info-from", text[l1:].split("\n", 1)[0])
+
+
 if __name__ == "__main__":
     unittest.main()
