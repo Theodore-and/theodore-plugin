@@ -60,10 +60,21 @@ jobs:
           else
             echo "PLUGIN_DIR=$GITHUB_WORKSPACE/plugins/theodore" >> "$GITHUB_ENV"
           fi
+      # Windows: Claude Code's cold session on the fresh runner first, as information (the first Windows PowerShell
+      # start after boot takes 1.5 to 20 s there, 9 Dec); then PowerShell once, as on a computer that has been on a
+      # while; L1's turn-one limit (5 s with alwaysLoad) holds the warmed measure.
+      - name: Fresh runner first session (information)
+        if: ${{ runner.os == 'Windows' }}
+        continue-on-error: true
+        run: python ci/release_check.py l1 --fresh-only --plugin "${{ env.PLUGIN_DIR }}" --out "${{ runner.temp }}/release-check/l1-fresh"
+      - name: Warm Windows PowerShell
+        if: ${{ runner.os == 'Windows' }}
+        shell: cmd
+        run: powershell -NoProfile -NonInteractive -Command exit
       - name: L1 host simulation
         env:
           HOSTS: ${{ inputs.hosts || 'code,codex,chat' }}
-        run: python ci/release_check.py l1 --plugin "${{ env.PLUGIN_DIR }}" --hosts "${{ env.HOSTS }}" --out "${{ runner.temp }}/release-check/l1"
+        run: python ci/release_check.py l1 --plugin "${{ env.PLUGIN_DIR }}" --hosts "${{ env.HOSTS }}" --out "${{ runner.temp }}/release-check/l1" --info-from "${{ runner.temp }}/release-check/l1-fresh/record.json"
       - name: L1 positive controls (planted faults)
         if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: python ci/release_check.py l1 --control --plugin "${{ env.PLUGIN_DIR }}" --out "${{ runner.temp }}/release-check/l1-control"

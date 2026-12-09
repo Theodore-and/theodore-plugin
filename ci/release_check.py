@@ -95,6 +95,14 @@ class Record:
         print(f"{row['result']:4} {host:6} {name}: {row['detail']}" + (f" ({row['ms']} ms)" if ms is not None else ""), flush=True)
         return ok
 
+    def info(self, host: str, name: str, values_ms: list[float], detail: str = "") -> None:
+        """A number shown for information: never a failure (no limit applies to it)."""
+        row = {"host": host, "check": name, "result": "INFO", "ms": round(sorted(values_ms)[len(values_ms) // 2]) if values_ms else None,
+               "detail": " ".join(mask((ms_summary(values_ms) + (f"; {detail}" if detail else ""))).split())[:400]}
+        with self.lock:
+            self.rows.append(row)
+        print(f"INFO {host:6} {name}: {row['detail']}", flush=True)
+
     def failed(self) -> list[dict]:
         return [r for r in self.rows if r["result"] == "FAIL"] + [c for c in self.controls if c["result"] == "FAIL"]
 
@@ -125,6 +133,32 @@ class Record:
         bad = "; ".join(f"{r.get('host', r.get('control'))} {r.get('check', r.get('expect'))}" for r in self.failed())
         print(f"RELEASE-CHECK {self.layer}: {verdict}" + (f" ({bad})" if bad else "") + f" in {wall} s")
         return 0 if verdict == "PASS" else 1
+
+
+def ms_summary(values_ms: list[float]) -> str:
+    """One sample: its value; more: p50 and p90 (linear between the nearest ranks)."""
+    if not values_ms:
+        return "no sample"
+    v = sorted(values_ms)
+    if len(v) == 1:
+        return f"{v[0]:.0f} ms"
+
+    def pct(p: float) -> float:
+        k = (len(v) - 1) * p
+        lo = int(k)
+        hi = min(lo + 1, len(v) - 1)
+        return v[lo] + (v[hi] - v[lo]) * (k - lo)
+    return f"p50 {pct(0.5):.0f} ms, p90 {pct(0.9):.0f} ms over {len(v)} samples"
+
+
+def carry_information(rec: Record, record_json: Path) -> None:
+    """The INFO rows of another record (the fresh runner's, measured before PowerShell was warmed) into this one."""
+    try:
+        rows = json.loads(record_json.read_text(encoding="utf-8")).get("checks", [])
+    except (OSError, ValueError):
+        return
+    with rec.lock:
+        rec.rows += [r for r in rows if r.get("result") == "INFO"]
 
 
 def tree_facts(plugin: Path | None = None) -> dict:
@@ -411,8 +445,18 @@ def timeline_md(timelines: dict) -> str:
 
 # --- L1 part A: cold and warm start, against the real download host --------------------------------------------------------
 def l1_start(rec: Record, host: str, root: Path, work: Path, plant: str | None = None, ready_timeout: float = 300.0,
-             quick: bool = False) -> dict:
-    """One fresh person: the cold session (nothing installed), then a warm one. Returns facts for the controls."""
+             quick: bool = False, cold_done: threading.Event | None = None) -> dict:
+    """One fresh person: the cold session (nothing installed), then a warm one. Returns facts for the controls.
+    cold_done is set once the cold session's tools are listed (or the run ended before): the other hosts wait for it."""
+    try:
+        return _l1_start(rec, host, root, work, plant, ready_timeout, quick, cold_done)
+    finally:
+        if cold_done is not None:
+            cold_done.set()
+
+
+def _l1_start(rec: Record, host: str, root: Path, work: Path, plant: str | None, ready_timeout: float, quick: bool,
+              cold_done: threading.Event | None) -> dict:
     spec_ = HOSTS[host]
     tag = host if not plant else f"{host}[{plant}]"
     user_home = work / f"home-{host}-{plant or 'real'}"
@@ -457,6 +501,8 @@ def l1_start(rec: Record, host: str, root: Path, work: Path, plant: str | None =
         ok = listed_ms is not None and listed_ms <= limit_one * 1000
         rec.check(tag, f"cold: tools listed by turn one ({limit_one:g} s{', alwaysLoad' if spec['always_load'] else ''})", ok,
                   "not listed" if listed_ms is None else f"initialize and tools/list done {listed_ms:.0f} ms after start", listed_ms)
+        if cold_done is not None:
+            cold_done.set()
         home = theodore_home(user_home)
         if quick:                       # a control that needs only initialize and tools/list
             return facts
@@ -509,6 +555,34 @@ def l1_start(rec: Record, host: str, root: Path, work: Path, plant: str | None =
     finally:
         server.close()
     return facts
+
+
+def l1_fresh(rec: Record, root: Path, work: Path, samples: int = 1) -> None:
+    """Claude Code's cold session on a runner nothing has warmed yet (the workflow runs this before it starts Windows
+    PowerShell once): initialize and tools/list, timed from the server's start. Information only, no limit: on GitHub's
+    Windows the first PowerShell start alone takes 1.5 to 20 s (9 Dec, 76 runners), which is Windows, not Theodore.
+    Only the first sample is the fresh runner's; the set-up each session starts is stopped before the next."""
+    values = []
+    for i in range(max(1, samples)):
+        user_home = work / f"home-fresh-{i}"
+        project = user_home / "Documents" / "first-deck"
+        project.mkdir(parents=True, exist_ok=True)
+        spec = launch_spec("code", root)
+        server = Mcp(spec["argv"], fresh_env(user_home, spec["env"]), spec["cwd"] or project)
+        try:
+            server.send(init_msg("code"))
+            init, _ = server.wait(1, HOSTS["code"]["connect"] + 5)
+            if init is not None:
+                server.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                server.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+                lst, lat = server.wait(2, 30)
+                if lst is not None:
+                    values.append(lat)
+        finally:
+            server.kill()
+            stop_strays(user_home)
+    rec.info("code", "fresh runner: cold initialize and tools/list (information, no limit)", values,
+             "" if len(values) == max(1, samples) else f"{max(1, samples) - len(values)} session(s) listed no tools in time")
 
 
 def l1_update_under_load(rec: Record, tag: str, host: str, server: Mcp, home: Path):
@@ -748,6 +822,18 @@ def run_l1(a) -> int:
     root = Path(a.plugin).resolve()
     hosts = [h for h in a.hosts.split(",") if h]
     out = Path(a.out or tempfile.mkdtemp(prefix="release-check-l1-")).resolve()
+    if getattr(a, "fresh_only", False):
+        rec = Record("l1 --fresh-only", out, {"plugin": str(root), "samples": a.samples})
+        rec.meta["plugin_version"] = plugin_version(root)
+        work = Path(tempfile.mkdtemp(prefix="rc-l1-fresh-")).resolve()
+        try:
+            l1_fresh(rec, root, work, a.samples)
+        finally:
+            for _ in range(2):
+                stop_strays(work)
+                time.sleep(0.5)
+            shutil.rmtree(work, ignore_errors=True)
+        return rec.finish()
     rec = Record("l1" + (" --control" if a.control else ""), out, {"plugin": str(root), "hosts": hosts})
     rec.meta["plugin_version"] = plugin_version(root)
     rec.meta["always_load"] = launch_spec("code", root)["always_load"] if (root / ".mcp.json").exists() else None
@@ -755,12 +841,25 @@ def run_l1(a) -> int:
           f"{rec.meta['machine']}; record in {out}", flush=True)
     work = Path(tempfile.mkdtemp(prefix="rc-l1-")).resolve()
     try:
+        if getattr(a, "info_from", None):
+            carry_information(rec, Path(a.info_from))
         jobs = []
         with ThreadPoolExecutor(max_workers=12) as pool:
             if not a.control:
-                jobs += [pool.submit(l1_skills, rec, root)]
-                jobs += [pool.submit(l1_start, rec, h, root, work) for h in hosts]
-                jobs += [pool.submit(l1_onboarding, rec, h) for h in hosts if not a.skip_onboarding]
+                # Claude Code's cold session alone, as a person's Claude Code starts one Theodore server: the others
+                # start once its tools are listed (three cold starts at once share the machine and its first loads).
+                alone = threading.Event()
+                if "code" not in hosts:
+                    alone.set()
+
+                def after(fn, *args):
+                    alone.wait(180)
+                    return fn(*args)
+                if "code" in hosts:
+                    jobs += [pool.submit(l1_start, rec, "code", root, work, cold_done=alone)]
+                jobs += [pool.submit(after, l1_skills, rec, root)]
+                jobs += [pool.submit(after, l1_start, rec, h, root, work) for h in hosts if h != "code"]
+                jobs += [pool.submit(after, l1_onboarding, rec, h) for h in hosts if not a.skip_onboarding]
             else:
                 jobs += [pool.submit(l1_controls, rec, root, work, h, a) for h in hosts]
             for j in jobs:
@@ -831,6 +930,10 @@ def main(argv=None) -> int:
     p1.add_argument("--control", action="store_true", help="run the planted faults: each must turn its check red")
     p1.add_argument("--skip-onboarding", action="store_true")
     p1.add_argument("--ready-timeout", type=float, default=300.0)
+    p1.add_argument("--fresh-only", action="store_true", help="only Claude Code's cold session on a fresh runner, shown as "
+                    "information (no limit); the workflow runs it on Windows before it warms PowerShell")
+    p1.add_argument("--samples", type=int, default=1, help="--fresh-only: sessions (the first alone is the fresh runner's)")
+    p1.add_argument("--info-from", help="a --fresh-only record.json whose information rows this record shows")
     p1.add_argument("--out")
     p2 = sub.add_parser("l2", help="first-decision probes with a real model (<= 3 min)")
     add_l2_arguments(p2)
