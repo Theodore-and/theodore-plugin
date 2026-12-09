@@ -783,6 +783,19 @@ class Engine(ClientCase):
         self.assertEqual(self.client("guide", "pptx", env={"THEODORE_TEST_CLOCK_OFFSET": str(7 * 3600)}).returncode, 0)
         self.assertEqual(self.client("pptx", "version").stdout.strip(), self.ENGINE_VERSION)
 
+    def test_a_licence_the_new_engine_refuses_is_the_answer_of_update_apply(self):
+        # TR-95QHFB on 0.5.41: the job recorded NO_ENTITLEMENT, but `update --apply` answered "still downloading" forever.
+        self.ready()
+        self.api.publish_engine("1.0.1", engine_zip("1.0.1", refuse="entitlement_untrusted"))
+        first, nxt, _t = self.assertStatus(self.client("update", "--apply"), "NO_ENTITLEMENT", 70)
+        self.assertIn("entitlement_untrusted", first)
+        self.assertIn("login --start", nxt)
+        self.assertEqual(self.state("engines/current.json")["version"], self.ENGINE_VERSION)
+        self.assertFalse((self.box.home / "engines" / "1.0.1.partial").exists())
+        self.assertFalse(self.state("update.json").get("failed"))
+        self.api.publish_engine("1.0.2", engine_zip("1.0.2"))
+        self.assertStatus(self.client("update", "--apply"), "OK", 0)
+
     def test_manual_rollback_holds_the_version_back(self):
         self.ready()
         self.api.publish_engine("1.0.1", engine_zip("1.0.1"))

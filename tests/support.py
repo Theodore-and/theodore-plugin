@@ -150,7 +150,7 @@ def zip_bytes(files: dict[str, bytes], prefix: str = "") -> bytes:
 
 
 @lru_cache(maxsize=32)
-def engine_zip(version: str, skill_text: str | None = None, broken: bool = False, prefix: str = "") -> bytes:
+def engine_zip(version: str, skill_text: str | None = None, broken: bool = False, prefix: str = "", refuse: str | None = None) -> bytes:
     files = {
         "VERSION": version.encode(),
         "package.json": json.dumps({"name": "fake-engine", "dependencies": {ENGINE_DEPENDENCY: "*"}}).encode(),
@@ -161,6 +161,8 @@ def engine_zip(version: str, skill_text: str | None = None, broken: bool = False
     }
     if broken:
         files["BROKEN"] = b"1"
+    if refuse:
+        files["REFUSE"] = refuse.encode()
     return zip_bytes(files, prefix)
 
 
