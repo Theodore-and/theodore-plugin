@@ -234,7 +234,9 @@ class SetupTimeline(unittest.TestCase):
         (home / "runtime" / "current.txt").write_text("rt1")
         (home / "client" / "0.5.35").mkdir(parents=True)
         (home / "runtime" / "rt1" / ".ready").write_text("")
-        time.sleep(0.5)
+        deadline = time.monotonic() + 10
+        while "client 0.5.35 in place" not in watch.seen and time.monotonic() < deadline:
+            time.sleep(0.05)
         steps = {x["step"]: x["ms"] for x in watch.stop()}
         for step in ("download stage1-python.tar.gz (first seen)", "unpack runtime/rt1.stage1 (first seen)",
                      "runtime part python in place", "client 0.5.35 in place", "runtime ready (.ready)"):
