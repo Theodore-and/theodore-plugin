@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.39
+
+- On Windows, Git Bash's own finishing step now runs once while it installs, instead of twice at the same time.
+
 ## 0.5.38
 
 - On Windows, Git Bash for Claude Code now installs with no window, and also when Theodore was added as a plugin
