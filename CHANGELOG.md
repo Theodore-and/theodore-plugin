@@ -1,5 +1,15 @@
 # Changes
 
+## 0.5.40
+
+- On Windows, Git Bash's finishing step no longer leaves a false failure line in Theodore's log.
+
+## 0.5.38
+
+- On Windows, Git Bash for Claude Code now installs with no window, and also when Theodore was added as a plugin
+  first: it begins once Theodore's runtime is ready, so the first answer is not slowed. Only one install runs at a
+  time, and one that failed is not started again in the background.
+
 ## 0.5.37
 
 - On Windows, the installer's Git Bash download unpacks where Theodore looks for it again, so Claude Code can load

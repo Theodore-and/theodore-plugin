@@ -401,18 +401,22 @@ class NoWindowStarts(unittest.TestCase):
             if path.suffix == ".py":
                 self.assertTrue("os.startfile" not in text or name == "account.py", f"{path}: os.startfile")
 
-    def test_a_self_extractor_only_unpacks(self):
-        """PortableGit's self-extractor runs git-bash.exe in a new console after unpacking (its RunProgram), which
-        Windows Terminal shows: every call of a self-extractor (-y with -o<folder>) unpacks only (-nr), silently (-gm2)."""
+    def test_a_self_extractor_reads_its_folder_and_starts_hidden(self):
+        """PortableGit's self-extractor (a 7z Setup SFX) reads only -o<folder> and -y, and stops reading at the first
+        switch it does not know: -gm2 and -nr were never read, and before -o they lost it (0.5.33 to 0.5.36, measured
+        on a GitHub Windows runner, 9 Dec 2026). Its progress dialog shows unless it starts with SW_HIDE, which
+        CREATE_NO_WINDOW does not give a windowed program. Every call: the folder first, only switches it reads, and
+        a hidden STARTUPINFO."""
         found = 0
         for path in sorted((support.ROOT / "client" / "theodore_client").rglob("*.py")):
             text = self.code(path)
             for match in re.finditer(r'\[[^\]\n]*f"-o\{[^\]\n]*\]|\[[^\]\n]*"-y"[^\]\n]*f"-o\{', text):
                 found += 1
-                # The folder first: the extractor stops reading switches at the first it does not know (9 Dec 2026).
                 self.assertRegex(match.group(0), r'^\[[^,\]]*,\s*f"-o\{', f"{path}: -o after another switch is never read")
-                self.assertIn('"-nr"', match.group(0), f"{path}: a self-extractor that runs its RunProgram")
-                self.assertIn('"-gm2"', match.group(0), f"{path}: a self-extractor with its dialog")
+                for switch in re.findall(r'(?<!f)"(-[^"]*)"', match.group(0)):
+                    self.assertEqual(switch, "-y", f"{path}: {switch} is not read, and ends the extractor's reading")
+                call = text[match.end():match.end() + 400].split("\n\n", 1)[0]
+                self.assertIn("startupinfo=_hidden_startupinfo()", call, f"{path}: a self-extractor started without SW_HIDE")
         self.assertGreaterEqual(found, 1)
 
     def test_the_guard_catches_a_hidden_start(self):

@@ -2642,6 +2642,16 @@ def install_git(job: Job | None = None) -> Path:
         raise Status("UNSUPPORTED_PLATFORM", "Theodore fetches Git Bash only for Claude Code on Windows x64.",
                      "ask the user to install Git for Windows from https://git-scm.com/downloads/win.",
                      "Please install Git for Windows (git-scm.com) so Claude Code can load Theodore's skills.")
+    # One install at a time on this computer (a background job, a `tools install git`, a resumed job): the second waits
+    # for the first, then finds its Git Bash and returns it. Never two extractors side by side.
+    with core.lock("git-install", timeout=GIT_INSTALL_WAIT_S):
+        return _install_git_locked(pin, job)
+
+
+GIT_INSTALL_WAIT_S = 1800.0
+
+
+def _install_git_locked(pin: dict, job: Job | None) -> Path:
     home = core.home()
     existing = theodore_git_bash()
     if existing and core.read_text(home.tools / "git" / ".version") == pin["version"]:
@@ -2671,17 +2681,16 @@ def install_git(job: Job | None = None) -> Path:
     partial.mkdir(parents=True)
     if job:
         job.progress("unpacking Git Bash")
-    # A 7-Zip self-extractor (7zsfxmm): -y answers yes, -gm2 shows no extraction dialog, -nr unpacks only, -o names
-    # the folder. Left to itself it then runs its RunProgram, git-bash.exe --needs-console --hide post-install.bat: a
-    # new console (CREATE_NEW_CONSOLE) only asked to hide, which Windows Terminal shows where it is the default
-    # terminal (a Windows 11 install, 8 Dec 2026: terminals opened one after another during set-up). So -nr, and
-    # post-install.bat is run below by cmd in this job's hidden console.
-    # -o comes FIRST: PortableGit's extractor (a 7z Setup SFX) reads its switches only up to the first it does not know,
-    # so with -gm2 or -nr before it, -o was never read and it unpacked into <staging>\PortableGit beside the archive
-    # (0.5.33 to 0.5.36: Git Bash installed for no one; a GitHub Windows runner, 9 Dec 2026).
+    # PortableGit's self-extractor is a "7z Setup SFX" (7zS.sfx) that reads -o<folder> and -y, in order, and stops at
+    # the first switch it does not know: given `-y -gm2 -nr -o<folder>` it never read -o and unpacked to its config's
+    # InstallPath, PortableGit\ beside the archive (0.5.33 to 0.5.36; measured on windows-latest). So -o comes first,
+    # and only the two it reads are given. It then runs its RunProgram (git-bash.exe --hide post-install.bat, which
+    # deletes itself), with no switch to stop it. CREATE_NO_WINDOW hides a console only: the extractor is a windowed
+    # program, and only SW_HIDE in its STARTUPINFO hides its "Please, wait..." dialog (measured: no visible window).
     try:
-        subprocess.run([str(archive), f"-o{partial}", "-y", "-gm2", "-nr"], check=True, capture_output=True, timeout=900,
-                       stdin=subprocess.DEVNULL, creationflags=0x08000000 if IS_WINDOWS else 0)
+        subprocess.run([str(archive), f"-o{partial}", "-y"], check=True, capture_output=True, timeout=900,
+                       stdin=subprocess.DEVNULL, creationflags=core.CREATE_NO_WINDOW if IS_WINDOWS else 0,
+                       startupinfo=_hidden_startupinfo())
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         core.remove_tree(partial)
         raise api.setup_failed("DISK", f"Git Bash (PortableGit) could not be unpacked: {exc}") from None
@@ -2696,10 +2705,21 @@ def install_git(job: Job | None = None) -> Path:
     return target / "bin" / "bash.exe"
 
 
+def _hidden_startupinfo():
+    """A STARTUPINFO that starts a windowed program hidden (STARTF_USESHOWWINDOW, SW_HIDE); None off Windows."""
+    if not IS_WINDOWS:
+        return None
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= 0x00000001          # STARTF_USESHOWWINDOW
+    info.wShowWindow = 0                # SW_HIDE
+    return info
+
+
 def _git_post_install(folder: Path) -> None:
-    """PortableGit's own post-install.bat (its /etc/post-install scripts, then it deletes itself), which its extractor
-    would have run in a console of its own: here cmd runs it in this process's console, hidden (CREATE_NO_WINDOW), with
-    its output captured. Git Bash works without it, so a failure is logged and the install goes on."""
+    """PortableGit's own post-install.bat (its /etc/post-install scripts, then it deletes itself), which the extractor's
+    RunProgram normally runs and consumes. Left behind, cmd runs it in this process's console, hidden
+    (CREATE_NO_WINDOW), with its output captured. Git Bash works without it, so a failure is logged and the install
+    goes on."""
     script = folder / "post-install.bat"
     if not IS_WINDOWS or not script.is_file():
         return
@@ -2707,8 +2727,11 @@ def _git_post_install(folder: Path) -> None:
     try:
         done = subprocess.run([cmd, "/d", "/c", str(script)], capture_output=True, timeout=300, stdin=subprocess.DEVNULL,
                               cwd=str(folder), creationflags=core.CREATE_NO_WINDOW)
-        if done.returncode != 0:
-            core.log(f"git: post-install.bat ended with {done.returncode}")
+        # The script deletes itself as its last step, and cmd, finding its batch file gone, then ends with 1: that is
+        # its normal end (rig 2, 9 Dec 2026). Only a script still there after the run is a failure worth a line.
+        if done.returncode != 0 and script.is_file():
+            tail = (done.stderr or done.stdout or b"").decode("utf-8", "replace").strip()[-300:]
+            core.log(f"git: post-install.bat ended with {done.returncode} and is still there: {tail}")
     except (OSError, subprocess.SubprocessError) as exc:
         core.log(f"git: post-install.bat not run ({exc.__class__.__name__})")
 
