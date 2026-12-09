@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.41
+
+- An engine update that finds this computer's licence expired renews it and tries again, instead of failing as an
+  internal error and waiting hours before the next try.
+
 ## 0.5.40
 
 - On Windows, Git Bash's finishing step no longer leaves a false failure line in Theodore's log.

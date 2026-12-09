@@ -667,6 +667,10 @@ def _self_test(directory: Path, runtime_id: str) -> None:
     # STATUS_CONTROL_C_EXIT and STATUS_DLL_INIT_FAILED, in signed or unsigned form.
     if IS_WINDOWS and (done.returncode & 0xFFFFFFFF) in (0xC000013A, 0xC0000142):
         raise EngineInterrupted(done.returncode)
+    if done.returncode in (1, LICENCE_EXIT):     # the licence, not the engine: answered as a command's refusal is
+        refusal = refusal_in_output(done.stdout, done.returncode)
+        if refusal is not None:
+            raise refusal
     if done.returncode != 0:
         raise EngineError(f"the engine's self-test exited {done.returncode}: {core.child_text(done.stderr or done.stdout).strip()[-200:]}")
     verbs = usage_verbs(core.child_text(done.stdout))
@@ -873,7 +877,7 @@ def stage_engine(entry: dict, job: Job | None = None, lock_timeout: float = 600.
                 job.progress(f"retrying engine {version} self-test")
                 _self_test(partial, runtime_id)
             first_start(partial, runtime_id, label=version)
-        except EngineInterrupted:
+        except Status:      # interrupted, or a refused licence: not a fault of this engine, never marked failed
             core.remove_tree(partial)
             raise
         except EngineError as exc:

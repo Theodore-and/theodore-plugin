@@ -192,6 +192,42 @@ class InterruptedSelfTest(unittest.TestCase):
                 report.assert_not_called()
 
 
+class RefusedSelfTest(unittest.TestCase):
+    def test_a_licence_refused_at_the_self_test_is_renewed_and_never_marks_the_version_failed(self):
+        version = "1.0.9"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = zip_bytes({"skills/pptx/scripts/pptx.py": (
+                "import json, sys\n"
+                "print(json.dumps({'ok': False, 'code': 'entitlement_expired', 'message': 'expired'}))\n"
+                "sys.exit(77)\n").encode()})
+            entry = {"version": version, "runtime_id": "rt-test", "sha256": hashlib.sha256(archive).hexdigest()}
+
+            def download(_url, dest, **_kwargs):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(archive)
+
+            with (mock.patch.dict(os.environ, {"THEODORE_HOME": str(root / "home")}), mock.patch.object(core, "_HOME", None),
+                  mock.patch.object(core, "_LOG_FILE", None), mock.patch.object(install, "runtime_ready", return_value=True),
+                  mock.patch.object(install, "engine_python", return_value=Path(sys.executable)),
+                  mock.patch.object(install, "_prepare_engine"), mock.patch.object(install.credentials, "load", return_value={"installation_secret": "test"}),
+                  mock.patch.object(install.api, "url_for", return_value="https://example.invalid/engine"),
+                  mock.patch.object(install.api, "download", side_effect=download),
+                  mock.patch.object(install.account, "refresh") as renewed,
+                  mock.patch.object(commands, "file_internal_report") as report):
+                home = core.home()
+                core.write_json(home.state / "engine-update.json", entry)
+                core.write_json(home.engines / "current.json", {"version": "1.0.8"})
+                core.write_json(home.engines / "1.0.8" / ".theodore-engine.json", {"version": "1.0.8"})
+                self.assertEqual(commands.engine_update_job(), 75)
+                self.assertEqual(core.Job("engine-update").read()["failed"]["cause"], "RETRY")
+                renewed.assert_called_once()
+                self.assertEqual(install.current_engine(), "1.0.8")
+                self.assertNotIn("failed", install.update_state())
+                self.assertFalse(list(home.engines.glob("*.partial")))
+                report.assert_not_called()
+
+
 class FirstStartUnit(unittest.TestCase):
     """install.first_start on a stand-in engine in a home of its own."""
 
