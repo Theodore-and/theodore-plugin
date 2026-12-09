@@ -817,6 +817,9 @@ class Engine(ClientCase):
         self.api.publish_engine("1.0.1", engine_zip("1.0.1"))
         later = {"THEODORE_TEST_CLOCK_OFFSET": str(7 * 3600)}
         self.assertIn(f"pptx {self.ENGINE_VERSION} ", self.client("guide", "pptx", env=later).stdout.splitlines()[0])
+        first, nxt, _t = self.assertStatus(self.client("update", "--apply"), "OK", 0)    # the pin is the answer, not "still downloading"
+        self.assertIn(f"pinned to {self.ENGINE_VERSION}", first)
+        self.assertIn("--unpin", nxt)
         self.assertStatus(self.client("update", "--unpin"), "OK", 0)
         self.assertStatus(self.client("update", "--apply"), "OK", 0)
         self.assertEqual(self.client("pptx", "version").stdout.strip(), "1.0.1")
