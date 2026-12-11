@@ -39,7 +39,7 @@
 #                                      inherited from (a runtime change runs `all`)
 #   ci/run.sh lock-status              the shared lock's holder and its queue in order (lock-waits: today's waits and holds)
 #
-# Per platform: "shim" is sync_launchers --check and every test suite (on Windows against the real bundle, as the
+# Per platform: "shim" is sync_launchers --check --neutral and every test suite (on Windows against the real bundle, as the
 # workflow did); "runtime" is build_bundle, smoke_test, and the launcher and installer suites against that bundle.
 # Each runs with the pinned python-build-standalone CPython of the platform (ci/bootstrap_python.py), the same file
 # users get. Outputs: ci/out/<platform>/{shim,runtime}.log and .result (pass, fail or not-run), bundle/ (the
@@ -126,7 +126,7 @@ run_mac() { # name platform-key arch-prefix
   say "$name: $($prefix "$PY" -c 'import platform,sys; print(sys.version.split()[0], platform.machine())')"
   if [ "${CI_JOBS:-}" = runtime ]; then result "$name" shim not-run; else
   ( cd "$ROOT" && export PYTHONDONTWRITEBYTECODE=1 TMPDIR="$dir/tmp" &&
-    $prefix "$PY" tools/sync_launchers.py --check && $prefix "$PY" $SHIM_SUITE ) > "$dir/shim.log" 2>&1 \
+    $prefix "$PY" tools/sync_launchers.py --check --neutral && $prefix "$PY" $SHIM_SUITE ) > "$dir/shim.log" 2>&1 \
     && result "$name" shim pass || result "$name" shim fail
   fi
   [ -n "${CI_SHIM_ONLY:-}" ] && { result "$name" runtime not-run; rm -rf "${dir:?}/work" "${dir:?}/tmp"; return; }
@@ -194,7 +194,7 @@ run_linux() { # name docker-platform platform-key
   mkdir -p "$dir"; rm -rf "${dir:?}/bundle"; rm -f "$dir/"*.result
   # the shim job's line in the container (CI_JOBS=runtime: not run)
   if [ "${CI_JOBS:-}" = runtime ]; then shimline='echo not-run > $O/shim.result'
-  else shimline='( $PY tools/sync_launchers.py --check && $PY '"$SHIM_SUITE"' ) > $O/shim.log 2>&1 && echo pass > $O/shim.result || echo fail > $O/shim.result'; fi
+  else shimline='( $PY tools/sync_launchers.py --check --neutral && $PY '"$SHIM_SUITE"' ) > $O/shim.log 2>&1 && echo pass > $O/shim.result || echo fail > $O/shim.result'; fi
   in_container "$dplat" "$name" "$SETUP
     chown -R tester /repo/ci/out/$name /repo/ci/out/cache
     su tester -c 'cd /repo; O=ci/out/$name; export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
@@ -264,7 +264,7 @@ sudo docker run --rm --platform $dplat -v ~/n/repo:/repo:ro -v ~/n/out/$name:/re
     chown -R tester /repo/ci/out/$name /repo/ci/out/cache
     su tester -c "cd /repo; O=ci/out/$name; export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
       PY=\\\$(python3 ci/bootstrap_python.py $key /home/tester/py ci/out/cache) || exit 1
-      ( \\\$PY tools/sync_launchers.py --check && \\\$PY $shim ) > \\\$O/shim.log 2>&1 && echo pass > \\\$O/shim.result || echo fail > \\\$O/shim.result
+      ( \\\$PY tools/sync_launchers.py --check --neutral && \\\$PY $shim ) > \\\$O/shim.log 2>&1 && echo pass > \\\$O/shim.result || echo fail > \\\$O/shim.result
       $only
       ( \\\$PY runtime/build/build_bundle.py --platform $key --out \\\$O/bundle --work /tmp/work --cache ci/out/cache/bundle-$key &&
         \\\$PY runtime/build/smoke_test.py --bundle \\\$O/bundle --platform $key &&

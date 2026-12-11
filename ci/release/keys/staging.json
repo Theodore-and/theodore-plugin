@@ -1,0 +1,13 @@
+{
+  "keys": [
+    {
+      "kty": "OKP",
+      "crv": "Ed25519",
+      "x": "6aEKum-Fve8rBvxbiaFUjgC7NMPdbVyT4nqgP6KNiaA",
+      "kid": "man-staging-20261110-8bf2ba94",
+      "use": "sig",
+      "alg": "EdDSA",
+      "purpose": "manifest"
+    }
+  ]
+}

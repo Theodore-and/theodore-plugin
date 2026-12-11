@@ -10,7 +10,10 @@
    sha256). The installer trusts nothing it has not checked against these.
 4. Embeds readable PowerShell in the batch bootstraps and retains the existing WSL helper in the shell bootstraps.
 
-`--check` changes nothing and exits 1 when something is out of step (tests and CI use it).
+`--check` changes nothing and exits 1 when something is out of step (tests and CI use it). `--check --neutral` (the
+gate's form, pipeline design A.1) leaves the stamp fields out of the comparison: the client's version, sha256 and size
+pins and shim_version, which only the release pipeline's own commit writes (tools/release_stamp.py NEUTRAL_RULES, the
+same list as the gate key), so a PR that changes the client needs no restamp; everything else must be in step.
 
 At deploy, one command points a checkout at an environment and stamps the manifest keys:
 
@@ -358,10 +361,29 @@ def stamped_tree(env: str | None = None, jwks: dict | None = None, *, keep_pins:
     return tree
 
 
+def out_of_step(tree: dict[str, bytes], neutral: bool = False) -> list[str]:
+    """The files of `tree` whose checked-in bytes differ from it; with `neutral`, stamp fields aside."""
+    if neutral:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from release_stamp import NEUTRAL_RULES, neutral_text
+    stale = []
+    for rel, data in tree.items():
+        path = ROOT / rel
+        have = path.read_bytes() if path.exists() else None
+        if have == data:
+            continue
+        if neutral and have is not None and rel in NEUTRAL_RULES and \
+                neutral_text(rel, have.decode("utf-8")) == neutral_text(rel, data.decode("utf-8")):
+            continue
+        stale.append(rel)
+    return stale
+
+
 def main() -> int:
     import argparse
     parser = argparse.ArgumentParser(description="Stamp launcher.json and refresh the generated launcher copies.")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--neutral", action="store_true", help="with --check: stamp fields (client pins, shim_version) aside")
     parser.add_argument("--keep-pins", action="store_true", help="refresh or check generated text using the existing release pins")
     parser.add_argument("--env", choices=sorted(ORIGINS))
     parser.add_argument("--keys", help="key set as GET /v1/keys serves it")
@@ -369,12 +391,16 @@ def main() -> int:
     check = args.check
     if args.keep_pins and (args.env or args.keys):
         parser.error("--keep-pins cannot stamp an environment or keys")
+    if args.neutral and not check:
+        parser.error("--neutral only checks")
     problems = []
     jwks = json.loads(Path(args.keys).read_text(encoding="utf-8")) if args.keys else None
-    for rel, data in stamped_tree(args.env, jwks, keep_pins=args.keep_pins).items():
-        path = ROOT / rel
-        if path.exists() and path.read_bytes() == data:
+    tree = stamped_tree(args.env, jwks, keep_pins=args.keep_pins)
+    stale = set(out_of_step(tree, neutral=args.neutral))
+    for rel, data in tree.items():
+        if rel not in stale:
             continue
+        path = ROOT / rel
         copy_of = SOURCE / path.name if path.parent in COPIES else None
         problems.append(f"{rel} differs from {copy_of.relative_to(ROOT)}" if copy_of else f"{rel} is stale (pins or addresses)")
         if not check:

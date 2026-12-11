@@ -1,0 +1,79 @@
+# The release pause (pipeline design A.6, approved values off | production | all): the repository variable
+# RELEASE_PAUSE in each repository, set only by a release owner through this workflow.
+#   production  everything runs up to and including the staging smokes; promote ends held
+#   all         nothing publishes; plan ends held
+#   off         no pause
+#   resume      sets off and dispatches release.yml on each repository's main, so nothing held is lost
+#
+#   gh workflow run pause.yml -f repo=all -f state=production -f reason="..."
+#
+# Who: github.actor must be listed in the repository variable RELEASE_OWNERS (logins, comma-separated). How: the release
+# App's token (environment release-commit; the App needs Variables and Actions write on the three repositories).
+# Read at plan, before the staging publish and before promote; never stops verify, the follow or a rollback. Kept in
+# GitHub, not in the backend, so a broken backend can still receive its own fix.
+name: pause
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "plugin | theodore | presentations | all"
+        type: choice
+        options: [all, plugin, theodore, presentations]
+        default: all
+      state:
+        description: "off | production | all | resume"
+        type: choice
+        options: [production, all, off, resume]
+      reason:
+        description: "why (goes into the run summary)"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release-pause
+  cancel-in-progress: false
+
+jobs:
+  set:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release-commit
+    permissions: {}
+    steps:
+      - name: release owner only
+        env: { OWNERS: "${{ vars.RELEASE_OWNERS }}", ACTOR: "${{ github.actor }}" }
+        run: |
+          case ",$(printf '%s' "$OWNERS" | tr -d ' ')," in *",$ACTOR,"*) echo "$ACTOR is a release owner" ;; *) echo "::error::$ACTOR is not in RELEASE_OWNERS"; exit 1 ;; esac
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: theodore-plugin,theodore,theodore-presentations
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          TARGET: ${{ inputs.repo }}
+          STATE: ${{ inputs.state }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            all) repos="theodore-plugin theodore theodore-presentations" ;;
+            plugin) repos="theodore-plugin" ;;
+            theodore) repos="theodore" ;;
+            presentations) repos="theodore-presentations" ;;
+          esac
+          value="$STATE"; [ "$STATE" = resume ] && value=off
+          for r in $repos; do
+            gh variable set RELEASE_PAUSE --repo "$OWNER/$r" --body "$value"
+            echo "$r: RELEASE_PAUSE=$value"
+            if [ "$STATE" = resume ]; then
+              gh workflow run release.yml --repo "$OWNER/$r" --ref main && echo "$r: release.yml dispatched on main"
+            fi
+          done
+          printf '**pause** %s -> %s by %s: %s\n' "$TARGET" "$STATE" "$GITHUB_ACTOR" "$REASON" >> "$GITHUB_STEP_SUMMARY"

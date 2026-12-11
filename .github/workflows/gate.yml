@@ -22,4 +22,10 @@ concurrency:
 
 jobs:
   gate:
+    # A release commit changes stamp fields only: the pipeline reuses the gate of the commit it releases by its
+    # stamp-neutral key (tools/release_stamp.py neutral-key), so the pool never runs for it (pipeline design A.1). Only
+    # the release App's own push to main is skipped: a Release-Stamp trailer is text anyone can type, so a push by
+    # anyone else (or with RELEASE_BOT_NAME unset) is gated as usual, and ci/release/plan.sh refuses any release commit
+    # whose diff against its parent is more than stamp fields. The proof: release-dryrun.yml, jobs gate-skip-*.
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'Release-Stamp:') && vars.RELEASE_BOT_NAME != '' && github.actor == vars.RELEASE_BOT_NAME) }}
     uses: Theodore-and/theodore-plugin/.github/workflows/gate-jobs.yml@main

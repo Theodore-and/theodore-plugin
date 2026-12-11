@@ -1,0 +1,32 @@
+# The Linux smoke of a release (pipeline design A.3 "smoke-linux"; with env production and the canary account it is
+# the watch's deep smoke): a fresh install from the environment's own install.sh with a one-time code, sign-in, one
+# deck build, and the routing probe. Holds only <env>-smoke's SMOKE_CODE_TOKEN (it mints a code for the smoke or
+# canary account and nothing else): it runs the candidate's code, so nothing here can publish.
+# Prints versions and exit codes only: this repository's logs are public, so never guidance text or a code.
+name: staging-smoke
+
+on:
+  workflow_call:
+    inputs:
+      env: { type: string, default: staging }
+      expect_version: { type: string, required: true }
+      release_sha: { type: string, required: true }
+
+permissions: {}
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    environment: ${{ inputs.env }}-smoke
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: "${{ inputs.release_sha }}", persist-credentials: false, sparse-checkout: "ci/release\nci/smoke" }
+      - name: install, sign in, build one slide, routing probe
+        env:
+          TARGET_ENV: ${{ inputs.env }}
+          EXPECT: ${{ inputs.expect_version }}
+          SMOKE_CODE_TOKEN: ${{ secrets.SMOKE_CODE_TOKEN }}
+          ROLE: ${{ inputs.env == 'production' && 'canary' || 'smoke' }}
+        run: ci/smoke/linux.sh

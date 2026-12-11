@@ -1,0 +1,315 @@
+# The plugin's release pipeline (pipeline design A, approved 7 Dec 2026 with FIX 1 and FIX 2): a merge to main reaches
+# production in about 10 minutes with no hand-off. Each step's script is in ci/release/ and says what it checks.
+#
+#   plan ─ stamp-build ─┬─ win-jump (arrange) ──────────────┐
+#                       └─ staging ─┬─ smoke-linux ─────────┤
+#                                   └─ (win-jump act+assert)┴─ staging-check ─ promote ─ verify ─ deep-smoke
+#                                                                                         └─ follow (release-watch.yml)
+#                                                                        rollback ◄─ verify or deep smoke failed
+#
+# Credentials live only in GitHub Environments whose deployment branches are main alone (no repository or organisation
+# secrets; top-level permissions none). A job that runs built or downloaded code (the smokes, win-jump) holds nothing
+# that can publish: only staging-smoke's SMOKE_CODE_TOKEN, which mints a one-time code for the smoke account.
+#   release-commit  RELEASE_APP_ID, RELEASE_APP_KEY        stamp-build (the push of the release commit and tag)
+#   staging         R2_ID, R2_SECRET, PUBLISH_TOKEN, PROMOTE_TOKEN; vars R2_ENDPOINT, R2_BUCKET
+#   production      the same names for production
+#   staging-smoke   SMOKE_CODE_TOKEN                       smoke-linux, win-jump
+#   production-smoke SMOKE_CODE_TOKEN (canary role)        deep-smoke
+# The pause is the repository variable RELEASE_PAUSE (off | production | all; pause.yml sets it): read at plan, before
+# the staging publish and before promote; never stops verify, the follow or a rollback.
+# A run whose source is no longer main's head ends "superseded"; GitHub keeps one pending run per group, so the newer
+# head ships both changes. The 60-minute watch runs in the Worker's cron (backend PR #532); release-watch.yml follows it
+# in its own group, so the next release does not wait an hour.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Roll forward / re-ship: the Release-Of sha of an earlier plugin-v* tag (FIX 1). Empty: main's head."
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: release-plugin
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    # runs for the release App's own push too: plan verifies the release commit (stamp fields only) and ends the run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions: { contents: read, actions: read, statuses: read, pull-requests: read }
+    outputs:
+      go: ${{ steps.p.outputs.go }}
+      why: ${{ steps.p.outputs.why }}
+      source: ${{ steps.p.outputs.source }}
+      restore_tag: ${{ steps.p.outputs.restore_tag }}
+      base_tag: ${{ steps.p.outputs.base_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          SOURCE: ${{ inputs.source }}
+          RELEASE_PAUSE: ${{ vars.RELEASE_PAUSE }}
+        run: ci/release/plan.sh
+
+  # The numbers each environment has registered (read-only, promote token), for the version pick.
+  seen-staging:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: staging
+    permissions: { contents: read }
+    outputs: { versions: "${{ steps.s.outputs.versions }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false, sparse-checkout: ci/release }
+      - id: s
+        env: { TOKEN: "${{ secrets.PROMOTE_TOKEN }}" }
+        run: |
+          source ci/release/lib.sh
+          echo "versions=$(plugin_builds staging | jq -c '[.builds[].version]')" >> "$GITHUB_OUTPUT"
+  seen-production:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    permissions: { contents: read }
+    outputs: { versions: "${{ steps.s.outputs.versions }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false, sparse-checkout: ci/release }
+      - id: s
+        env: { TOKEN: "${{ secrets.PROMOTE_TOKEN }}" }
+        run: |
+          source ci/release/lib.sh
+          echo "versions=$(plugin_builds production | jq -c '[.builds[].version]')" >> "$GITHUB_OUTPUT"
+
+  stamp-build:
+    needs: [plan, seen-staging, seen-production]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-commit
+    permissions: { contents: read, id-token: write, attestations: write }
+    outputs:
+      version: ${{ steps.s.outputs.version }}
+      release_sha: ${{ steps.s.outputs.release_sha }}
+      pushed: ${{ steps.push.outputs.pushed }}
+      runtime_id: ${{ steps.s.outputs.runtime_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      # Steps 1-5 of ci/release/stamp.sh run with no credential at all; the App token is minted for the push only.
+      - id: s
+        env:
+          SOURCE: ${{ needs.plan.outputs.source }}
+          RESTORE_TAG: ${{ needs.plan.outputs.restore_tag }}
+          RELEASE_BOT_NAME: ${{ vars.RELEASE_BOT_NAME }}
+          RELEASE_BOT_EMAIL: ${{ vars.RELEASE_BOT_EMAIL }}
+          SEEN_STAGING: ${{ needs.seen-staging.outputs.versions }}
+          SEEN_PRODUCTION: ${{ needs.seen-production.outputs.versions }}
+        run: |
+          printf '%s' "$SEEN_STAGING" | jq '[.[] | {version: .}]' > "$RUNNER_TEMP/seen-staging.json"
+          printf '%s' "$SEEN_PRODUCTION" | jq '[.[] | {version: .}]' > "$RUNNER_TEMP/seen-production.json"
+          export BUILDS_FILES="$RUNNER_TEMP/seen-staging.json $RUNNER_TEMP/seen-production.json"
+          ci/release/stamp.sh dist
+          if [ -f dist/production/build.json ]; then echo "runtime_id=$(jq -r .runtime_id dist/production/build.json)" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.s.outputs.superseded == 'false'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "dist/*/plugin/*.zip, dist/*/plugin/*.tar.gz, dist/*/client/*.tar, dist/*/install/*" }
+      - if: steps.s.outputs.superseded == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: "release-${{ steps.s.outputs.version }}", path: dist/, if-no-files-found: error }
+      - if: steps.s.outputs.superseded == 'false'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with: { app-id: "${{ secrets.RELEASE_APP_ID }}", private-key: "${{ secrets.RELEASE_APP_KEY }}" }
+      - if: steps.s.outputs.superseded == 'false'
+        id: push
+        env: { APP_TOKEN: "${{ steps.app.outputs.token }}", V: "${{ steps.s.outputs.version }}" }
+        run: |
+          # fast-forward only (no force): a main that moved refuses the push and the run ends superseded
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)"
+          if git -c http.https://github.com/.extraheader="$auth" push --atomic "https://github.com/$GITHUB_REPOSITORY.git" \
+               HEAD:refs/heads/main "refs/tags/plugin-v$V"; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            echo "**superseded:** the push of plugin $V was refused (main moved); nothing was published" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  win-jump:
+    needs: stamp-build
+    if: needs.stamp-build.outputs.pushed == 'true'
+    uses: ./.github/workflows/win-jump.yml
+    permissions: { contents: read, statuses: write }
+    with:
+      version: ${{ needs.stamp-build.outputs.version }}
+      release_sha: ${{ needs.stamp-build.outputs.release_sha }}
+      env: staging
+
+  staging:
+    needs: stamp-build
+    if: needs.stamp-build.outputs.pushed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: staging
+    permissions: { contents: read, statuses: read }
+    outputs: { held: "${{ steps.p.outputs.held }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, persist-credentials: false, sparse-checkout: ci/release }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: "release-${{ needs.stamp-build.outputs.version }}", path: dist }
+      - id: p
+        env:
+          V: ${{ needs.stamp-build.outputs.version }}
+          RELEASE_SHA: ${{ needs.stamp-build.outputs.release_sha }}
+          RELEASE_PAUSE: ${{ vars.RELEASE_PAUSE }}
+          R2_ID: ${{ secrets.R2_ID }}
+          R2_SECRET: ${{ secrets.R2_SECRET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          PROMOTE_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source ci/release/lib.sh
+          if pause_holds staging; then out held true; summary "**held:** RELEASE_PAUSE=$RELEASE_PAUSE before the staging publish"; exit 0; fi
+          ci/release/publish.sh staging dist/staging
+          ci/release/wait-status.sh "$RELEASE_SHA" win-jump/arranged/ 2 420     # both matrix rows at their start state (arrange time on hosted Windows: unmeasured until staging-smoke exists)
+          ci/release/current.sh staging "$V"
+          out held false
+
+  smoke-linux:
+    needs: [stamp-build, staging]
+    if: needs.staging.outputs.held == 'false'
+    uses: ./.github/workflows/staging-smoke.yml
+    permissions: { contents: read }
+    with:
+      env: staging
+      expect_version: ${{ needs.stamp-build.outputs.version }}
+      release_sha: ${{ needs.stamp-build.outputs.release_sha }}
+
+  staging-check:
+    needs: [plan, stamp-build, staging, smoke-linux, win-jump]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: staging
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, persist-credentials: false, sparse-checkout: ci/release }
+      - env:
+          PROMOTE_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
+          ROLLFORWARD: ${{ needs.plan.outputs.restore_tag != '' }}
+        run: ci/release/blockers.sh staging "${{ needs.stamp-build.outputs.version }}" "" "$ROLLFORWARD"
+
+  promote:
+    needs: [plan, stamp-build, staging-check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    permissions: { contents: read, attestations: read }
+    outputs:
+      promoted: ${{ steps.p.outputs.promoted }}
+      previous: ${{ steps.p.outputs.previous }}
+      promoted_at: ${{ steps.p.outputs.promoted_at }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, persist-credentials: false, sparse-checkout: ci/release }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: "release-${{ needs.stamp-build.outputs.version }}", path: dist }
+      - name: attestation of what is uploaded
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: for f in dist/production/plugin/*.zip dist/production/plugin/*.tar.gz dist/production/client/*.tar dist/production/install/*; do gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" >/dev/null; done
+      - id: p
+        env:
+          V: ${{ needs.stamp-build.outputs.version }}
+          RELEASE_PAUSE: ${{ vars.RELEASE_PAUSE }}
+          ROLLFORWARD: ${{ needs.plan.outputs.restore_tag != '' }}
+          R2_ID: ${{ secrets.R2_ID }}
+          R2_SECRET: ${{ secrets.R2_SECRET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          PROMOTE_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
+        run: |
+          source ci/release/lib.sh
+          if pause_holds promote; then out promoted false; summary "**held:** RELEASE_PAUSE=$RELEASE_PAUSE: $V is on staging, not promoted (pause.yml resume dispatches it)"; exit 0; fi
+          previous="$(TOKEN="$PROMOTE_TOKEN" current_build production | cut -d' ' -f2)"
+          out previous "$previous"
+          rc=0; ci/release/blockers.sh production "$V" "$previous" "$ROLLFORWARD" || rc=$?
+          if [ "$rc" = 3 ]; then out promoted false; exit 0; fi
+          [ "$rc" = 0 ] || exit "$rc"
+          ci/release/publish.sh production dist/production
+          ci/release/current.sh production "$V"
+          out promoted_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          out promoted true
+
+  verify:
+    needs: [stamp-build, promote]
+    if: needs.promote.outputs.promoted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, persist-credentials: false, sparse-checkout: ci/release }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: "release-${{ needs.stamp-build.outputs.version }}", path: dist }
+      - run: ci/release/verify.sh production dist/production --wait 120
+
+  deep-smoke:
+    needs: [stamp-build, verify]
+    uses: ./.github/workflows/staging-smoke.yml
+    permissions: { contents: read }
+    with:
+      env: production
+      expect_version: ${{ needs.stamp-build.outputs.version }}
+      release_sha: ${{ needs.stamp-build.outputs.release_sha }}
+
+  follow:
+    needs: [stamp-build, promote, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { actions: write }
+    steps:
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh workflow run release-watch.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f version="${{ needs.stamp-build.outputs.version }}" -f previous="${{ needs.promote.outputs.previous }}" \
+            -f promoted_at="${{ needs.promote.outputs.promoted_at }}" -f runtime_id="${{ needs.stamp-build.outputs.runtime_id }}"
+
+  rollback:
+    needs: [stamp-build, promote, verify, deep-smoke]
+    if: always() && needs.promote.outputs.promoted == 'true' && (needs.verify.result == 'failure' || needs.deep-smoke.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    permissions: { contents: read, actions: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          R2_ID: ${{ secrets.R2_ID }}
+          R2_SECRET: ${{ secrets.R2_SECRET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          PROMOTE_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
+        run: |
+          why="verify ${{ needs.verify.result }}, deep smoke ${{ needs.deep-smoke.result }}"
+          ci/release/rollback.sh production "${{ needs.stamp-build.outputs.version }}" "${{ needs.promote.outputs.previous }}" \
+            "${{ needs.stamp-build.outputs.runtime_id }}" false "$why"
