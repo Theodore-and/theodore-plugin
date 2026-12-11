@@ -61,13 +61,10 @@ env:
     windows-x64-runtime:8of10
     windows-x64-runtime:9of10
     windows-x64-runtime:10of10
-    macos-x64-runtime:1of2
-    macos-x64-runtime:2of2
-    macos-x64-shim:1-3of9
-    macos-x64-shim:4-9of9
+    macos-x64-runtime
+    macos-x64-shim:darwin
     macos-arm64-runtime
-    macos-arm64-shim:1of8
-    macos-arm64-shim:2-8of8
+    macos-arm64-shim:darwin
   # Each row's job, by the name GitHub Actions gives it (the caller's job name and " / " left out), and the rows it
   # decides: the status job and .github/ci/gate-status.sh take a row's result from that job's conclusion only.
   JOB_ROWS: |
@@ -86,11 +83,10 @@ env:
     windows-x64 8/10|windows-x64-shim:8of10 windows-x64-runtime:8of10
     windows-x64 9/10|windows-x64-shim:9of10 windows-x64-runtime:9of10
     windows-x64 10/10|windows-x64-shim:10of10 windows-x64-runtime:10of10
-    macos-x64 1/3|macos-x64-runtime:1of2
-    macos-x64 2/3|macos-x64-runtime:2of2 macos-x64-shim:1-3of9
-    macos-x64 3/3|macos-x64-shim:4-9of9
-    macos-arm64 1/2|macos-arm64-runtime macos-arm64-shim:1of8
-    macos-arm64 2/2|macos-arm64-shim:2-8of8
+    macos-x64 runtime|macos-x64-runtime
+    macos-x64 darwin|macos-x64-shim:darwin
+    macos-arm64 runtime|macos-arm64-runtime
+    macos-arm64 darwin|macos-arm64-shim:darwin
     index|index-build
   # What each row reads, for reuse (gate_reused in .github/ci/gate-status.sh): <label pattern>|<path> ... ("." the whole
   # tree, "!<path>" an entry left out of it), the first line that matches; the gate's workflows and .github/ci are inputs
@@ -108,18 +104,33 @@ env:
     index-build *-runtime *-runtime:*
   # The jobs' matrices, an entry a line (the plan job hands each job its entries but those whose rows are all reused).
   # name: the job's name in JOB_ROWS; jobs: shim, runtime, or both when not given (ci/run.sh CI_JOBS); shim_part and
-  # runtime_part: CI_SHIM_PART and CI_RUNTIME_PART (k/n, or a-b/n: parts a to b on this machine); bundle: the job that
-  # hands its platform's bundle to the index. macOS: five jobs at a time on this plan, so five, each about the same
-  # length (the parts balanced by ci/test-durations.txt): on each platform one or two build the bundle and run a share
-  # of the runtime suites and of the shim suite, the other runs the rest of the shim suite. GitHub-hosted (free: this
-  # repository is public): macos-arm64 on Apple silicon (macos-15, 3 vCPU), macos-x64 on an Intel machine
-  # (macos-15-intel, 4 vCPU), natively: under Rosetta on the 3 vCPU it took twice as long; processes: one per vCPU.
+  # runtime_part: CI_SHIM_PART and CI_RUNTIME_PART (k/n, or a-b/n: parts a to b on this machine); shim_set: "darwin" runs
+  # only MACOS_SHIM_MODULES of the shim suite (ci/run.sh CI_SHIM_MODULES), its row <target>-shim:darwin; bundle: the job
+  # that hands its platform's bundle to the index.
+  # macOS runs what only macOS can show (ci-fast, 8 Dec 2026): the runtime job (the launcher and installer suites on the
+  # darwin bundle, which only a Mac builds) and the shim modules that hold macOS behaviour (MACOS_SHIM_MODULES). Every
+  # other shim module runs on linux-arm64, linux-x64 and windows-x64 in this same gate (their TMPDIR inside the checkout,
+  # as here: ci/run.sh in_container), and on a release/** head the darwin rows run the whole shim suite (CI_SHIM_MODULES
+  # empty; never reused from another commit: the plan job), so nothing reaches staging that a Mac has not run. Four jobs, not five: two gates side by side
+  # wait less for the org's five macOS machines. GitHub-hosted (free: this repository is public): macos-arm64 on Apple
+  # silicon (macos-15, 3 vCPU), macos-x64 on an Intel machine (macos-15-intel, 4 vCPU), natively; processes: one per
+  # vCPU. GATE_MAC_RUNNER=off (a repository variable) skips them: their rows then come from this Mac's own records
+  # (ci/run.sh macos-arm64 and macos-x64 under the lock, every shim module: the fallback).
   MATRIX_MACOS: |
-    {"name": "macos-x64 1/3", "target": "macos-x64", "runner": "macos-15-intel", "processes": 4, "jobs": "runtime", "runtime_part": "1/2", "bundle": true}
-    {"name": "macos-x64 2/3", "target": "macos-x64", "runner": "macos-15-intel", "processes": 4, "runtime_part": "2/2", "shim_part": "1-3/9"}
-    {"name": "macos-x64 3/3", "target": "macos-x64", "runner": "macos-15-intel", "processes": 4, "jobs": "shim", "shim_part": "4-9/9"}
-    {"name": "macos-arm64 1/2", "target": "macos-arm64", "runner": "macos-15", "processes": 3, "shim_part": "1/8", "bundle": true}
-    {"name": "macos-arm64 2/2", "target": "macos-arm64", "runner": "macos-15", "processes": 3, "jobs": "shim", "shim_part": "2-8/8"}
+    {"name": "macos-x64 runtime", "target": "macos-x64", "runner": "macos-15-intel", "processes": 4, "jobs": "runtime", "bundle": true}
+    {"name": "macos-x64 darwin", "target": "macos-x64", "runner": "macos-15-intel", "processes": 4, "jobs": "shim", "shim_set": "darwin"}
+    {"name": "macos-arm64 runtime", "target": "macos-arm64", "runner": "macos-15", "processes": 3, "jobs": "runtime", "bundle": true}
+    {"name": "macos-arm64 darwin", "target": "macos-arm64", "runner": "macos-15", "processes": 3, "jobs": "shim", "shim_set": "darwin"}
+  # The shim modules the macOS rows run: every module whose tests skip or behave otherwise off macOS (the hosted gate's
+  # run 47907479784: 68 to 70 tests ran on macOS and skipped on Linux, all in these modules) and every module that names
+  # a macOS mechanism (darwin, the keychain, the URL Loading System, sandbox-exec, the app's folders, the disk image).
+  # tests/test_repo.py keeps the list whole: a module that names darwin and is not here fails it.
+  MACOS_SHIM_MODULES: >-
+    test_add_window test_binding test_bundle_lock_complete test_chat_reach test_chatbuild test_claude_app_after_theodore
+    test_client test_crash_ports test_front test_front_client test_hardening test_host_versions test_mcp test_one_route
+    test_proxy test_proxy_review test_reader_role_and_worked_names test_release_and_moved_app
+    test_sheets_from_the_users_folder test_state_and_secrets test_texts test_texts_keepalive test_texts_specimen_command
+    test_uninstall_stops_only_its_own test_usage test_verb_path test_worked_search
   MATRIX_LINUX: |
     {"name": "scan, network, archives", "target": "secrets network archives", "runner": "ubuntu-24.04-arm", "history": true}
     {"name": "linux-arm64 shim", "target": "linux-arm64", "jobs": "shim", "runner": "ubuntu-24.04-arm"}
@@ -166,6 +177,29 @@ jobs:
       windows_n: ${{ steps.plan.outputs.windows_n }}
       index: ${{ steps.plan.outputs.index }}
     steps:
+      - name: A train freezes when its gate starts
+        # A release branch's head is what its gate proves. A push to release/<x> while an earlier gate of that branch is
+        # still running (another commit) is refused here, in seconds, instead of starting a second full gate beside it:
+        # a late fix goes to the next train (cut release/<x+1> from main, or wait for this gate's verdict and push
+        # then). gate/** and main are never frozen. GATE_FREEZE=off (a repository variable) turns it off.
+        if: startsWith(github.ref, 'refs/heads/release/') && vars.GATE_FREEZE != 'off'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -uo pipefail
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gate.yml/runs?branch=$BRANCH&per_page=20" \
+            --jq '.workflow_runs[] | select(.status != "completed") | "\(.id) \(.head_sha) \(.run_started_at)"') || {
+            echo "train freeze: the runs of $BRANCH are not readable: not frozen"; exit 0; }
+          mine=$(printf '%s\n' "$runs" | awk -v id="$GITHUB_RUN_ID" '$1 == id { print $3 }')
+          earlier=$(printf '%s\n' "$runs" | awk -v id="$GITHUB_RUN_ID" -v sha="$GITHUB_SHA" -v t="$mine" \
+            'NF == 3 && $1 != id && $2 != sha && (t == "" || $3 < t) { print $1 " at " $2 }')
+          if [ -n "$earlier" ]; then
+            echo "train frozen: a gate of $BRANCH is already running ($earlier). Put this fix on the next train," \
+              "or push it here once that gate has its verdict." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "train $BRANCH: no earlier gate running; this head is the train's"
       - name: The jobs to run (the rows reused from an earlier run left out)
         id: plan
         env:
@@ -426,6 +460,12 @@ jobs:
             keep=; for part in $reused; do case " $members " in *" $part "*) ;; *) keep="$keep $part" ;; esac; done
             reused=$keep
           done <<< "${REUSE_TOGETHER:-}"
+          # A release/** head runs the whole shim suite on its darwin rows (the macos job's CI_SHIM_MODULES): a darwin row passed
+          # at another commit may have run only MACOS_SHIM_MODULES, so a release head never reuses one.
+          case "$GITHUB_REF" in refs/heads/release/*)
+            keep=; for part in $reused; do case "$part" in macos-*-shim:darwin) ;; *) keep="$keep $part" ;; esac; done
+            reused=$keep ;;
+          esac
           echo "rows reused: ${reused:- none}" | tee -a "$GITHUB_STEP_SUMMARY"
           # Each matrix (MATRIX_<JOB>, an entry a line) without the entries whose every row is reused; an entry whose name
           # JOB_ROWS does not hold always runs.
@@ -447,7 +487,7 @@ jobs:
   macos:
     name: ${{ matrix.name }}
     needs: plan
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.macos_n != '0'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.macos_n != '0' && vars.GATE_MAC_RUNNER != 'off'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     permissions:
@@ -480,6 +520,9 @@ jobs:
           CI_JOBS: ${{ (matrix.jobs == 'shim' || matrix.jobs == 'runtime') && matrix.jobs || '' }}
           CI_SHIM_PART: ${{ matrix.shim_part }}
           CI_RUNTIME_PART: ${{ matrix.runtime_part }}
+          CI_SHIM_SET: ${{ matrix.shim_set }}
+          # a release/** head (and GATE_MAC_SUITE=full) runs the whole shim suite on the darwin rows; other heads MACOS_SHIM_MODULES
+          CI_SHIM_MODULES: ${{ matrix.shim_set == 'darwin' && !startsWith(github.ref, 'refs/heads/release/') && vars.GATE_MAC_SUITE != 'full' && env.MACOS_SHIM_MODULES || '' }}
         run: |
           # No token here (none in the environment, none in .git/config). The job's conclusion is the result (the status
           # job reads it from GitHub Actions); the logs go to that job as an artifact, only for the test-failure mark.
@@ -496,7 +539,7 @@ jobs:
               network/job) log=ci/out/network/network.log ;; archives/build) log=ci/out/archives/archives.log ;;
               *) log="ci/out/$TARGET/$job.log" ;;
             esac
-            part=; case "$job" in shim) part=$CI_SHIM_PART ;; runtime) part=$CI_RUNTIME_PART ;; esac
+            part=; case "$job" in shim) part=${CI_SHIM_SET:-$CI_SHIM_PART} ;; runtime) part=$CI_RUNTIME_PART ;; esac
             label="$TARGET-$job"; [ -z "$part" ] || label="$label:$(printf '%s' "$part" | sed 's|/|of|')"
             [ -f "$log" ] || log=/dev/null
             echo "===== $label"; tail -n 40 "$log"

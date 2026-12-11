@@ -99,7 +99,11 @@ def main() -> int:
     # Class.test). A unit runs its names the same way (RUNNER), so every test sees what it sees in the serial run.
     if only:
         prefix, mode = "tests.", "names"
-        discovered = list(ids(unittest.defaultTestLoader.loadTestsFromNames([f"tests.{m}" for m in sorted(only)])))
+        # each test under the module that was asked for: a test class a module imports by its top-level name
+        # (`from test_mcp import McpCase`) has an id without "tests." ("test_mcp.McpCase.test_..."), which names no
+        # module of the list
+        pairs = [(i, m) for m in sorted(only) for i in ids(unittest.defaultTestLoader.loadTestsFromName(f"tests.{m}"))]
+        discovered = [i for i, _ in pairs]
     else:
         prefix, mode = "", "discover"
         discovered = list(ids(unittest.defaultTestLoader.discover("tests")))
@@ -110,7 +114,8 @@ def main() -> int:
         return subprocess.call([sys.executable, "-m", "unittest", *whole, "-v"])     # `discover` must come first
     def module_of(test_id: str) -> str:
         return test_id[len(prefix):].split(".")[0]
-    modules = sorted({module_of(i) for i in discovered})
+    owner = [m for _, m in pairs] if only else [module_of(i) for i in discovered]
+    modules = sorted(set(owner))
     sizes = {m: (ROOT / "tests" / f"{m}.py").stat().st_size for m in modules}
     times = measured()
     known = [m for m in modules if m in times]
@@ -120,7 +125,7 @@ def main() -> int:
     pieces = procs * (share[1] if share else 1)
     units: list[tuple[str, float, list[str]]] = []
     for m in modules:
-        names = [i for i in discovered if module_of(i) == m]
+        names = [i for i, o in zip(discovered, owner) if o == m]
         if m in split and len(names) > 1:
             for k in range(pieces):
                 part = names[k::pieces]

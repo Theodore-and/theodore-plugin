@@ -509,6 +509,31 @@ class Workflows(unittest.TestCase):
                               capture_output=True, text=True, timeout=300)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+    def test_the_macos_rows_run_every_module_that_holds_macos_behaviour(self):
+        """The gate's macOS rows run the runtime job and only the shim modules in MACOS_SHIM_MODULES (the rest run on
+        Linux and Windows there) but on a release/** head, where they run the whole shim suite and are never reused
+        from another commit. A module that names darwin or a macOS mechanism must be in that list, or its macOS case
+        would leave the gate. The runtime job's own suites (test_launcher, test_installer) and the gate's tests of its
+        own scripts (test_repo, test_ci_plan) are not shim modules of that kind. The Linux rows keep TMPDIR inside the
+        checkout, as the macOS rows do (3bfc111: a test that read a path against the working folder failed on macOS
+        only)."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        listed = set(re.search(r"^  MACOS_SHIM_MODULES: >-\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).split())
+        mac = re.compile(r"darwin|Darwin|sys\.platform|platform\.system|keychain|nscurl|launchctl|sandbox-exec|osascript")
+        named = {f.stem for f in (ROOT / "tests").glob("test_*.py") if mac.search(f.read_text(encoding="utf-8"))}
+        self.assertEqual(named - listed - {"test_launcher", "test_installer", "test_repo", "test_ci_plan"}, set())
+        self.assertEqual({m for m in listed if not (ROOT / "tests" / f"{m}.py").is_file()}, set(), "listed modules exist")
+        for line in re.search(r"^  MATRIX_MACOS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines():
+            entry = json.loads(line)
+            self.assertTrue(entry.get("jobs") == "runtime" or entry.get("shim_set") == "darwin", entry["name"])
+        modules = re.search(r"^ +CI_SHIM_MODULES: (.*)$", jobs_text, re.M).group(1)
+        self.assertIn("!startsWith(github.ref, 'refs/heads/release/')", modules)
+        self.assertIn("refs/heads/release/*)", jobs_text)
+        self.assertIn("macos-*-shim:darwin) ;;", jobs_text)
+        run_sh = (ROOT / "ci" / "run.sh").read_text()
+        self.assertNotIn("TMPDIR=/tmp", run_sh)
+        self.assertEqual(run_sh.count("export TMPDIR=/repo/"), 2)
+
     def test_every_row_has_its_job_and_its_inputs_exist(self):
         """The matrices the plan job hands out name every job of JOB_ROWS (the index aside), each once; every path of
         ROW_INPUTS is in this repository (a path that is not would compare as absent at both commits: never changed);
