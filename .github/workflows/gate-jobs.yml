@@ -555,7 +555,7 @@ jobs:
         with:
           name: gate-result-macos-${{ strategy.job-index }}-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/gate-results/
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
       - name: The bundle, for the index
         if: matrix.bundle && success()
@@ -572,7 +572,7 @@ jobs:
           path: |
             ci/out/${{ matrix.target }}/*.log
             ci/out/${{ matrix.target }}/*.result
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
 
   linux:
@@ -633,7 +633,7 @@ jobs:
         with:
           name: gate-result-linux-${{ strategy.job-index }}-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/gate-results/
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
       - name: The bundle, for the index
         if: matrix.bundle && success()
@@ -651,7 +651,7 @@ jobs:
             ci/out/*/*.log
             ci/out/*/*.result
             ci/out/*/failed/
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
 
   windows:
@@ -731,7 +731,7 @@ jobs:
         with:
           name: gate-result-windows-${{ strategy.job-index }}-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/gate-results/
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
       - name: The bundle, for the index
         if: matrix.bundle && success()
@@ -750,7 +750,7 @@ jobs:
             ci/out/windows-x64/*.result
             ci/out/windows-x64/*.txt
             ci/out/windows-x64/failed/
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
 
   index:
@@ -808,7 +808,7 @@ jobs:
         with:
           name: gate-result-index-0-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/gate-results/
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
 
   status:

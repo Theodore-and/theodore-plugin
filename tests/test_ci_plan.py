@@ -316,7 +316,9 @@ class PoolRecords(unittest.TestCase):
         self.assertIn("GitHub Actions gate", (self.logs / "green" / "plugin-parts" / self.sha / "linux-x64-shim").read_text())
 
     def test_one_part_of_a_split_row_missing_is_not_green(self):
-        self.prepare({p: c for p, c in self.all().items() if not p.startswith("windows-x64-") or p.endswith("1of8")})
+        some = {p: c for p, c in self.all().items() if not p.startswith("windows-x64-") or ":1of" in p}
+        self.assertIn("windows-x64-shim", {p.split(":")[0] for p in some}, "a part of the row is there, the others are not")
+        self.prepare(some)
         self.mac_records()
         done = self.require()
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)

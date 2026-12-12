@@ -1,8 +1,8 @@
 # The whole shim suite on both macOS platforms, report only (ci-fast, 8 Dec 2026). The gate's macOS rows run the runtime
 # job and the shim modules that hold macOS behaviour (gate-jobs.yml MACOS_SHIM_MODULES); every other shim module runs
 # there on Linux and Windows. This workflow runs those other modules on macOS too, so a difference only macOS shows is
-# still found within the hour of a merge, without holding a release: the release pipeline starts it after each merge to
-# main (gh workflow run mac-full.yml --ref main), or anyone by hand. A red run is a bug to file and fix forward; it never
+# still found without holding a release (a release/** head's own gate already runs them on macOS): started by hand only,
+# for example after a merge (gh workflow run mac-full.yml --ref main). A red run is a bug to file and fix forward; it never
 # blocks or clears a gate. No push or pull request starts it; no token, no secret; GitHub-hosted (free: public).
 name: mac-full
 
@@ -58,5 +58,5 @@ jobs:
           path: |
             ci/out/${{ matrix.target }}/*.log
             ci/out/${{ matrix.target }}/*.result
-          retention-days: 14
+          retention-days: 2
           if-no-files-found: ignore
