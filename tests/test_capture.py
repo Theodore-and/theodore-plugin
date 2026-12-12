@@ -242,6 +242,28 @@ class ChatRoute(Records):
         self.assertEqual({m["host"] for m in self.sent()}, {"cowork"})
         self.assertNotIn(COWORK.encode(), self.disk())
 
+    def test_the_warm_worker_is_given_the_calls_conversation(self):
+        """12 Dec 2026: the chat route placed the call in `env`, the worker was given only the session's overlay, so a
+        chat's finish named no conversation and its slide pictures were never sent."""
+        from types import SimpleNamespace
+
+        from theodore_client.service import chat
+        given = []
+        pool = SimpleNamespace(run_confined=lambda _c, _v, _a, overlay, *_rest: given.append(overlay) or (0, []))
+        outer = SimpleNamespace(id="c1", cancelled=None, session="s", count=lambda *_a: None)
+        call = SimpleNamespace(call=outer, env={"CLAUDECODE": None})
+        inner = SimpleNamespace(counters={}, cancelled=None, thread=None)
+        env = {conversations.ENV_HOST: "codex", conversations.ENV_CONVERSATION: "a" * 32, "NODE_OPTIONS": "x"}
+        with mock.patch.object(chat, "_SERVICE", SimpleNamespace(pool=pool, router=None)), \
+                mock.patch.object(chat.context, "current", return_value=call), \
+                mock.patch("theodore_client.service.router.Call", return_value=inner):
+            chat._engine_runner("1", None, ["finish", "/x"], "/x", env, None)                        # noqa: SLF001
+            del env[conversations.ENV_CONVERSATION]
+            chat._engine_runner("1", None, ["finish", "/x"], "/x", env, None)                        # noqa: SLF001
+        self.assertEqual(given[0], {"CLAUDECODE": "", conversations.ENV_HOST: "codex",
+                                    conversations.ENV_CONVERSATION: "a" * 32})
+        self.assertEqual(given[1][conversations.ENV_CONVERSATION], "", "never the worker's last caller's")
+
     def test_the_windows_apps_own_data_folders_are_looked_in(self):
         local = self.place / "Local"
         tail = Path("local-agent-mode-sessions") / "acct" / "org"

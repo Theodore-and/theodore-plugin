@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.46
+
+- With shared requests on, the slide previews of decks made in Codex, in the Claude app's folder chats and in Cowork are
+  kept with their requests; they were left out.
+- With shared requests on, requests typed in Cowork on Windows are found where the Claude app keeps them today.
+
 ## 0.5.45
 
 - Opening an assistant session no longer marks its conversation as one that used Theodore: with shared requests on, only
