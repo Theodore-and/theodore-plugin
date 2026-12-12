@@ -486,6 +486,7 @@ class Router:
         timer.start()
 
     def _end_orphans(self, calls: list[Call]) -> None:
+        from .workers import SESSION_ENDED
         for call in calls:
             if call.finished.is_set():
                 continue
@@ -494,7 +495,7 @@ class Router:
                              f"ended: {'its worker stopped' if worker is not None else 'closed'}")
             if worker is not None:
                 with contextlib.suppress(Exception):
-                    worker._stop("ran on after its session ended", "was stopped: its session ended")    # noqa: SLF001
+                    worker._stop("ran on after its session ended", SESSION_ENDED)    # noqa: SLF001
             else:
                 with contextlib.suppress(Exception):
                     call.finish(EXIT_CANCELLED)
