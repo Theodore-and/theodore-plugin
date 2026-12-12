@@ -38,6 +38,8 @@
   .theodore { position: relative; width: 189px; height: 140px; transform: translateX(-9px); }
   .theodore img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 1; pointer-events: none;
     transition: opacity 180ms var(--ease); }
+  /* A clip is his colours above his transparency: the filter (#cut) puts the two together in the upper half. */
+  .theodore img.clip { height: 200%; filter: url(#cut); }
   .theodore img.out { opacity: 0; }
 
   /* One object: a button that closes to a line, fills, and opens to a button again. */
@@ -59,13 +61,11 @@
   .act:not(.line):active { transform: scale(.97); }
 
   /* --- the two pictures --- */
-  #style { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 760px; margin-inline: auto;
-    transition: opacity 180ms var(--ease), transform 180ms var(--ease); }
-  #style.gone { opacity: 0; transform: translateX(-8px); }
-  #style.next { opacity: 0; transform: translateX(8px); transition: none; }
+  #style { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 760px; margin-inline: auto; }
   .pick { position: relative; aspect-ratio: 16 / 9; min-height: 44px; border-radius: var(--border-radius-md);
     transition: transform 160ms var(--ease), opacity 200ms var(--ease); }
-  .pick img { display: block; width: 100%; height: 100%; border-radius: inherit; }
+  .pick img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; transition: opacity 240ms var(--ease); }
+  .pick img.next { opacity: 0; }
   .pick::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--color-border-tertiary); }
   .pick::before { content: ""; position: absolute; inset: -4px; border-radius: calc(var(--border-radius-md) + 4px);
     box-shadow: inset 0 0 0 2px var(--color-background-inverse); opacity: 0; transition: opacity 160ms var(--ease); }
@@ -82,14 +82,19 @@
 
   /* Less motion: nothing moves or changes shape; states fade, and the line still fills, because it informs. */
   @media (prefers-reduced-motion: reduce) {
-    .shape, .act, .act .fill, .pick, #style { transition-duration: 1ms; }
-    .act:active, .pick:active, #style.gone, #style.next { transform: none !important; }
+    .shape, .act, .act .fill, .pick { transition-duration: 1ms; }
+    .act:active, .pick:active { transform: none !important; }
     .act.line.steady .fill { transition-duration: 1200ms; }
-    #style, .pick { transition: opacity 200ms ease; }
+    .pick { transition: opacity 200ms ease; }
   }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="cut" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+  <feOffset in="SourceGraphic" dy="-140"/>
+  <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 1.06 0 0 -.03" result="alpha"/>
+  <feComposite in="SourceGraphic" in2="alpha" operator="in"/>
+</filter></svg>
 <main>
   <section id="setup" aria-label="Theodore" hidden>
     <div class="theodore" aria-hidden="true"></div>
@@ -97,8 +102,8 @@
     <div class="quiet" role="progressbar" aria-label="Setting up Theodore" aria-valuemin="0" aria-valuemax="100" hidden></div>
   </section>
   <section id="style" role="group" hidden>
-    <button class="pick" type="button"><img alt="" draggable="false"></button>
-    <button class="pick" type="button"><img alt="" draggable="false"></button>
+    <button class="pick" type="button"></button>
+    <button class="pick" type="button"></button>
   </section>
   <p class="quiet" role="status"></p>
 </main>
@@ -168,7 +173,7 @@ function dress(context) {
 /* --- Theodore: he stands, or he works; short clips take him from one to the other --- */
 const theodore = (() => {
   const box = $(".theodore");
-  const CLIP = { start: 29 / 30 * 1000, done: 93 / 30 * 1000 };       // frames at 30 a second, played once
+  const CLIP = { start: 50 / 30 * 1000, done: 93 / 30 * 1000, idle: 0, work: 0 };     // frames at 30 a second; 0: a loop
   let pose = "idle", wanted = "idle", busy = false, shown = null, count = 0;
 
   const picture = name => name === "work" ? (still.matches ? "atwork" : "work") : name === "rest" || still.matches ? "still" : "idle";
@@ -182,10 +187,11 @@ const theodore = (() => {
     try { await image.decode(); } catch { return; }                  // it cannot be drawn here: the still one stays
     const before = shown;
     shown = image;
-    if (!joined && before) image.className = "out";
+    image.classList.toggle("clip", name in CLIP);
+    image.classList.toggle("out", !joined && Boolean(before));
     box.append(image);
     if (!before) return;
-    if (!joined) { image.offsetWidth; image.className = ""; await after(60); before.className = "out"; }
+    if (!joined) { image.offsetWidth; image.classList.remove("out"); await after(60); before.classList.add("out"); }
     setTimeout(() => before.remove(), joined ? 60 : 240);
   }
   async function step() {
@@ -294,18 +300,25 @@ const style = (() => {
   const chosen = {};
   let at = 0, held = true;
 
+  /* The pair `index`: each picture comes in over the last, so the card is never empty. */
   async function draw(index) {
     const [key, question, ...options] = PAIRS[index];
     box.setAttribute("aria-label", question);
-    await Promise.all(picks.map((pick, side) => {
-      const [value, name] = options[side], picture = pick.firstElementChild;
+    const pictures = options.map(([value]) => Object.assign(new Image(), { alt: "", draggable: false, src: media[key + "-" + value] }));
+    await Promise.all(pictures.map(picture => picture.decode().catch(() => {})));
+    picks.forEach((pick, side) => {
+      const [value, name] = options[side], picture = pictures[side], before = pick.firstElementChild;
       pick.dataset.value = value;
       pick.className = "pick";
       pick.setAttribute("aria-label", name);
       pick.removeAttribute("aria-pressed");
-      picture.src = media[key + "-" + value];
-      return picture.decode().catch(() => {});
-    }));
+      pick.append(picture);
+      if (!before) return;
+      picture.className = "next";
+      picture.offsetWidth;
+      picture.className = "";
+      setTimeout(() => before.remove(), 260);
+    });
   }
   function mark(value) {
     for (const pick of picks) {
@@ -336,12 +349,8 @@ const style = (() => {
       return say(kept ? "Go on with my deck." : `I prefer ${words}. Go on with my deck.`);
     }
     await after(320);                                         // the choice is seen before it leaves
-    box.classList.add("gone");
-    await after(180);
     await draw(at);
-    box.classList.replace("gone", "next");
-    box.offsetWidth;
-    box.classList.remove("next");
+    await after(240);                                         // a second press in haste does not answer what was not seen
     held = false;
   }
   for (const pick of picks) pick.addEventListener("click", () => choose(pick.dataset.value));
@@ -366,7 +375,7 @@ addEventListener("DOMContentLoaded", async () => {
     if (answer?.view) open(answer.view, answer);
     else if (!view) open("setup");
   };
-  new ResizeObserver(() => host.tell("ui/notifications/size-changed",
+  new ResizeObserver(() => view && host.tell("ui/notifications/size-changed",
     { width: innerWidth, height: Math.ceil($("main").getBoundingClientRect().height) })).observe($("main"));
   const answer = await host.ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "Theodore", version: "1" },
     appCapabilities: { availableDisplayModes: ["inline"] } }).catch(() => ({}));

@@ -140,7 +140,7 @@ class File(unittest.TestCase):
         text = card.page()
         self.assertLess(len(text.encode("utf-8")), 512 * 1024)
         page, *media = text.split('<script type="application/json" class="media">')
-        self.assertNotRegex(page, r'(src|href)="?https?:|@import|url\(')
+        self.assertNotRegex(page, r'(src|href)="?https?:|@import|url\((?!#)')
         self.assertEqual({value.split(":", 1)[0] for part in media for value in json.loads(part.partition("</script>")[0]).values()}, {"data"})
 
 

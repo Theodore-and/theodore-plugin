@@ -2,9 +2,13 @@
 """Write the pictures and clips of Theodore's card beside its page (client/theodore_client/card_files/).
 
   still, atwork            Theodore standing and at his computer (WebP): the first paint, and all of him with less motion
-  idle, work               loops at 30 a second (AVIF with transparency)
+  idle, work               loops at 30 a second (AVIF)
   start, done              played once: from standing to his computer, and back with a wave
-  <question>-<answer>      the style questions' pictures (client/theodore_client/style/), at the card's size
+  <question>-<answer>      the style questions' pictures (client/theodore_client/style/): the part of the slide that
+                           shows the difference, at the card's size
+
+A clip is opaque and twice as tall as Theodore: his colours above, his transparency in grey below. The page's filter puts
+the two together. (WebKit paints an animated AVIF's own transparency black.)
 
 The clips are cut from the hero clip's rendered frames (the theodore repository, brand/3d/README.md: 1386 frames at 60 a
 second, 760 x 562, transparent), so nothing is rendered here. Needs Pillow, numpy and libavif's avifenc.
@@ -33,7 +37,9 @@ STYLE = ROOT / "client" / "theodore_client" / "style"
 FRAMES = 1386
 SIZE = (378, 280)               # Theodore 240 px tall: twice the card's 120
 BLINK = (1343, 1355)            # the blink of the resting part, left out of the idle loop's way back
-COLOUR, ALPHA = "38", "36"      # avifenc's qualities
+QUALITY = "40"                  # avifenc's
+# Where each question's difference is in its pictures (1280 x 720): the part the card shows.
+PART = {"corners": (0, 130, 832, 598), "fills": (384, 180, 1216, 648), "pictures": (0, 160, 832, 628)}
 
 
 class Frames:
@@ -78,6 +84,17 @@ def image(frame: np.ndarray) -> Image.Image:
     return Image.fromarray((np.clip(np.concatenate([colour, alpha], -1), 0, 1) * 255 + .5).astype("uint8"), "RGBA")
 
 
+def stacked(frame: np.ndarray) -> Image.Image:
+    """Opaque: the colours, led a little past his outline so that its edge keeps them, over the transparency in grey."""
+    small = (SIZE[0] // 7, SIZE[1] // 7)
+    soft = [np.asarray(Image.fromarray(frame[..., k]).resize(small, Image.BOX).resize(SIZE, Image.BILINEAR)) for k in range(4)]
+    around = np.stack(soft[:3], -1) / np.maximum(soft[3], 1 / 512)[..., None]
+    alpha = frame[..., 3:]
+    colour = np.where(alpha > .5, frame[..., :3] / np.maximum(alpha, 1 / 512), around * np.minimum(1, soft[3] * 8)[..., None])
+    whole = np.concatenate([colour, np.repeat(alpha, 3, -1)])
+    return Image.fromarray((np.clip(whole, 0, 1) * 255 + .5).astype("uint8"), "RGB")
+
+
 def still(frame: np.ndarray) -> bytes:
     out = io.BytesIO()
     image(frame).save(out, "WEBP", quality=80, method=6)
@@ -89,9 +106,9 @@ def clip(frames: list[np.ndarray], avifenc: str, again: str) -> bytes:
         names = []
         for k, frame in enumerate(frames):
             names.append(f"{folder}/{k:04d}.png")
-            image(frame).save(names[-1])
+            stacked(frame).save(names[-1])
         out = Path(folder) / "clip.avif"
-        subprocess.run([avifenc, "-q", COLOUR, "--qalpha", ALPHA, "-s", "2", "-j", "4", "-y", "420", "-a", "tune=ssim", "--timescale", "30",
+        subprocess.run([avifenc, "-q", QUALITY, "-s", "2", "-j", "4", "-y", "420", "-a", "tune=ssim", "--timescale", "30",
                         "--repetition-count", again, *names, str(out)], check=True, stdout=subprocess.DEVNULL)
         return out.read_bytes()
 
@@ -99,7 +116,7 @@ def clip(frames: list[np.ndarray], avifenc: str, again: str) -> bytes:
 def slide(path: Path) -> bytes:
     out = io.BytesIO()
     source = Image.open(io.BytesIO(base64.b64decode(path.read_text(encoding="ascii")))).convert("RGB")
-    source.resize((704, 396), Image.LANCZOS).save(out, "AVIF", quality=43, speed=2)
+    source.crop(PART[path.name.split("-")[0]]).resize((704, 396), Image.LANCZOS).save(out, "AVIF", quality=43, speed=2)
     return out.getvalue()
 
 
@@ -110,8 +127,8 @@ def main(argv: list[str]) -> int:
     frames, avifenc = Frames(Path(argv[0])), argv[1]
     media = {"still": ("webp", still(frames.one(1300))), "atwork": ("webp", still(frames.one(380))),
              "idle": ("avif", clip(frames.idle(), avifenc, "infinite")),
-             "start": ("avif", clip(frames.every(289, 347), avifenc, "0")),
-             "work": ("avif", clip(frames.loop(347, 527), avifenc, "infinite")),
+             "start": ("avif", clip(frames.every(289, 389), avifenc, "0")),
+             "work": ("avif", clip(frames.loop(447, 721), avifenc, "infinite")),
              "done": ("avif", clip(frames.every(1114, 1300), avifenc, "0"))}
     media.update({p.name.removesuffix(".jpg.b64"): ("avif", slide(p)) for p in sorted(STYLE.glob("*.jpg.b64"))})
     for name, keys in PARTS.items():
