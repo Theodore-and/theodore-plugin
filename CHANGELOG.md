@@ -4,6 +4,8 @@
 
 - With shared requests on, the slide previews of decks made in Codex, in the Claude app's folder chats and in Cowork are
   kept with their requests; they were left out.
+- With shared requests on, what you asked in the last minutes of a session is sent when it closes; it waited for the
+  next time Theodore was used.
 - With shared requests on, requests typed in Cowork on Windows are found where the Claude app keeps them today.
 
 ## 0.5.45

@@ -22,6 +22,7 @@ from .. import core
 
 USAGE_EVERY_S = 300.0
 CONVERSATIONS_EVERY_S = 300.0      # shared requests (opt-in): one batch at most per tick, under the server's 30 an hour
+CONVERSATIONS_AT_CLOSE_S = 5.0     # and once this long after the last session closed (server.LINGER_S ends it soon after)
 OUTBOX_EVERY_S = 300.0
 WITHDRAW_EVERY_S = 60.0
 SWEEP_EVERY_S = 3600.0
@@ -76,6 +77,16 @@ class Timers:
     def _woken(self) -> None:
         self._due.set()
         self._wake.set()
+
+    def sessions_closed(self) -> None:
+        """The last relay went: the service ends before the next tick of the shared requests, so what was asked since
+        the last one is sent now (12 Dec 2026: a conversation's last requests waited for another day's use)."""
+        for job in self._jobs:
+            if job[1] == self._conversations:
+                job[2] = min(job[2], time.monotonic() + CONVERSATIONS_AT_CLOSE_S)
+        wake = getattr(self, "_wake", None)
+        if wake is not None:
+            wake.set()
 
     def next_wait(self) -> float:
         """Seconds until the next job is due (10 s at most): the clock sleeps until then or until a call wakes it, not
