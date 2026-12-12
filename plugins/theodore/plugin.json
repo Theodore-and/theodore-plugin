@@ -9,5 +9,24 @@
   "icon": "./logo.png",
   "license": "SEE LICENSE IN LICENSE",
   "keywords": ["pptx", "powerpoint", "slides", "presentations", "deck-design"],
-  "mcpServers": "./mcp.json"
+  "mcpServers": "./mcp.json",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Theodore",
+        "shortDescription": "Consulting-grade PowerPoint decks",
+        "longDescription": "Theodore plans, designs and builds real, editable PowerPoint decks on your computer, in your own template.",
+        "developerName": "Theodore&",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://theodoreand.ai",
+        "privacyPolicyURL": "https://theodoreand.ai/privacy",
+        "termsOfServiceURL": "https://theodoreand.ai/terms",
+        "defaultPrompt": ["Make a deck from this document"],
+        "brandColor": "#1F4E79",
+        "composerIcon": "./logo.png",
+        "logo": "./logo.png"
+      }
+    }
+  }
 }

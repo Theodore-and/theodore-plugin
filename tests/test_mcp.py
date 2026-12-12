@@ -204,7 +204,7 @@ class Guide(McpCase):
     def test_signed_out_answers_the_status_as_text(self):
         server = self.server()
         result = server.call("guide", skill="deck-design")
-        self.assertNotIn("isError", result, "nothing has failed")
+        self.assertNotIn("isError", result, "a log-in still to come is no failed tool call")
         text = result["content"][0]["text"]
         self.assertTrue(text.startswith("THEODORE SIGN_IN_REQUIRED: "), text)
         self.assertEqual(len(text.splitlines()), 3)

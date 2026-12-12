@@ -71,7 +71,13 @@ Outside that folder:
 - **Your assistants' own plugin folders.** Claude Code and Codex keep their copy of the plugin (text files)
   where they keep every plugin. Where Codex's settings folder is read-only (ChatGPT's Work mode), Codex cannot
   take the plugin; the installer then links Theodore's two skills into `~/.agents/skills` (`theodore-deck-design`,
-  `theodore-pptx`), which Codex reads at the start of each session. Uninstalling removes those two links.
+  `theodore-pptx`; copies on Windows), which Codex reads at the start of each session. Uninstalling removes them.
+- **Where your company turned plugins off**, nothing is added to that assistant until you say yes to one question. Then
+  (`theodore hosts register --without-plugin`) it gets, each only where its own setting allows it: Theodore's two skills
+  (`~/.claude/skills` or `~/.agents/skills`), its Studio agent (`~/.claude/agents/theodore-studio.md` or
+  `~/.codex/agents/theodore-studio.toml`) and its tool server, `theodore`, registered with the assistant's own `mcp add`
+  command. A part your company refuses is left out and named. Updates refresh them; uninstalling, or adding the plugin
+  later, removes them, except what you changed yourself.
 - **The sign-in credential.** macOS: one item in your login keychain (service `ai.theodoreand.theodore`).
   Windows: a file in `state/` protected with DPAPI for your user. Linux: a file in `state/` readable only by
   you.

@@ -236,8 +236,13 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     what its chats and Projects need (desktop.chats_sentence)."""
     from . import desktop
     host = _host()
-    new_session = _new_session_needed(host)
-    reload_ = _reload_needed(host)
+    # Without its plugin (a company turned plugins off), what the person agreed to add loads when a session starts.
+    from . import host_commands, without_plugin
+    record = host_commands._host_record()
+    refused = host in (record.get(without_plugin.REFUSED_KEY) or [])
+    apart = refused or bool(without_plugin.added(record, host or ""))
+    new_session = apart or _new_session_needed(host)
+    reload_ = not apart and _reload_needed(host)
     studio_ = studio_state()
     launcher = quoted_launcher()
     card = desktop.LISTING_LINK is not None and _in_code_tab() and not desktop.account_plugin_present()
@@ -275,6 +280,8 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
                 f"where you have one (else one short message): {studio_question(studio_)}; if they choose "
                 f"{'to turn it off' if studio_ == 'on' else 'to turn it on'}, run {launcher} studio "
                 f"{'off' if studio_ == 'on' else 'on'}. Then " + give)
+    if refused:
+        give = f"first {without_plugin.question([host])}. Then " + give
     studio_next = ""
     after = (". Apart from that, run no Theodore command in this session: Codex loads Theodore's tool and permissions "
              "only when a session starts, so here each Theodore command would ask for approval; if they ask for a deck "

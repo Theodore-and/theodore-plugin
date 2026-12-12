@@ -35,7 +35,9 @@ HELP = """Theodore client commands (run through the launcher):
                                  (details of more than one line: put them in a UTF-8 file and pass --details-file; --details - reads standard input)
   prefs add "<text>" | list | remove <id>
   packs install <pack>|--all [--background]    packs status     tools install git [--background]
-  hosts register | unregister | settings [--apply | --remove]          activate --grant - | --grant-file F          uninstall
+  hosts register [--without-plugin] | unregister | settings [--apply | --remove] | add-window
+                                 (--without-plugin: only on the user's yes, where their company turned plugins off)
+  activate --grant - | --grant-file F          uninstall
   usage [--show]                 where the usage counts stand; --show prints the next batch exactly as it would be sent
   studio [on|off]                whether Studio is on for the account; on or off changes it (only when the user asks)
   style [save <corners> <fills> <pictures>]   the person's style questions, asked once; save keeps their answer as one preference
@@ -132,10 +134,11 @@ def _parser():
     su.add_argument("--background", action="store_true")
     su.add_argument("--wait", type=float, default=0.0)
     hs = sub.add_parser("hosts", add_help=False)
-    hs.add_argument("action", choices=("register", "unregister", "settings"))
+    hs.add_argument("action", choices=("register", "unregister", "settings", "add-window"))
     hs.add_argument("--apply", action="store_true")
     hs.add_argument("--remove", action="store_true")
     hs.add_argument("--local", action="store_true", help=argparse.SUPPRESS)
+    hs.add_argument("--without-plugin", action="store_true")
     ac = sub.add_parser("activate", add_help=False)
     grant = ac.add_mutually_exclusive_group(required=True)
     grant.add_argument("--grant", help="'-': read the grant from standard input")
@@ -257,7 +260,7 @@ def _dispatch(argv: list[str]) -> int:
             return commands.setup_background()
         return commands.setup_job() if args.job else commands.setup(args.wait)
     if cmd == "hosts":
-        return commands.hosts(args.action, args.apply, args.remove, local=args.local)
+        return commands.hosts(args.action, args.apply, args.remove, local=args.local, agreed=args.without_plugin)
     if cmd == "activate":
         return core.emit(account.activate_grant(account.read_grant(args.grant, args.grant_file)))
     if cmd == "uninstall":
