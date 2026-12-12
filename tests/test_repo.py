@@ -534,27 +534,20 @@ class Workflows(unittest.TestCase):
                               capture_output=True, text=True, timeout=300)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
-    def test_the_macos_rows_run_every_module_that_holds_macos_behaviour(self):
-        """The gate's macOS rows run the runtime job and only the shim modules in MACOS_SHIM_MODULES (the rest run on
-        Linux and Windows there) but on a release/** head, where they run the whole shim suite and are never reused
-        from another commit. A module that names darwin or a macOS mechanism must be in that list, or its macOS case
-        would leave the gate. The runtime job's own suites (test_launcher, test_installer) and the gate's tests of its
-        own scripts (test_repo, test_ci_plan) are not shim modules of that kind. The Linux rows keep TMPDIR inside the
-        checkout, as the macOS rows do (3bfc111: a test that read a path against the working folder failed on macOS
-        only)."""
+    def test_the_macos_rows_run_the_whole_of_both_suites(self):
+        """On every head, each Mac runs the whole shim suite and the runtime job, as its own rows: no part of a suite, no
+        list of modules and no rule of a branch's own, so a macOS row means the same thing whichever run passed it (a
+        release is approved from rows that gate/** runs passed too). The Linux rows keep TMPDIR inside the checkout, as
+        the macOS rows do (3bfc111: a test that read a path against the working folder failed on macOS only)."""
         jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
-        listed = set(re.search(r"^  MACOS_SHIM_MODULES: >-\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).split())
-        mac = re.compile(r"darwin|Darwin|sys\.platform|platform\.system|keychain|nscurl|launchctl|sandbox-exec|osascript")
-        named = {f.stem for f in (ROOT / "tests").glob("test_*.py") if mac.search(f.read_text(encoding="utf-8"))}
-        self.assertEqual(named - listed - {"test_launcher", "test_installer", "test_repo", "test_ci_plan"}, set())
-        self.assertEqual({m for m in listed if not (ROOT / "tests" / f"{m}.py").is_file()}, set(), "listed modules exist")
-        for line in re.search(r"^  MATRIX_MACOS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines():
-            entry = json.loads(line)
-            self.assertTrue(entry.get("jobs") == "runtime" or entry.get("shim_set") == "darwin", entry["name"])
-        modules = re.search(r"^ +CI_SHIM_MODULES: (.*)$", jobs_text, re.M).group(1)
-        self.assertIn("!startsWith(github.ref, 'refs/heads/release/')", modules)
-        self.assertIn("refs/heads/release/*)", jobs_text)
-        self.assertIn("macos-*-shim:darwin) ;;", jobs_text)
+        entries = [json.loads(l) for l in re.search(r"^  MATRIX_MACOS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines()]
+        self.assertEqual(sorted((e["target"], e["jobs"]) for e in entries),
+                         [(t, j) for t in ("macos-arm64", "macos-x64") for j in ("runtime", "shim")])
+        self.assertEqual([e["name"] for e in entries if "shim_part" in e or "runtime_part" in e], [])
+        required = re.search(r"^  REQUIRED_PARTS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).split()
+        self.assertEqual(sorted(r for r in required if r.startswith("macos-")),
+                         ["macos-arm64-runtime", "macos-arm64-shim", "macos-x64-runtime", "macos-x64-shim"])
+        self.assertNotIn("CI_SHIM_MODULES", jobs_text)
         run_sh = (ROOT / "ci" / "run.sh").read_text()
         self.assertNotIn("TMPDIR=/tmp", run_sh)
         self.assertEqual(run_sh.count("export TMPDIR=/repo/"), 2)
