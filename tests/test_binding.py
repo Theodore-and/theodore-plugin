@@ -202,13 +202,13 @@ class Binding(ClientCase):
         self.assertIn("device_proof_invalid", result.stderr)
         self.assertEqual(self.api.proofs[-1], "invalid")
         self.assertFalse((self.box.home / "state" / "credentials").exists(), "the copied credential is removed")
-        first, _n, _t = self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 65)
+        first, _n, _t = self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 0)
 
     def test_the_engine_refusing_another_computer_asks_for_a_log_in(self):
         self.ready()
         marker = self.box.home / "engines" / self.ENGINE_VERSION / "REFUSE"
         marker.write_text("entitlement_wrong_machine")
-        first, nxt, _t = self.assertStatus(self.client("pptx", "apply", "x"), "SIGN_IN_REQUIRED", 65)
+        first, nxt, _t = self.assertStatus(self.client("pptx", "apply", "x"), "SIGN_IN_REQUIRED", 0)
         self.assertIn("set up on another computer", first)
 
 

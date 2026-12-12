@@ -470,6 +470,9 @@ class BatchFiles(unittest.TestCase):
         self.assertLess(register, setup)
         self.assertLess(setup, welcome)
         ending = cmd[setup:welcome]
+        asked = cmd.index('set "THEODORE_STATUS_CODES=1"')
+        self.assertTrue(register < asked < setup, "the two calls branched on answer a set-up state with its own code")
+        self.assertIn(' whoami >nul 2>&1\nset "RC=%ERRORLEVEL%"\nset "THEODORE_STATUS_CODES="\nif not "%RC%"=="0" goto :sign_in_last', ending)
         self.assertIn('if "%RC%"=="0" goto :signed_in', ending)
         self.assertIn('if not "%RC%"=="67" (\n  type "%WORK%\\setup.txt"\n  goto :finish\n)', ending)
         self.assertIn('set "WELCOME_ARG=--downloading"', ending)

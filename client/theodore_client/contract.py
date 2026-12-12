@@ -30,6 +30,11 @@ EXIT = {
 # code of the frozen status it belongs with. COMPUTER_LIMIT (W-17): the account already has its maximum number of
 # computers logged in; like NO_ENTITLEMENT, a sign-in cannot help until the person changes something in their account.
 CLIENT_STATUSES = {"COMPUTER_LIMIT": EXIT["NO_ENTITLEMENT"]}
+# The set-up's ordinary states: not failures. An assistant shows any other exit code than 0 as a failed command, so these
+# exit 0 (core.Status.code) and their own line and NEXT say what is still to come; a program that branches on the code
+# sets STATUS_CODES_ENV (the installers do, for the calls they branch on).
+PENDING_STATUSES = ("SIGN_IN_REQUIRED", "SIGN_IN_PENDING", "SETUP_IN_PROGRESS")
+STATUS_CODES_ENV = "THEODORE_STATUS_CODES"
 SETUP_FAILED_CAUSES = ("NETWORK", "WEB_FILTER", "TLS_INTERCEPT", "PROXY_AUTH", "DISK", "HASH_MISMATCH")
 
 # --- routes on the API host (backend design section 5.4) ---------------------------------------------------------

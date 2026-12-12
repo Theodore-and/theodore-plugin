@@ -151,7 +151,7 @@ class GuideStartLock(unittest.TestCase):
         core.write_json(self.update_path, {})
         with (mock.patch.dict(os.environ, {"THEODORE_SERVICE": "0"}),
               mock.patch.object(credentials, "load", return_value=None)):
-            self.assert_pptx_blocked("SIGN_IN_REQUIRED", 65)
+            self.assert_pptx_blocked("SIGN_IN_REQUIRED", 0)
         self.assertFalse(install.update_due())
 
     def test_heartbeat_api_failures_allow_the_guide(self):

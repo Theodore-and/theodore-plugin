@@ -150,7 +150,7 @@ class Specimen(ClientCase):
         self.assertTrue(held.exists())
         for inst in self.api.installations.values():
             inst["revoked"] = True
-        self.assertStatus(self.client("specimen", "cover-01.jpg"), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("specimen", "cover-01.jpg"), "SIGN_IN_REQUIRED", 0)
         self.assertFalse(held.exists(), "a revoked device keeps no sheet on disk")
         self.assertEqual(self.files(), [])
 
@@ -255,7 +255,7 @@ class Specimen(ClientCase):
         self.api.account_state = "active"
         for inst in self.api.installations.values():
             inst["revoked"] = True
-        self.refused(self.client("specimen", "cover-01.jpg"), "SIGN_IN_REQUIRED", 65)    # 401
+        self.refused(self.client("specimen", "cover-01.jpg"), "SIGN_IN_REQUIRED", 0)    # 401
 
     def sign_in_again(self):
         self.client("logout")
@@ -269,7 +269,7 @@ class Specimen(ClientCase):
         self.assertEqual([r for r in self.api.requests if "elsewhere" in r["path"]], [], "the redirect was not followed")
         self.api.specimen_redirect = None
         self.client("logout")
-        self.refused(self.client("specimen", "cover-01.jpg"), "SIGN_IN_REQUIRED", 65)
+        self.refused(self.client("specimen", "cover-01.jpg"), "SIGN_IN_REQUIRED", 0)
 
     def test_every_call_removes_specimen_folders_older_than_an_hour(self):
         # Folders of the kind clients up to 0.4.33 made: swept by any command for an hour after the update.

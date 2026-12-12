@@ -1183,7 +1183,7 @@ class WindowsLauncher(unittest.TestCase):
     def _login_after_setup(self):
         """Sign in once the setup job a launch started is done. That job is started detached (Start-Process) and takes
         state\\bootstrap\\job.lock from its first lines, so it can take it after wait_jobs looked; the launcher then
-        answers SETUP_IN_PROGRESS (67), as it rightly would to a person whose setup is still running (the job writes
+        answers SETUP_IN_PROGRESS, as it rightly would to a person whose setup is still running (the job writes
         the ready marks before it lets the lock go, and `login` reads those first). The same command again once the
         job has ended, within a bound."""
         self.box.wait_jobs(600)
@@ -1191,7 +1191,7 @@ class WindowsLauncher(unittest.TestCase):
         deadline = time.monotonic() + 600
         while True:
             login = self.box.run_launcher("login", "--code", "ABCD-1234", timeout=600)
-            if login.returncode != 67 or time.monotonic() > deadline:
+            if "THEODORE SETUP_IN_PROGRESS" not in login.stdout or time.monotonic() > deadline:
                 break
             self.box.wait_jobs(600)
             time.sleep(1)

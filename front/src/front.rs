@@ -183,7 +183,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
         _ => {
             if env_true("THEODORE_FRONT_SETUP") {
                 eprintln!("theodore: Theodore is still being set up; run the same command again in a minute.");
-                return 67;
+                return home::status_exit(67);
             }
             return oneshot::setup(&home, &args, None);
         }

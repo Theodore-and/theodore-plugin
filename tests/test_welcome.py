@@ -248,7 +248,7 @@ class WelcomeAfterSignInByLink(ClientCase):
         (self.box.home / "state" / "welcome.json").unlink(missing_ok=True)
 
     def sign_in_by_link(self, env=None):
-        self.assertStatus(self.client("login", "--start"), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("login", "--start"), "SIGN_IN_REQUIRED", 0)
         self.api.approve_device()
         result = self.client("login", "--finish", "--wait", "5", env=env)
         self.wait_sign_in_check()

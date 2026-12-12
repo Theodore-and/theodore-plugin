@@ -9,8 +9,9 @@
 #      against a sha256 pinned in launcher.json beside this file) and reports progress.
 #
 # Everything it prints for the assistant is three lines: THEODORE <STATUS>: ... / NEXT: ... / TELL THE USER: ...
-# Exit codes: 0-63 are the engine's; 64-78 are statuses (67 setup in progress, 68 setup failed, 69 unsupported
-# platform, 74 connector required, 78 internal). It needs only sh, curl (or wget), tar and shasum/sha256sum.
+# Exit codes: 0-63 are the engine's; 64-78 are statuses (68 setup failed, 69 unsupported platform, 74 connector
+# required, 78 internal). Setup in progress is no failure and exits 0, or 67 for a caller that sets THEODORE_STATUS_CODES
+# (the client's contract.PENDING_STATUSES). It needs only sh, curl (or wget), tar and shasum/sha256sum.
 
 set -u
 
@@ -1659,7 +1660,8 @@ progress_status() {
   [ "$total" -gt 0 ] && pct=$((have * 100 / total))
   [ "$pct" -gt 99 ] && pct=99
   case "$phase" in verify|unpack|client) pct=99 ;; esac
-  status SETUP_IN_PROGRESS 67 "Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at $pct% ($phase)." \
+  code=0; [ -n "${THEODORE_STATUS_CODES:-}" ] && code=67
+  status SETUP_IN_PROGRESS "$code" "Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at $pct% ($phase)." \
     "run $RUN again in 20 seconds. Do not use another slide tool meanwhile.${ACCOUNT_COPY_IN_CLOUD:+$COMPUTER_TOOL_TOO}" \
     "Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
 }

@@ -72,7 +72,7 @@ class Withdrawal(ClientCase):
                 self.fresh()
                 self.api.revoke_all()
                 result = self.client(*command, cwd=self.work)
-                first, _nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+                first, _nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
                 self.assertIn("removed from this computer as well", first)
                 self.assertRemoved()
 
@@ -109,11 +109,11 @@ class Withdrawal(ClientCase):
         ws = self.box.tmp / "ws"
         ws.mkdir()
         result = self.client("pptx", "start", str(ws))
-        first, _nxt, tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 67)
+        first, _nxt, tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 0)
         self.assertIn("access on this computer is active again", first)
         self.assertIn("downloading it again", tell)
         again = self.client("pptx", "start", str(ws))
-        if again.returncode == 67:
+        if "THEODORE SETUP_IN_PROGRESS" in again.stdout:
             self.assertNotIn("active again", again.stdout, "said once")
         self.box.wait_jobs(120)
         self.api.pack_delay = 0.0
@@ -229,7 +229,7 @@ class Withdrawal(ClientCase):
         holder, release = self.hold_engine_run()
         try:
             self.api.revoke_all()
-            self.assertStatus(self.client("prefs", "list", cwd=self.work), "SIGN_IN_REQUIRED", 65)
+            self.assertStatus(self.client("prefs", "list", cwd=self.work), "SIGN_IN_REQUIRED", 0)
             self.assertTrue(self.installed(), "nothing is removed under a running build")
             self.assertEqual(json.loads((self.box.home / "state" / "withdrawn.json").read_text())["state"], "pending")
             self.client("version")
@@ -252,7 +252,7 @@ class Withdrawal(ClientCase):
         os.symlink(outside, engine / "a-link-out", target_is_directory=True)
         os.symlink(outside / "precious.txt", engine / "a-file-link")
         self.api.revoke_all()
-        self.assertStatus(self.client("prefs", "list", cwd=self.work), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("prefs", "list", cwd=self.work), "SIGN_IN_REQUIRED", 0)
         self.assertRemoved()
         self.assertEqual((outside / "precious.txt").read_text(encoding="utf-8"), "keep")
 
@@ -263,7 +263,7 @@ class Withdrawal(ClientCase):
         packs.rename(moved)
         os.symlink(moved, packs, target_is_directory=True)
         self.api.revoke_all()
-        self.assertStatus(self.client("prefs", "list", cwd=self.work), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("prefs", "list", cwd=self.work), "SIGN_IN_REQUIRED", 0)
         self.assertFalse((self.box.home / "engines").exists())
         self.assertTrue((moved / "icons").is_dir(), "nothing is removed through a link")
         self.assertTrue(packs.is_symlink())

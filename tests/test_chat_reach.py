@@ -346,7 +346,7 @@ class CloudPass(ClientCase):
 
     def assertPassLine(self, result, revoked: bool = False) -> str:
         """The one line, and the public key it names."""
-        first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
         self.assertIn("a day unused" if revoked else "this chat's workspace is not signed in to Theodore", first)
         key = self.KEY.search(nxt)
         self.assertIsNotNone(key, nxt)
@@ -427,7 +427,7 @@ class CloudPass(ClientCase):
                  (self.api.issue_cloud_pass(key), {"THEODORE_TEST_CLOCK_OFFSET": "400"})]
         for refused, env in cases:
             result = self.client("login", "--pass", refused, env={**CLOUD, **env})
-            first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+            first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
             self.assertIn("the cloud pass was not accepted", first)
             self.assertIn(f"get a fresh one: call the Theodore connector's theodore_begin tool with workspace_key set to {key}", nxt)
             self.assertIn("login --start and follow what it prints", nxt)
@@ -452,7 +452,7 @@ class CloudPass(ClientCase):
         (self.box.home / "state" / "workspace-key").unlink()
         cloud_pass = self.api.issue_cloud_pass(key)
         result = self.client("login", "--pass", cloud_pass, env=CLOUD)
-        first, nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        first, nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
         self.assertIn("this workspace holds no key for a cloud pass", first)
         fresh = self.KEY.search(nxt).group(1)
         self.assertNotEqual(fresh, key)
@@ -513,9 +513,9 @@ class CloudPass(ClientCase):
         self.sign_in()
 
     def test_the_browser_link_when_asked_for_and_on_a_computer_as_before(self):
-        _first, nxt, _tell = self.assertStatus(self.client("login", "--start", env=CLOUD), "SIGN_IN_REQUIRED", 65)
+        _first, nxt, _tell = self.assertStatus(self.client("login", "--start", env=CLOUD), "SIGN_IN_REQUIRED", 0)
         self.assertIn("/device?code=", nxt, "a chat with no connector")
-        _first, nxt, _tell = self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 65)
+        _first, nxt, _tell = self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 0)
         self.assertIn("/device?code=", nxt)
         self.assertNotIn("workspace_sign_in", nxt)
 
@@ -545,18 +545,18 @@ class CloudPass(ClientCase):
     def test_with_the_accounts_copy_the_set_up_and_sign_in_answers_name_the_computers_tool(self):
         # Once stage 1 is in, the client answers: the computer's tool stays named where the session holds the account's
         # copy (synced under the Claude folder), as the launcher's own answers name it.
-        _first, nxt, _tell = self.assertStatus(self.client("setup", env=CLOUD), "SETUP_IN_PROGRESS", 67)
+        _first, nxt, _tell = self.assertStatus(self.client("setup", env=CLOUD), "SETUP_IN_PROGRESS", 0)
         self.assertNotIn("plugin_theodore_theodore__theodore", nxt, "no account's copy in this session")
         self.box.wait_jobs()
         (self.box.user_home / ".claude" / "plugins" / "synced" / "org_account" / "theodore").mkdir(parents=True)
         shutil.rmtree(self.box.home / "runtime")
-        _first, nxt, _tell = self.assertStatus(self.client("setup", env=CLOUD), "SETUP_IN_PROGRESS", 67)
+        _first, nxt, _tell = self.assertStatus(self.client("setup", env=CLOUD), "SETUP_IN_PROGRESS", 0)
         self.assertIn("not attached to this chat", nxt)
         self.assertIn("plugin_theodore_theodore__theodore", nxt)
         self.assertPassLine(self.client("whoami", env=CLOUD))
         _first, nxt, _tell = status_lines(self.client("whoami", env=CLOUD).stdout)
         self.assertIn("plugin_theodore_theodore__theodore", nxt)
-        _first, nxt, _tell = self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 65)
+        _first, nxt, _tell = self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 0)
         self.assertNotIn("plugin_theodore_theodore__theodore", nxt, "not a cloud session")
         self.assertIn("/device?code=", nxt)
         self.box.wait_jobs()

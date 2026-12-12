@@ -271,13 +271,17 @@ NEXT: run the same command again in 20 seconds. Do not use another slide tool me
 TELL THE USER: Theodore is finishing its first-time setup. This takes a few minutes; I will continue when it is ready.
 ```
 
+Not signed in yet, waiting for the browser and still setting up are ordinary states, not failures: an assistant shows any
+exit code but 0 as a failed command, so these three exit 0 and their line says what comes next. A program that branches
+on the code sets `THEODORE_STATUS_CODES=1` and gets 65, 66 and 67, as the installers do.
+
 | Exit code | Status | Meaning |
 | --- | --- | --- |
 | 0 to 63 | | The engine's own exit code, passed through |
 | 64 | USAGE | Wrong command or argument |
-| 65 | SIGN_IN_REQUIRED | This computer is not signed in; the message carries the sign-in link |
-| 66 | SIGN_IN_PENDING | The browser approval has not happened yet |
-| 67 | SETUP_IN_PROGRESS | A download is still running; run the same command again |
+| 0 (65) | SIGN_IN_REQUIRED | This computer is not signed in; the message carries the sign-in link |
+| 0 (66) | SIGN_IN_PENDING | The browser approval has not happened yet |
+| 0 (67) | SETUP_IN_PROGRESS | A download is still running; run the same command again |
 | 68 | SETUP_FAILED | Cause NETWORK, TLS_INTERCEPT, PROXY_AUTH, DISK or HASH_MISMATCH |
 | 69 | UNSUPPORTED_PLATFORM | No engine build for this computer |
 | 70 | NO_ENTITLEMENT | The account's plan does not include this part of Theodore |

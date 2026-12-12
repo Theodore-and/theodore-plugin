@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from . import __version__, hot
-from .contract import CLIENT_STATUSES, EXIT
+from .contract import CLIENT_STATUSES, EXIT, PENDING_STATUSES, STATUS_CODES_ENV
 
 IS_WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000
@@ -136,9 +136,6 @@ class Status(Exception):
     cause, an API error code, an engine refusal code) for the usage counts; never a message."""
 
     cause: str | None = None
-    # The exit code when it is not the status's own: a status a command ends well with although its line says more is
-    # to come (welcome._owe: signed in, the download still running). Hosts mark every other exit as a failed command.
-    exit_code: int | None = None
 
     def __init__(self, name: str, summary: str, next_step: str, tell_user: str | None):
         super().__init__(summary)
@@ -146,8 +143,9 @@ class Status(Exception):
 
     @property
     def code(self) -> int:
-        if self.exit_code is not None:
-            return self.exit_code
+        """The exit code: 0 for the set-up's ordinary states unless the caller asked for theirs (PENDING_STATUSES)."""
+        if self.name in PENDING_STATUSES and not os.environ.get(STATUS_CODES_ENV):
+            return 0
         return EXIT[self.name] if self.name in EXIT else CLIENT_STATUSES[self.name]
 
     def render(self) -> str:

@@ -63,7 +63,7 @@ set "PIN_DL_BASE=https://dl.theodoreand.ai"
 set "PIN_MANIFEST_KEYS=man-production-20261111-7792324a=LxgBIQ0n5McEVIMmiY-96H-YQErYK-OHpLBLLuscsbk"
 set "PIN_RUNTIME_ID=3108bb5a4cd09b58"
 set "PIN_CLIENT_VERSION=0.5.46"
-set "PIN_CLIENT=client/client-0.5.46.tar 2d646488ecd14bcc51043d17ed060ec34a2da474398ff5e356a986c7cb9372a0"
+set "PIN_CLIENT=client/client-0.5.46.tar d6c4be5c6e22e78fa6fc1a4fe06e35501b093a997302ea8915b5fa2859dd546f"
 set "PIN_PYTHON_win32_x64=runtime/3108bb5a4cd09b58/cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz 1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
 rem --- end of pins --------------------------------------------------------------------------------------------------
 
@@ -426,6 +426,8 @@ call :print_stable_launcher
 rem PortableGit is also a detached job; its setting points at Git Bash only after it has been installed.
 "%PY%" -I "%HOME_DIR%\client\%CV%" tools install git --if-needed --background >nul
 set "WELCOME_ARG="
+rem A set-up that still runs or still needs a sign-in exits 0: the two calls below branch on that state's own code.
+set "THEODORE_STATUS_CODES=1"
 "%PY%" -I "%HOME_DIR%\client\%CV%" setup --background >"%WORK%\setup.txt"
 set "RC=%ERRORLEVEL%"
 if "%RC%"=="0" goto :signed_in
@@ -438,7 +440,9 @@ echo theodore-install: the rest of Theodore's runtime, its engine and asset pack
 :signed_in
 if not "%HOSTS_RC%"=="0" goto :hosts_left
 "%PY%" -I "%HOME_DIR%\client\%CV%" whoami >nul 2>&1
-if errorlevel 1 goto :sign_in_last
+set "RC=%ERRORLEVEL%"
+set "THEODORE_STATUS_CODES="
+if not "%RC%"=="0" goto :sign_in_last
 "%PY%" -I "%HOME_DIR%\client\%CV%" welcome %WELCOME_ARG%
 set "RC=%ERRORLEVEL%"
 goto :finish
