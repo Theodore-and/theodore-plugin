@@ -1695,6 +1695,134 @@ def ancestors() -> set[int]:
     return mine
 
 
+def _in_job_that_kills_on_close() -> bool:
+    """Windows: this process's own job object (the nearest one, when jobs nest) ends every process in it when its last
+    handle closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). Codex starts each local MCP server in such a job and forbids
+    breaking away from it (Codex 0.171 and 0.177 on the Windows rig, 12 Dec): whatever the server starts there ends
+    with the Codex session. False outside a job and wherever it cannot be read."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p)
+        info = Extended()
+        if not kernel32.QueryInformationJobObject(None, 9, ctypes.byref(info), ctypes.sizeof(info), None):   # not in a job
+            return False
+        return bool(info.BasicLimitInformation.LimitFlags & 0x2000)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _start_through_wmi(command: list[str], *, cwd: str, env: dict, stdout: Path | None, stderr: Path | None,
+                       work: Path) -> int | None:
+    """Start `command` outside this process's job: WMI's Win32_Process.Create starts the relay (detached.py), which
+    starts the command and writes its number. The relay is the WMI service's process, in no job of ours, and shows no
+    window (conhost --headless); the command gets its hidden console from the relay, as from start_hidden. The command,
+    its folder and its variables go to the relay in a private file it deletes once read (a process WMI starts
+    inherits none of this one's variables). Returns the command's number, 0 when it was started but its number did
+    not come back in time, None when nothing was started (no PowerShell, WMI refused, the relay never ran)."""
+    import tempfile
+    system32 = os.path.join(os.environ.get("SystemRoot") or "C:" + os.sep + "Windows", "System32")
+    powershell = os.path.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe")
+    relay = Path(__file__).with_name("detached.py")
+    if not os.path.exists(powershell) or not relay.is_file():
+        return None
+    make_parents(work)
+    handle, name = tempfile.mkstemp(prefix="start-", suffix=".json", dir=str(work))
+    spec = Path(name)
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        json.dump({"command": [str(part) for part in command], "cwd": cwd, "env": env,
+                   "stdout": str(stdout) if stdout else None, "stderr": str(stderr) if stderr else None}, out)
+    answer = spec.with_suffix(".pid")
+    line = [sys.executable, "-I", str(relay), str(spec)]
+    # A console program WMI starts gets a console of its own, which Windows Terminal shows where it is the default
+    # terminal (rig, 8 Dec): conhost.exe --headless hosts the relay's console with no window, as uninstall's cleanup
+    # start does. Without conhost (never on Windows 10 or 11), the relay starts with no console (DETACHED_PROCESS).
+    conhost = os.path.join(system32, "conhost.exe")
+    headless = os.path.exists(conhost)
+    line = subprocess.list2cmdline([conhost, "--headless", *line] if headless else line)
+    created = "" if headless else "; CreateFlags=[uint32]8"     # WMI refuses CreateFlags 0 (Invalid Parameter, 21; rig)
+    script = ("$ErrorActionPreference = 'Stop'; "
+              f"$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{{ShowWindow=[uint16]0{created}}}; "
+              "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:THEODORE_START_LINE; "
+              "CurrentDirectory=$env:THEODORE_START_DIR; ProcessStartupInformation=$s}; exit [int]$r.ReturnValue")
+    try:
+        code = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+                              env={**os.environ, "THEODORE_START_LINE": line, "THEODORE_START_DIR": cwd},
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              creationflags=CREATE_NO_WINDOW, timeout=60).returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        code = f"{exc.__class__.__name__}: {exc}"
+    if code == 0:
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            try:
+                pid = int(answer.read_text(encoding="ascii").strip())
+            except (OSError, ValueError):
+                time.sleep(0.05)
+                continue
+            with contextlib.suppress(OSError):
+                answer.unlink()
+            return pid
+    try:
+        spec.unlink()                   # still there: the relay never took it, so nothing was started
+    except FileNotFoundError:
+        log(f"started outside this process's job through WMI; its process number did not come back (WMI answered {code})")
+        return 0                        # the relay took it: the command is starting
+    except OSError:
+        return 0                        # held open by the relay reading it
+    log(f"could not start outside this process's job through WMI (answered {code})")
+    return None
+
+
+def start_hidden(command: list[str], *, cwd: str, env: dict, stdout: Path | None = None, stderr: Path | None = None,
+                 work: Path) -> int:
+    """Windows: start `command` detached from this process, with a hidden console and a process group of its own (its
+    children inherit the console, so no console program it starts opens a window), and outside this process's job
+    object, so the assistant's command or server ending does not end it. Returns its process number; 0 when it was
+    started but its number is not known (the WMI route, slow to answer).
+
+    Out of the job: breaking away where the job allows it. Where it forbids it and ends its processes when it closes
+    (Codex's MCP servers: a job started there died at the end of every Codex session, JOB_DIED, 7 Dec), through WMI
+    (_start_through_wmi). Anywhere else, or when WMI fails, in the job, as before. `stdout` and `stderr` are files
+    the output is appended to (None: discarded); `work` is a folder of the user's for the WMI route's private file."""
+    opened: dict = {}
+
+    def stream(path: Path | None):
+        if path is None:
+            return subprocess.DEVNULL
+        if str(path) not in opened:
+            opened[str(path)] = open(path, "ab")
+        return opened[str(path)]
+
+    try:
+        kwargs = {"stdin": subprocess.DEVNULL, "stdout": stream(stdout), "stderr": stream(stderr), "cwd": cwd, "env": env}
+        try:
+            return subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, **kwargs).pid
+        except OSError:
+            pass
+        if _in_job_that_kills_on_close():
+            pid = _start_through_wmi(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, work=work)
+            if pid is not None:
+                return pid
+        return subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP, **kwargs).pid
+    finally:
+        for handle in opened.values():
+            handle.close()
+
+
 class Job:
     """state/jobs/<name>.json: {pid, phase, percent, done, failed:{cause, detail}} for one detached task."""
 
@@ -1816,14 +1944,12 @@ class Job:
             write_json(self.path, starting)
             try:
                 if IS_WINDOWS:
-                    # A separate hidden console for the job and its children. Break away when the host permits it.
-                    with open(home().logs / "client.log", "ab") as log:
-                        kwargs.update(stdout=log, stderr=log)
-                        try:
-                            child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
-                        except OSError:
-                            child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP, **kwargs)
-                    pid = child.pid
+                    # A hidden console of its own for the job and its children, outside the assistant's job object.
+                    client_log = home().logs / "client.log"
+                    pid = start_hidden(command, cwd=kwargs["cwd"], env=kwargs["env"], stdout=client_log, stderr=client_log,
+                                       work=home().state)
+                    if not pid:             # started, its number not known yet: the job's own begin() records it
+                        return
                 else:
                     # The relay exits immediately, leaving the job in its own session outside the caller's tree.
                     kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)

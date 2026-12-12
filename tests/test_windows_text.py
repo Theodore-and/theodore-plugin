@@ -34,15 +34,150 @@ class WindowsProcessFlags(unittest.TestCase):
             with (mock.patch.dict(os.environ, {"THEODORE_HOME": str(root)}), mock.patch.object(core, "_HOME", None),
                   mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(endpoint, "IS_WINDOWS", True),
                   mock.patch.object(core.Home, "ensure"), mock.patch.object(core, "lock", return_value=contextlib.nullcontext()),
-                  mock.patch.object(core, "_windows_process_facts", return_value=(sys.executable, 123.5))):
+                  mock.patch.object(core, "_windows_process_facts", return_value=(sys.executable, 123.5)),
+                  mock.patch.object(core, "_in_job_that_kills_on_close", return_value=False),
+                  mock.patch.object(core, "_start_through_wmi") as wmi):
                 (root / "logs").mkdir(parents=True)
                 for spawn in (lambda: core.Job("test").spawn(["setup", "--job"]),
                               lambda: endpoint.spawn_detached([sys.executable], root)):
                     with mock.patch.object(subprocess, "Popen", side_effect=[OSError("breakaway denied"), mock.Mock(pid=19)]) as popen:
                         spawn()
                         self.assertEqual([c.kwargs["creationflags"] for c in popen.call_args_list], [0x09000200, 0x08000200])
+                wmi.assert_not_called()         # a job that does not end its processes keeps them as before
                 self.assertEqual(core.Job("test").read()["image"], sys.executable)
                 self.assertEqual(core.Job("test").read()["created"], 123.5)
+
+    def test_a_job_that_kills_on_close_and_forbids_breakaway_is_left_through_wmi(self):
+        """Codex's MCP servers run in a job that forbids breaking away and ends its processes with the session (rig,
+        12 Dec): the job and the service start through WMI, outside it, and the record names the relay's child."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "home"
+            with (mock.patch.dict(os.environ, {"THEODORE_HOME": str(root)}), mock.patch.object(core, "_HOME", None),
+                  mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(endpoint, "IS_WINDOWS", True),
+                  mock.patch.object(core.Home, "ensure"), mock.patch.object(core, "lock", return_value=contextlib.nullcontext()),
+                  mock.patch.object(core, "_windows_process_facts", return_value=(sys.executable, 123.5)),
+                  mock.patch.object(core, "_in_job_that_kills_on_close", return_value=True),
+                  mock.patch.object(core, "_start_through_wmi", return_value=4242) as wmi):
+                (root / "logs").mkdir(parents=True)
+                (root / "state" / "jobs").mkdir(parents=True)
+                for spawn in (lambda: core.Job("engine-update").spawn(["update", "--engine-job"]),
+                              lambda: endpoint.spawn_detached([sys.executable, "service"], root)):
+                    with mock.patch.object(subprocess, "Popen", side_effect=OSError("breakaway denied")) as popen:
+                        spawn()
+                        self.assertEqual([c.kwargs["creationflags"] for c in popen.call_args_list], [0x09000200])
+                self.assertEqual(wmi.call_count, 2)
+                job, service = wmi.call_args_list
+                self.assertEqual(job.args[0][-2:], ["update", "--engine-job"])
+                self.assertEqual(job.kwargs["env"][core.JOB_ENV], "engine-update")
+                self.assertEqual(job.kwargs["stdout"], root / "logs" / "client.log")
+                self.assertEqual(service.kwargs["stderr"], root / "logs" / "service-start.log")
+                self.assertIsNone(service.kwargs["stdout"])
+                record = core.Job("engine-update").read()
+                self.assertEqual((record["pid"], record["image"], record["phase"]), (4242, sys.executable, "starting"))
+                # the relay started it but its number did not come back: the record waits for the job's own begin()
+                wmi.return_value = 0
+                with mock.patch.object(subprocess, "Popen", side_effect=OSError("breakaway denied")):
+                    core.Job("engine-update").spawn(["update", "--engine-job"])
+                record = core.Job("engine-update").read()
+                self.assertEqual((record["pid"], record["phase"]), (0, "starting"))
+                self.assertNotIn("image", record)
+                # WMI refused: started in the job, as before (it may end with the session, but it starts)
+                wmi.return_value = None
+                with mock.patch.object(subprocess, "Popen", side_effect=[OSError("breakaway denied"), mock.Mock(pid=19)]) as popen:
+                    core.Job("engine-update").spawn(["update", "--engine-job"])
+                self.assertEqual([c.kwargs["creationflags"] for c in popen.call_args_list], [0x09000200, 0x08000200])
+                self.assertEqual(core.Job("engine-update").read()["pid"], 19)
+
+    def test_the_wmi_route_hands_the_relay_a_private_spec_and_reads_back_the_number(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            calls = []
+
+            def powershell(argv, **kwargs):
+                calls.append((argv, kwargs))
+                line = kwargs["env"]["THEODORE_START_LINE"]
+                spec = Path(re.findall(r"\S+\.json", line)[-1].strip('"'))
+                self.assertEqual(json.loads(spec.read_text(encoding="utf-8"))["env"], {"A": "é"})
+                spec.unlink()                                   # what the relay does
+                spec.with_suffix(".pid").write_text("777", encoding="ascii")
+                return subprocess.CompletedProcess(argv, 0)
+
+            with (mock.patch.object(os.path, "exists", return_value=True),
+                  mock.patch.object(subprocess, "run", side_effect=powershell)):
+                pid = core._start_through_wmi(["python", "-I", "client", "update"], cwd=str(work), env={"A": "é"},
+                                              stdout=work / "client.log", stderr=work / "client.log", work=work)
+            self.assertEqual(pid, 777)
+            argv, kwargs = calls[0]
+            self.assertTrue(argv[0].lower().endswith("powershell.exe"))
+            self.assertIn("ShowWindow=[uint16]0", argv[-1])
+            self.assertNotIn("CreateFlags=[uint32]0", argv[-1])                 # WMI answers 21, Invalid Parameter
+            self.assertIn("--headless", kwargs["env"]["THEODORE_START_LINE"])     # its console hosted with no window
+            self.assertEqual(kwargs["creationflags"], 0x08000000)
+            self.assertIn("detached.py", kwargs["env"]["THEODORE_START_LINE"])
+            self.assertEqual(list(work.iterdir()), [], "no spec and no answer is left behind")
+            # WMI refuses: the spec is taken back and nothing is reported started
+            with (mock.patch.object(os.path, "exists", return_value=True),
+                  mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 2))):
+                self.assertIsNone(core._start_through_wmi(["python"], cwd=str(work), env={}, stdout=None, stderr=None, work=work))
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_the_relay_starts_the_command_hidden_and_deletes_its_spec(self):
+        from theodore_client import detached
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = Path(tmp) / "start-x.json"
+            log = Path(tmp) / "client.log"
+            spec.write_text(json.dumps({"command": ["python", "job"], "cwd": tmp, "env": {"K": "v"},
+                                        "stdout": str(log), "stderr": str(log)}), encoding="utf-8")
+            with mock.patch.object(subprocess, "Popen", return_value=mock.Mock(pid=31)) as popen:
+                self.assertEqual(detached.main(str(spec)), 0)
+            call = popen.call_args
+            self.assertEqual(call.args[0], ["python", "job"])
+            self.assertEqual(call.kwargs["creationflags"], 0x08000200)
+            self.assertEqual((call.kwargs["cwd"], call.kwargs["env"]), (tmp, {"K": "v"}))
+            self.assertIs(call.kwargs["stdout"], call.kwargs["stderr"])
+            self.assertFalse(spec.exists())
+            self.assertEqual((Path(tmp) / "start-x.pid").read_text(encoding="ascii"), "31")
+
+    @unittest.skipUnless(os.name == "nt", "a Windows job object")
+    def test_a_job_started_inside_a_kill_on_close_job_outlives_it(self):
+        """The real thing: a process in a job that forbids breaking away and kills on close (as Codex starts its MCP
+        servers) starts a job with start_hidden, and the job object is closed; the job still finishes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            done = Path(tmp) / "done.txt"
+            client = Path(core.__file__).resolve().parent.parent
+            sleeper = Path(tmp) / "sleeper.py"
+            sleeper.write_text("import sys, time\ntime.sleep(4)\nopen(sys.argv[1], 'w').write('ok')\n", encoding="utf-8")
+            starter = Path(tmp) / "starter.py"
+            starter.write_text("import os, sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
+                               "from theodore_client import core\nassert core._in_job_that_kills_on_close()\n"
+                               "print(core.start_hidden([sys.executable, sys.argv[2], sys.argv[3]], cwd=sys.argv[4], env=dict(os.environ),\n"
+                               "                        stdout=Path(sys.argv[4]) / 'job.log', stderr=Path(sys.argv[4]) / 'job.log', work=Path(sys.argv[4])))\n", encoding="utf-8")
+            inner = [str(starter), str(client), str(sleeper), str(done), tmp]
+            # The real interpreter, as Theodore's runtime is: a venv's python.exe is a launcher that puts its child in a
+            # job of its own, from which breaking away lands in the test's job instead of leaving it.
+            python = getattr(sys, "_base_executable", None) or sys.executable
+            outer = ("import ctypes, subprocess, sys\nfrom ctypes import wintypes\n"
+                     "k = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+                     "class B(ctypes.Structure):\n"
+                     "    _fields_ = [('a', ctypes.c_int64), ('b', ctypes.c_int64), ('f', wintypes.DWORD), ('c', ctypes.c_size_t), ('d', ctypes.c_size_t), ('e', wintypes.DWORD), ('g', ctypes.c_size_t), ('h', wintypes.DWORD), ('i', wintypes.DWORD)]\n"
+                     "class E(ctypes.Structure):\n"
+                     "    _fields_ = [('b', B), ('io', ctypes.c_uint64 * 6), ('m1', ctypes.c_size_t), ('m2', ctypes.c_size_t), ('m3', ctypes.c_size_t), ('m4', ctypes.c_size_t)]\n"
+                     "k.CreateJobObjectW.restype = wintypes.HANDLE\n"
+                     "job = k.CreateJobObjectW(None, None)\n"
+                     "e = E(); e.b.f = 0x2000\n"
+                     "assert k.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(e), ctypes.sizeof(e))\n"
+                     "p = subprocess.Popen([sys.executable, *sys.argv[1:]], creationflags=0x4)\n"
+                     "assert k.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(p._handle)))\n"
+                     "ctypes.WinDLL('ntdll').NtResumeProcess(wintypes.HANDLE(int(p._handle)))\n"
+                     "sys.exit(p.wait())\n")
+            ran = subprocess.run([python, "-c", outer, *inner], capture_output=True, text=True, timeout=120)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            deadline = time.monotonic() + 30
+            while not done.exists() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            self.assertTrue(done.exists(), f"the job ended with the job object it was started in: {ran.stdout} {ran.stderr} "
+                            f"{sorted(p.name for p in Path(tmp).iterdir())} {(Path(tmp) / 'job.log').read_text(errors='replace') if (Path(tmp) / 'job.log').exists() else ''}")
+            time.sleep(1)                   # the job's folder is this one: let it end before the folder goes
 
     def test_a_live_pid_must_match_the_image_and_creation_time_recorded_for_the_job(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(core, "IS_WINDOWS", True):
