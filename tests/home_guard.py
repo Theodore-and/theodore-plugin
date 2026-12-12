@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 FILES = (".claude/CLAUDE.md", ".codex/AGENTS.md", ".codex/rules/theodore.rules", ".local/bin/theodore", "bin/theodore")
-FOLDERS = (".claude/skills", ".agents/skills")         # their theodore* entries
+FOLDERS = (".claude/skills", ".agents/skills", ".claude/agents", ".codex/agents")         # their theodore* entries
 
 
 REAL_HOME_ENV = "THEODORE_TESTS_REAL_HOME"

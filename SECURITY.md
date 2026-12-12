@@ -111,7 +111,8 @@ run outside Codex's sandbox without asking each time. An installation from 0.4.1
 them, keeps them up to date; `theodore hosts settings --remove` takes them back (the uninstall also removes exactly
 what was added). An organisation's managed Claude Code policy always wins: when it allows only its own permission
 rules, or does not allow Theodore's marketplace, Theodore does not add that setting, and `theodore doctor` says so in
-one line. A claude.ai account's plugin is never changed from a computer: the skill says
+one line. Where it refuses the plugin itself, Theodore asks the person once before adding its skills, its Studio agent and
+its tool server to that assistant without it, each through that part's own setting, and leaves out what is refused. A claude.ai account's plugin is never changed from a computer: the skill says
 once per release how to update it there.
 
 ## What is sent

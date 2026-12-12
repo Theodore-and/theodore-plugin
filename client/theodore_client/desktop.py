@@ -31,7 +31,8 @@ RECORD_KEY = "claude_desktop"
 WANTED_KEY = "claude_desktop_wanted"
 # Keys of the record that say Theodore registered itself in an assistant (host_commands._register_hosts): an installation
 # from before WANTED_KEY whose record has one of these and no RECORD_KEY found no Claude app at its set-up.
-REGISTERED_KEYS = ("claude_registered", "codex_registered", "claude_entries", "codex_entries", "agents_skills")
+REGISTERED_KEYS = ("claude_registered", "codex_registered", "claude_entries", "codex_entries", "agents_skills",
+                   "claude_skills", "without_plugin")
 # Set when Theodore's entry was taken out on the person's word (unregister) while the record still names other
 # assistants: late() never writes it again. (A record taken back whole is removed, and with it anything owed.)
 REMOVED_KEY = "claude_desktop_removed"
@@ -60,6 +61,7 @@ ADD_WINDOW_FILE = "claude-add-window.json"   # in state: Theodore opened Claude'
 # never get it); in chat mode it is the account's ("Sync", then "Add Theodore", then "Continue"). claude://claude.ai/new
 # switches the app to chat mode; give Claude about 4 s after the URL handoff before sending the add link.
 CHAT_MODE_LINK = "claude://claude.ai/new"
+CODE_MODE_LINK = "claude://code/new"
 CHAT_MODE_OPEN_TIMEOUT_S = 10.0
 CHAT_MODE_WAIT_S = 4.0
 
@@ -112,17 +114,22 @@ CMD_SPECIAL = set('&<>()@^|%!"')
 
 
 def entry() -> dict:
-    """The entry for this installation. On Windows the launcher is a batch file, which the app starts through cmd.
+    """The Claude app's entry for this installation."""
+    return server_entry("--for", FOR)
+
+
+def server_entry(*flags: str) -> dict:
+    """Theodore's local server for an assistant's settings: this installation's stable launcher. On Windows the launcher is a batch file, which the app starts through cmd.
     A launcher path with a character cmd treats specially goes in the entry's env, quoted, and cmd reads it with
     delayed expansion, which comes after cmd has parsed & ( ) ^ |: they stay part of the path."""
     launcher = str(core.home().launcher())
     if core.IS_WINDOWS:
         cmd = os.environ.get("COMSPEC") or "cmd.exe"
         if CMD_SPECIAL & set(launcher):
-            return {"command": cmd, "args": ["/d", "/v:on", "/c", "!THEODORE_DESKTOP_LAUNCHER!", "mcp", "--for", FOR],
+            return {"command": cmd, "args": ["/d", "/v:on", "/c", "!THEODORE_DESKTOP_LAUNCHER!", "mcp", *flags],
                     "env": {"THEODORE_DESKTOP_LAUNCHER": f'"{launcher}"'}}
-        return {"command": cmd, "args": ["/d", "/c", launcher, "mcp", "--for", FOR]}
-    return {"command": launcher, "args": ["mcp", "--for", FOR]}
+        return {"command": cmd, "args": ["/d", "/c", launcher, "mcp", *flags]}
+    return {"command": launcher, "args": ["mcp", *flags]}
 
 
 def entry_present() -> bool:
@@ -316,6 +323,21 @@ def add_window_link() -> str:
     return LISTING_LINK or PLUGIN_LINK
 
 
+def _open_in_mode(mode_link: str, url: str) -> bool:
+    """A link in the Claude app, after the one that brings the app to the mode the link should open in."""
+    from . import account
+    if not account._open_browser(mode_link, wait_s=CHAT_MODE_OPEN_TIMEOUT_S):
+        return False
+    time.sleep(CHAT_MODE_WAIT_S)
+    return account._open_browser(url)
+
+
+def open_this_computer_window() -> bool:
+    """The same add window from the app's Code mode, where it adds Theodore to Claude Code on this computer ("Add to this
+    computer") and leaves the account: for an account that cannot take the plugin. Only on request (hosts add-window)."""
+    return bool(config_dirs()) and not core.cloud_sandbox() and _open_in_mode(CODE_MODE_LINK, PLUGIN_APP_LINK)
+
+
 def open_add_window(host: str | None, code_tab: bool) -> bool:
     """Ask the system to open the Claude app's add window at the end of set-up, once per Theodore home. The app must
     be on this computer and its account must still need the plugin. Codex and cloud sandboxes leave the link, and the
@@ -327,12 +349,8 @@ def open_add_window(host: str | None, code_tab: bool) -> bool:
         path = core.home().state / ADD_WINDOW_FILE
         if path.exists() or (LISTING_LINK is not None and code_tab):
             return False
-        from . import account
         url = "claude://" + add_window_link().removeprefix("https://")
-        opened = account._open_browser(CHAT_MODE_LINK, wait_s=CHAT_MODE_OPEN_TIMEOUT_S)
-        if opened:
-            time.sleep(CHAT_MODE_WAIT_S)
-            opened = account._open_browser(url)
+        opened = _open_in_mode(CHAT_MODE_LINK, url)
         core.home().ensure()
         core.write_atomic(path, json.dumps({"at": int(core.now()), "url": url, "opened": opened}) + "\n", 0o600)
         return opened
