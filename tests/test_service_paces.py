@@ -40,6 +40,19 @@ class TheServiceTick(unittest.TestCase):
 
 
 class TheTimers(unittest.TestCase):
+    def test_the_shared_requests_are_sent_soon_after_the_last_session_closes(self):
+        """The service ends LINGER_S after the last relay: a tick five minutes away never came."""
+        from theodore_client.service import server
+        clock = timers.Timers(mock.Mock())
+        job = next(job for job in clock._jobs if job[1] == clock._conversations)      # noqa: SLF001
+        job[2] = time.monotonic() + timers.CONVERSATIONS_EVERY_S
+        clock.sessions_closed()
+        self.assertLess(job[2] - time.monotonic(), server.LINGER_S / 4)
+        job[2] = time.monotonic() - 1                                                  # due already: never later
+        before = job[2]
+        clock.sessions_closed()
+        self.assertEqual(job[2], before)
+
     def test_it_sleeps_until_its_next_job_not_a_second_at_a_time(self):
         clock = timers.Timers(mock.Mock())
         # Both monotonic() reads in one clock tick, always (Windows' 15.6 ms tick did it on hosted windows-2022, 7 Dec

@@ -36,6 +36,7 @@ LINE_MAX = 32 << 20              # the longest line of a record taken: a turn wi
 RECENT_S = 24 * 3600            # records changed within this are looked at
 AUDITS_LOOKED_AT = 8            # the newest session logs searched for a call's tool-use id
 HUMAN = ("human", "sdk")
+WINDOWS = os.name == "nt"
 _THREAD = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 _SESSION_FILE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 _USER_LINE = re.compile(rb'"type"\s*:\s*"user"')
@@ -261,8 +262,24 @@ def app_data() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "Claude"
 
 
+def _app_folders() -> list[Path]:
+    """Every folder the app may keep its sessions in. The packaged Windows app keeps them in `%LOCALAPPDATA%/Claude-Data/
+    claude_<package>` (its README names it; seen 12 Dec 2026), an older one in its package's own Roaming folder, which a
+    process outside the package sees under `Packages/Claude_<package>/LocalCache`."""
+    folders = [app_data()]
+    if WINDOWS:
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        folders += _glob(local / "Claude-Data", "claude_*")
+        folders += _glob(local / "Packages", "Claude_*/LocalCache/Roaming/Claude")
+    return folders
+
+
 def _audits() -> list[Path]:
-    return _recent(_glob(app_data() / "local-agent-mode-sessions", "*/*/local_*/audit.jsonl"))
+    found: dict[str, Path] = {}             # one log seen through two folders is one session
+    for folder in _app_folders():
+        for path in _glob(folder / "local-agent-mode-sessions", "*/*/local_*/audit.jsonl"):
+            found.setdefault("/".join(path.parts[-4:]), path)
+    return _recent(found.values())
 
 
 def _audit_session(path: Path) -> str | None:

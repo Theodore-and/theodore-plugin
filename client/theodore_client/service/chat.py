@@ -18,7 +18,7 @@ import contextlib
 import json
 import threading
 
-from .. import account, chatbuild, commands, core, mcp
+from .. import account, chatbuild, commands, conversations, core, mcp
 from ..core import Status
 from . import capture, context, tools, worked
 
@@ -134,6 +134,8 @@ def _engine_runner(version, directory, args, folder, env, stdin_text):
     inner.cancelled = outer.cancelled
     inner.thread = threading.get_ident()     # where the call waits, for a lost or slow call's report (stack_lines)
     overlay = {k: ("" if v is None else v) for k, v in (ctx.env or {}).items()}
+    for name in (conversations.ENV_HOST, conversations.ENV_CONVERSATION):       # as chatbuild._place_call found them: a
+        overlay[name] = env.get(name) or ""                                     # warm worker keeps none from its start
     stdin = {"encoding": "utf-8", "data": stdin_text} if stdin_text else None
     result = _SERVICE.pool.run_confined(inner, version, list(args), overlay, stdin, str(folder), env)
     if result is None:
