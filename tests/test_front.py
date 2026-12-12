@@ -24,7 +24,7 @@ TESTS = Path(__file__).resolve().parent
 IS_WINDOWS = os.name == "nt"
 _BINARY: list[Path | None] = []
 sys.path.insert(0, str(ROOT / "client"))
-from theodore_client import mcp, routing  # noqa: E402
+from theodore_client import card, mcp, routing  # noqa: E402
 
 
 def front_binary() -> Path | None:
@@ -461,8 +461,8 @@ class Relay:
     def call(self, name: str, **arguments) -> dict:
         return self.request("tools/call", {"name": name, "arguments": arguments})
 
-    def initialize(self, client: str = "claude-code") -> dict:
-        answer = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+    def initialize(self, client: str = "claude-code", capabilities: dict | None = None) -> dict:
+        answer = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": capabilities or {},
                                              "clientInfo": {"name": client, "version": "2.1.330"}})
         self.send("notifications/initialized", notify=True)
         return answer
@@ -499,7 +499,7 @@ class RelayTests(FrontCase):
         relay = self.relay(env={"FAKE_SERVICE_DELAY": "3"})
         started = time.monotonic()
         answer = relay.initialize()
-        self.assertEqual(answer["result"]["serverInfo"], {"name": "theodore", "version": plugin_version()})
+        self.assertEqual(answer["result"]["serverInfo"], {"name": "theodore", "version": plugin_version(), "icons": card.icons()})
         self.assertEqual(answer["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(answer["result"]["capabilities"], {"tools": {"listChanged": True}})
         tools = relay.request("tools/list")["result"]["tools"]
@@ -693,6 +693,27 @@ class RelayTests(FrontCase):
         answer = json.loads(text_of(relay.call("theodore", action="run", args=["slide", "list"], folder="/x")))
         self.assertEqual(answer["chat"], {"action": "run", "args": ["slide", "list"], "folder": "/x"})
         self.assertEqual(self.events("hello")[0]["session"]["host"], "codex")
+
+    def test_the_card_for_a_host_that_draws_it(self):
+        self.start_service()
+        draws = {"extensions": {card.EXTENSION: {"mimeTypes": [card.MIME]}}}
+        relay = self.relay()
+        self.assertEqual(relay.initialize("claude-ai", draws)["result"]["capabilities"], {"tools": {"listChanged": True}},
+                         "a client installed without the card: nothing of it")
+        (self.client / "theodore_client").mkdir()
+        shutil.copytree(card.FOLDER, self.client / "theodore_client" / card.FOLDER.name)
+        for args, client, chat in (((), "claude-ai", True), (("--for", "codex"), "codex-mcp-client", True), ((), "claude-code", False)):
+            relay = self.relay(*args)
+            answer = relay.initialize(client, draws)["result"]
+            self.assertEqual(answer["capabilities"], {"tools": {"listChanged": True}, "resources": {}})
+            self.assertEqual(relay.request("tools/list")["result"]["tools"][-2:], card.tools(), "the client's own words")
+            self.assertEqual(relay.request("resources/list")["result"], {"resources": [card.resource()]})
+            self.assertEqual(relay.request("resources/read", {"uri": card.URI})["result"],
+                             {"contents": [card.content(card.page())]})
+            self.assertEqual(relay.request("resources/read", {"uri": "x"})["error"]["code"], -32002)
+            answer = relay.call("show", what="setup")["result"]
+            self.assertEqual(answer["structuredContent"], {"name": "show", "arguments": {"what": "setup"}, "chat": chat, "cards": "1"},
+                             "the service's result as it is")
 
     @unittest.skipIf(IS_WINDOWS, "the set-up launcher there is theodore.cmd")
     def test_nothing_installed_hands_the_session_to_the_set_up_launcher(self):

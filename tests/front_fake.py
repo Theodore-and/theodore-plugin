@@ -194,6 +194,10 @@ class Connection:
             out(json.dumps({"chat": params}))
             self.done(cid, 0, started)
             return
+        if tool == "card":
+            out(json.dumps({"content": [], "structuredContent": {**params, "cards": (frame.get("env") or {}).get("THEODORE_CARDS")}}))
+            self.done(cid, 0, started)
+            return
         if tool in ("guide", "specimen", "search", "list"):
             out(json.dumps({"tool": tool, "params": params}))
             self.done(cid, 0, started)

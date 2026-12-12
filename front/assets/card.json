@@ -1,0 +1,136 @@
+{
+ "mime": "text/html;profile=mcp-app",
+ "extension": "io.modelcontextprotocol/ui",
+ "env": "THEODORE_CARDS",
+ "folder": "card_files",
+ "files": [
+  "page.html",
+  "stands.html",
+  "turns.html",
+  "slides.html"
+ ],
+ "icons": [
+  {
+   "src": "data:image/png;base64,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",
+   "mimeType": "image/png",
+   "sizes": [
+    "96x96"
+   ]
+  }
+ ],
+ "tools": [
+  {
+   "name": "show",
+   "title": "Theodore",
+   "description": "Shows Theodore's card in the chat. \"setup\": the log-in button and the set-up's progress; \"style\": two pictures of a slide to choose from. Call it when an answer of Theodore's says to, or when the user asks to set up Theodore or to change their slide style.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "what": {
+      "type": "string",
+      "enum": [
+       "setup",
+       "style"
+      ]
+     }
+    },
+    "required": [
+     "what"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "_meta": {
+    "ui": {
+     "resourceUri": "ui://theodore/card.html"
+    },
+    "anthropic/alwaysLoad": true
+   }
+  },
+  {
+   "name": "card",
+   "title": "Theodore",
+   "description": "Used by Theodore's card itself.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "do": {
+      "type": "string",
+      "enum": [
+       "state",
+       "style"
+      ]
+     },
+     "again": {
+      "type": "boolean"
+     },
+     "since": {
+      "type": "integer"
+     },
+     "corners": {
+      "type": "string",
+      "enum": [
+       "soft",
+       "sharp"
+      ]
+     },
+     "fills": {
+      "type": "string",
+      "enum": [
+       "gradient",
+       "flat"
+      ]
+     },
+     "pictures": {
+      "type": "string",
+      "enum": [
+       "film",
+       "none"
+      ]
+     }
+    },
+    "required": [
+     "do"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "_meta": {
+    "ui": {
+     "visibility": [
+      "app"
+     ]
+    }
+   }
+  }
+ ],
+ "resource": {
+  "uri": "ui://theodore/card.html",
+  "name": "Theodore",
+  "mimeType": "text/html;profile=mcp-app"
+ },
+ "content": {
+  "uri": "ui://theodore/card.html",
+  "mimeType": "text/html;profile=mcp-app",
+  "text": "",
+  "_meta": {
+   "ui": {
+    "csp": {
+     "connectDomains": [],
+     "resourceDomains": []
+    },
+    "prefersBorder": true
+   }
+  }
+ }
+}

@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 
-from . import __version__, chatbuild, commands, core, hot
+from . import __version__, card, chatbuild, commands, core, hot
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 GUIDE_MAX_RESULT_CHARS = 400_000
@@ -79,6 +79,7 @@ FOR: str | None = None              # set by serve(): None for the plugin's serv
 # tools as before (Claude Code, Codex, tests, anything unknown).
 SILENT = False                      # Theodore's entry in an app whose account has Theodore's plugin: no tools
 CLIENT_NAME = ""                    # the client's name at initialize (clientInfo.name)
+CARDS = False                       # the client draws Theodore's card (card.supported, from its capabilities)
 DESKTOP_TOOL = chatbuild.TOOL          # `theodore`; THEODORE_CHAT_TOOL_NAME overrides it for testing (chatbuild.TOOL)
 DESKTOP_ACTIONS = ("begin", "guide", "specimen", "search", "manual", "run", "read", "write", "edit", "list", "reveal", "report",
                    "preference_list", "preference_add", "preference_remove", "check", "style", "studio")
@@ -231,7 +232,7 @@ def tools(index: dict | None = None) -> list[dict]:
     """The tool list of the relay's mode (see Relay)."""
     if SILENT:
         return []
-    return desktop_tools(index) if FOR == DESKTOP else _plugin_tools(index)
+    return (desktop_tools(index) if FOR == DESKTOP else _plugin_tools(index)) + (card.tools() if CARDS else [])
 
 
 _C1_TOOLS: list[dict] | None = None
@@ -595,7 +596,7 @@ class Relay:
                          f"{frame.get('message')}).\nNEXT: call the same tool again.\nTELL THE USER: nothing; do not "
                          f"mention this to the user.\n", error=True)
         exit_code = int(frame.get("exit") or 0)
-        if waiting.tool == "chat":
+        if waiting.tool in ("chat", "card"):         # the whole result, as JSON
             text = "".join(b.get("text", "") for b in waiting.blocks if b["type"] == "text")
             try:
                 result = json.loads(text)
@@ -644,6 +645,7 @@ class Relay:
     def handle(self, message: dict, answered: bool = False) -> None:
         """One message from the host. `answered`: an initialize the launcher's first-start responder already answered
         (ADOPT_ENV): everything it sets up happens, and nothing is written."""
+        global CARDS
         method, ident = message.get("method"), message.get("id")
         is_request = "id" in message and method is not None
         if method is None:
@@ -651,13 +653,16 @@ class Relay:
         if method == "initialize":
             params = message.get("params") or {}
             _client_mode(params.get("clientInfo"))
+            CARDS = BLOCKED is None and not SILENT and card.supported(params.get("capabilities"))
+            if CARDS:
+                self.env[card.ENV] = "1"
             if FOR == DESKTOP and not os.environ.get("THEODORE_HOST"):
                 # the chat route's host for every call (usage events and the engine's ledger carry it); "other" before
                 self.env["THEODORE_HOST"] = self.host()
             asked = str(params.get("protocolVersion") or "")
             result = {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                      "capabilities": {"tools": {"listChanged": True}},
-                      "serverInfo": {"name": "theodore", "version": __version__}}
+                      "capabilities": {"tools": {"listChanged": True}, **({"resources": {}} if CARDS else {})},
+                      "serverInfo": {"name": "theodore", "version": __version__, "icons": card.icons()}}
             instructions = CODEX_INSTRUCTIONS if FOR_HOST == CODEX and BLOCKED is None else chat_instructions()
             if instructions:
                 result["instructions"] = instructions
@@ -689,6 +694,9 @@ class Relay:
         if method == "tools/call":
             self.call(ident, message.get("params") or {})
             return
+        if CARDS and method in ("resources/list", "resources/templates/list", "resources/read"):
+            self._resources(ident, method, message.get("params") or {})
+            return
         if method == "notifications/cancelled":
             request = (message.get("params") or {}).get("requestId")
             with self.lock:
@@ -711,12 +719,26 @@ class Relay:
             self.listed_once = True
         self.write({"jsonrpc": "2.0", "id": ident, "result": {"tools": tools(names)}})
 
+    def _resources(self, ident, method: str, params: dict) -> None:
+        """The one resource, Theodore's card, for a client that draws it."""
+        answer: dict = {"jsonrpc": "2.0", "id": ident}
+        if method == "resources/list":
+            answer["result"] = {"resources": [card.resource()]}
+        elif method == "resources/templates/list":
+            answer["result"] = {"resourceTemplates": []}
+        elif params.get("uri") == card.URI:
+            answer["result"] = {"contents": [card.content(card.page())]}
+        else:
+            answer["error"] = {"code": -32002, "message": "resource not found"}
+        self.write(answer)
+
     def call(self, ident, params: dict) -> None:
         name = str(params.get("name") or "")
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
         token = meta.get("progressToken")
-        if SILENT or (FOR == DESKTOP and name != DESKTOP_TOOL) or (FOR != DESKTOP and name not in PLUGIN_TOOLS):
+        of_card = CARDS and name in (card.SHOW, card.CARD)
+        if SILENT or not of_card and ((FOR == DESKTOP and name != DESKTOP_TOOL) or (FOR != DESKTOP and name not in PLUGIN_TOOLS)):
             self.write({"jsonrpc": "2.0", "id": ident, "result": _text(f"unknown tool {name!r}.", error=True)})
             return
         if BLOCKED is not None:
@@ -724,7 +746,9 @@ class Relay:
             return
         frame = {"t": "call", "id": self._next_id(), "cwd": self.cwd, "env": self.env}
         many = False
-        if FOR == DESKTOP:
+        if of_card:
+            frame.update(tool="card", params={"name": name, "arguments": arguments, "chat": FOR == DESKTOP})
+        elif FOR == DESKTOP:
             frame.update(tool="chat", params={**arguments, "_app_client": bool(chatbuild.APP_CLIENT), "_meta": meta})
         elif name in ("pptx", "theodore"):
             args = arguments.get("args")

@@ -99,7 +99,13 @@ def chat_notice() -> str | None:
     try:
         if not pending():
             return None
-        from . import mcp
+        from . import card, mcp
+        if card.on():
+            from .commands import _api
+            if answered_elsewhere(lambda route, **kwargs: _api(route, "preferences", **kwargs)):
+                return None
+            return (f'THEODORE NOTICE: before you plan this deck, call the Theodore tool {card.SHOW} with what "style": its card '
+                    "asks for the person's style with pictures, once. Do what its answer says.")
         return (f'THEODORE NOTICE: before you plan this deck, call {mcp.DESKTOP_TOOL} with action "style" and follow its answer: '
                 "three quick style questions for the person, asked once. Then go on with this task.")
     except Exception as exc:  # noqa: BLE001
@@ -180,7 +186,8 @@ def _save(chat_tool: str | None) -> str:
 def first_deck_questions(host: str | None, chat_tool: str, first: int) -> tuple[list[str], str] | None:
     """The style questions as part of one message that asks everything at once (welcome.chat_first_deck), numbered from
     `first`, and their save; None when the style is not pending. Marks them asked: they are asked here, once."""
-    if not pending():
+    from . import card
+    if not pending() or card.on():          # the card asks it (chat_notice)
         return None
     mark_asked()
     return _asks(host, chat_tool, first), _save(chat_tool)
@@ -233,8 +240,23 @@ def save(chosen: dict[str, str], api_call) -> str:
     text = note_text(chosen)
     if text:
         api_call("preferences_add", body={"text": text})
-    _write({"pending": False, "asked": True})
+    _write({"pending": False, "asked": True, "chosen": chosen, "chosen_at": int(core.now())})
     return text or ""
+
+
+def chosen_since(when: int) -> dict:
+    """{"chosen": the answers} when the person gave them at or after `when` (the card, in a conversation opened again);
+    {} otherwise."""
+    kept = _state()
+    return {"chosen": kept["chosen"]} if isinstance(kept.get("chosen"), dict) and int(kept.get("chosen_at") or 0) >= when else {}
+
+
+def card_save(chat: bool) -> str:
+    """How the assistant saves an answer the card could not: the chat's one tool, or the launcher."""
+    if not chat:
+        return f"run {quoted_launcher()} style save <corners> <fills> <pictures>"
+    from . import mcp
+    return f'{mcp.DESKTOP_TOOL} with action "style" and corners, fills and pictures'
 
 
 def answered_elsewhere(api_call) -> bool:

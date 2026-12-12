@@ -803,6 +803,13 @@ def finish_pending(wait_seconds: float) -> bool:
     return login_finish(wait_seconds, chat=True).name == "OK"
 
 
+def poll_interval(pending: dict) -> float:
+    """Seconds the service asks to leave between two questions about a pending sign-in."""
+    if core.is_loopback_api() and os.environ.get("THEODORE_TEST_POLL_INTERVAL"):
+        return float(os.environ["THEODORE_TEST_POLL_INTERVAL"])
+    return max(1, int(pending.get("interval") or 5))
+
+
 def login_finish(wait_seconds: float, chat: bool = False) -> Status:
     """`login --finish`, or (`chat`) a chat tool's call finishing the sign-in it started (finish_pending): that call
     answers with its own action, so the welcome is left owed for the chat's next begin (welcome.chat_welcome)."""
@@ -813,9 +820,7 @@ def login_finish(wait_seconds: float, chat: bool = False) -> Status:
         return signed_in_status(stored_token()[1])
     if not pending.get("device_code"):
         return login_start(link=True)
-    interval = max(1, int(pending.get("interval") or 5))
-    if core.is_loopback_api() and os.environ.get("THEODORE_TEST_POLL_INTERVAL"):
-        interval = float(os.environ["THEODORE_TEST_POLL_INTERVAL"])
+    interval = poll_interval(pending)
     deadline = time.monotonic() + max(0.0, wait_seconds)
     while True:
         try:

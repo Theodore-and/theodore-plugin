@@ -176,7 +176,8 @@
             "specimen",
             "list",
             "search",
-            "chat"
+            "chat",
+            "card"
           ]
         },
         "args": {
@@ -258,7 +259,8 @@
                   "specimen",
                   "list",
                   "search",
-                  "chat"
+                  "chat",
+                  "card"
                 ]
               }
             }
