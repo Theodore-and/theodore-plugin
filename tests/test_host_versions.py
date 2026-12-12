@@ -476,6 +476,40 @@ class ClaudeWhereItLives(_Hosts):
         binary.chmod(0o755)
         self.assertEqual(core.host_executable("codex"), str(binary))
 
+    def program(self, path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        path.chmod(0o755)
+        return path
+
+    @unittest.skipUnless(sys.platform == "darwin", "the ChatGPT app's macOS layout")
+    def test_codex_as_the_chatgpt_app_carries_it(self):
+        self.inside()
+        from theodore_client import core
+        self.assertIsNone(core.host_executable("codex"), "a test never sees the app of the computer it runs on")
+        apps = self.box.user_home / "Applications"
+        old = self.program(apps / "Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+        self.assertEqual(core.host_executable("codex"), str(old))
+        own = self.program(apps / "ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+        self.assertEqual(core.host_executable("codex"), str(own))
+        installed = self.program(self.bin / "codex")
+        self.assertEqual(core.host_executable("codex"), str(installed), "elsewhere the person's own Codex comes first")
+        for name, value in (("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "Codex Desktop"), ("__CFBundleIdentifier", "com.openai.codex")):
+            with mock.patch.dict(os.environ, {name: value}):
+                self.assertEqual(core.host_executable("codex"), str(own), "in the app, the app's")
+
+    def test_codex_as_the_chatgpt_app_copies_it_on_windows_newest_first(self):
+        self.inside()
+        from theodore_client import core
+        store = self.box.user_home / "AppData" / "Local" / "OpenAI" / "Codex" / "bin"
+        old, new = self.program(store / "codex.exe"), self.program(store / "0123456789abcdef" / "codex.exe")
+        other = self.program(store / "backup" / "codex.exe")
+        os.utime(old, (1000, 1000))
+        with mock.patch.object(core, "IS_WINDOWS", True), mock.patch.dict(os.environ, {"LOCALAPPDATA": str(store.parents[2])}):
+            self.assertEqual(core.app_codex(), [new, old])
+            self.assertNotIn(other, core.app_codex())
+            self.assertEqual(core.host_executable("codex"), str(new))
+
 
 @unittest.skipIf(IS_WINDOWS, "the fake assistants are scripts with a shebang; Windows is proven on the rig")
 class ClaudeOnlyInTheApp(_Hosts):

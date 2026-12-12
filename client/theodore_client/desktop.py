@@ -119,7 +119,8 @@ def entry() -> dict:
 
 
 def server_entry(*flags: str) -> dict:
-    """Theodore's local server for an assistant's settings: this installation's stable launcher. On Windows the launcher is a batch file, which the app starts through cmd.
+    """Theodore's local server for an assistant's settings: this installation's stable launcher. On Windows the launcher
+    is a batch file, which the app starts through cmd.
     A launcher path with a character cmd treats specially goes in the entry's env, quoted, and cmd reads it with
     delayed expansion, which comes after cmd has parsed & ( ) ^ |: they stay part of the path."""
     launcher = str(core.home().launcher())
