@@ -15,6 +15,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module> (Windows' groups)
 from support import ClientCase  # (support puts the client on sys.path)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"sheet" * 40 + b"\xff\xd9"

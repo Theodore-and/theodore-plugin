@@ -1,6 +1,6 @@
 #!/bin/sh
 # The local runner: every check of this repository, per platform, from one Mac. The GitHub Actions gate
-# (.github/workflows/gate.yml, on a push to gate/**, release/** or main) runs the same targets on the cloud pool, off this
+# (.github/workflows/gate.yml, on a push to gate/**, release/** or main) runs the same targets on GitHub-hosted runners, off this
 # Mac, and its per-row commit statuses count as this runner's records (import_pool, require).
 #
 #   ci/run.sh macos-arm64              natively
@@ -90,13 +90,26 @@ if [ "${CI_SHIM_PROCESSES:-1}" -gt 1 ] 2>/dev/null; then SHIM_SUITE="ci/par_unit
   RUNTIME_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --only test_launcher test_installer --split test_launcher test_installer"
 else SHIM_SUITE="-m unittest discover -s tests -v"; RUNTIME_SUITE="-m unittest -v tests.test_launcher tests.test_installer"; fi
 # One machine of several (the GitHub Actions gate, .github/workflows/gate.yml): CI_JOBS=shim or runtime runs only that job
-# of a platform target (the other's result is not-run), and CI_SHIM_PART=k/n only part k of n of the shim suite
-# (ci/par_unittest.py --part: the n parts are every test module once). Unset, everything runs, as before.
+# of a platform target (the other's result is not-run), CI_SHIM_PART=k/n only part k of n of the shim suite and
+# CI_RUNTIME_PART=k/n only part k of n of the runtime job's suites (ci/par_unittest.py --part: the n parts are every test
+# once; a-b/n: parts a to b). Unset, everything runs, as before.
 case "${CI_JOBS:-}" in ''|shim|runtime) ;; *) echo "CI_JOBS is shim or runtime" >&2; exit 64 ;; esac
 [ "${CI_JOBS:-}" != shim ] || CI_SHIM_ONLY=1
+# CI_SHIM_MODULES="test_a test_b ...": only those modules of the shim suite (ci/par_unittest.py --only; the gate's macOS
+# rows run the modules that hold macOS behaviour, MACOS_SHIM_MODULES in gate-jobs.yml, and every other module runs on
+# Linux and Windows). Not with CI_SHIM_PART. Unset, every module runs, as before (this Mac's own `ci/run.sh macos-*`).
+if [ -n "${CI_SHIM_MODULES:-}" ]; then
+  [ -z "${CI_SHIM_PART:-}" ] || { echo "CI_SHIM_MODULES and CI_SHIM_PART do not go together" >&2; exit 64; }
+  case "$SHIM_SUITE" in ci/par_unittest.py*) SHIM_SUITE="ci/par_unittest.py $CI_SHIM_PROCESSES --only $CI_SHIM_MODULES --split $SHIM_SPLIT" ;;
+    *) SHIM_SUITE="-m unittest -v $(for m in $CI_SHIM_MODULES; do printf 'tests.%s ' "$m"; done)" ;; esac
+fi
 if [ -n "${CI_SHIM_PART:-}" ]; then
   case "$SHIM_SUITE" in ci/par_unittest.py*) SHIM_SUITE="$SHIM_SUITE --part $CI_SHIM_PART" ;;
     *) echo "CI_SHIM_PART needs CI_SHIM_PROCESSES above 1 (ci/par_unittest.py)" >&2; exit 64 ;; esac
+fi
+if [ -n "${CI_RUNTIME_PART:-}" ]; then
+  case "$RUNTIME_SUITE" in ci/par_unittest.py*) RUNTIME_SUITE="$RUNTIME_SUITE --part $CI_RUNTIME_PART" ;;
+    *) echo "CI_RUNTIME_PART needs CI_SHIM_PROCESSES above 1 (ci/par_unittest.py)" >&2; exit 64 ;; esac
 fi
 host_key() { # this machine's platform key (darwin-arm64, darwin-x64, linux-arm64, linux-x64)
   case "$(uname -s):$(uname -m)" in Darwin:arm64) echo darwin-arm64 ;; Darwin:*) echo darwin-x64 ;;
@@ -169,7 +182,7 @@ in_container() { # docker-platform name script; returns 3 when the prepared imag
   # standing machine): a container that goes past it is killed by name, never another job's (CI of 0.5.10, 3 Dec: an
   # emulated linux/amd64 container ran 88 minutes to the lane's 5400 s deadline, holding the shared lock).
   secs=${CI_CONTAINER_SECONDS:-1800}; cname="theodore-ci-$$-$name-$(date +%s)"
-  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 \
+  docker run --rm --name "$cname" --label "theodore-ci=$$" --platform "$dplat" -v "$ROOT:/repo:ro" -v "$OUT/$name:/repo/ci/out/$name" -v "$CACHE:/repo/ci/out/cache" -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 -e THEODORE_CI_HOSTED="${THEODORE_CI_HOSTED:-}" \
     -e CI_NAME="$name" -e PYTHONDONTWRITEBYTECODE=1 -w /repo "$image" sh -c "$script" &
   dpid=$!
   ( sleep "$secs"; docker kill "$cname" >/dev/null 2>&1 && say "$name: its container was killed at its deadline ($secs s)" ) &
@@ -195,9 +208,12 @@ run_linux() { # name docker-platform platform-key
   # the shim job's line in the container (CI_JOBS=runtime: not run)
   if [ "${CI_JOBS:-}" = runtime ]; then shimline='echo not-run > $O/shim.result'
   else shimline='( $PY tools/sync_launchers.py --check && $PY '"$SHIM_SUITE"' ) > $O/shim.log 2>&1 && echo pass > $O/shim.result || echo fail > $O/shim.result'; fi
+  # TMPDIR inside the checkout, as on the macOS rows (run_native: $dir/tmp), so the suite's home folder sits under the
+  # working folder here too: a test that reads a path against the working folder fails on Linux as it does on a Mac
+  # (3bfc111, test_chatbuild's relative cache, failed only on the macOS row while /tmp hid it here).
   in_container "$dplat" "$name" "$SETUP
     chown -R tester /repo/ci/out/$name /repo/ci/out/cache
-    su tester -c 'cd /repo; O=ci/out/$name; export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
+    su tester -c 'cd /repo; O=ci/out/$name; rm -rf \$O/tmp; mkdir -p \$O/tmp; export TMPDIR=/repo/\$O/tmp PYTHONDONTWRITEBYTECODE=1
       PY=\$(python3 ci/bootstrap_python.py $key /home/tester/py ci/out/cache) || exit 1
       $shimline
       $( [ -n "${CI_SHIM_ONLY:-}" ] && echo 'exit 0;' )  # shim only: the runner records runtime as not-run
@@ -262,7 +278,7 @@ sudo docker image inspect $img >/dev/null 2>&1 &&
 sudo docker run --rm --platform $dplat -v ~/n/repo:/repo:ro -v ~/n/out/$name:/repo/ci/out/$name -v ~/cache/plugin:/repo/ci/out/cache \\
   -e THEODORE_FETCH_STORE=/repo/ci/out/cache/by-sha256 -e CI_NAME=$name -e PYTHONDONTWRITEBYTECODE=1 -w /repo $img sh -c '$(printf '%s' "$SETUP" | sed "s/'/'\\\\''/g")
     chown -R tester /repo/ci/out/$name /repo/ci/out/cache
-    su tester -c "cd /repo; O=ci/out/$name; export TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1
+    su tester -c "cd /repo; O=ci/out/$name; rm -rf \\\$O/tmp; mkdir -p \\\$O/tmp; export TMPDIR=/repo/\\\$O/tmp PYTHONDONTWRITEBYTECODE=1
       PY=\\\$(python3 ci/bootstrap_python.py $key /home/tester/py ci/out/cache) || exit 1
       ( \\\$PY tools/sync_launchers.py --check && \\\$PY $shim ) > \\\$O/shim.log 2>&1 && echo pass > \\\$O/shim.result || echo fail > \\\$O/shim.result
       $only
@@ -548,24 +564,26 @@ record() {
 # pass at that commit counts: a test failure needs its fix and a new commit. The stamp is written when every
 # required job has a green record and none is marked.
 REQUIRED_PARTS="secrets-scan macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime windows-x64-shim windows-x64-runtime linux-x64-shim linux-x64-runtime linux-arm64-shim linux-arm64-runtime network-job archives-build"
-# The GitHub Actions gate (.github/workflows/gate.yml) runs the rows on the cloud pool, off this Mac, and posts a commit
+# The GitHub Actions gate (.github/workflows/gate.yml) runs the rows on GitHub-hosted runners, off this Mac, and posts a commit
 # status per part (gate/plugin/<part>, split as the workflow splits them; gate/plugin/testfail/<part> marks a test
 # failure). Those statuses are taken here as per-target records of the commit (import_pool), so a release check no
 # longer depends on this Mac's sessions for the pool's rows:
-#   pool rows   secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-*
-#   Mac rows    macos-arm64-shim macos-arm64-runtime macos-x64-shim macos-x64-runtime: run here (ci/run.sh macos-arm64,
-#               ci/run.sh macos-x64 at the commit) until the release Mac is the gate's runner (GATE_MACOS=on); then
-#               they come from the gate's statuses too
+#   every row: secrets-scan network-job archives-build linux-x64-* linux-arm64-* windows-x64-* macos-arm64-* and
+#               macos-x64-* (GitHub's macos-15 runners; macos-x64 under Rosetta), and the gate's index from all five
 # The record names the run. CI_POOL=off ignores the gate's statuses; inside the workflow itself they are never read.
 CI_GITHUB_REPO=${CI_GITHUB_REPO:-Theodore-and/theodore-plugin}
-pool_parts_of() { # part: the gate's statuses that make its record (Windows in 3 parts, every other shim job in 2)
-  case "$1" in windows-x64-shim|windows-x64-runtime) echo "$1:1of3 $1:2of3 $1:3of3" ;; *-shim) echo "$1:1of2 $1:2of2" ;; *) echo "$1" ;; esac
+pool_parts_of() { # part: the gate's rows that make its record: those of main's REQUIRED_PARTS named <part> or <part>:<k>of<n>
+  # (the gate splits a part into rows: gate-jobs.yml); main's list unreadable, the part itself
+  [ -n "${POOL_REQUIRED:-}" ] || POOL_REQUIRED=$(bash "$ROOT/.github/ci/gate-status.sh" required "$CI_GITHUB_REPO" 2>/dev/null | tr '\n' ' ')
+  pp_out=; for pp in $POOL_REQUIRED; do case "$pp" in "$1"|"$1":*) pp_out="$pp_out $pp" ;; esac; done
+  echo "${pp_out:-$1}"
 }
 import_pool() { # sha: the gate's green parts at that commit become per-target records here, its test-failure marks marks
   [ -z "${GITHUB_ACTIONS:-}" ] && [ "${CI_POOL:-on}" != off ] && [ -f "$ROOT/.github/ci/gate-status.sh" ] || return 0
   ip_sha=$1; ip_dir="$LOGS/green/plugin-parts/$ip_sha"
   ip_st=$(bash "$ROOT/.github/ci/gate-status.sh" parts "$CI_GITHUB_REPO" plugin "$ip_sha" 2>/dev/null) || return 0
   [ -n "$ip_st" ] || return 0
+  POOL_REQUIRED=$(bash "$ROOT/.github/ci/gate-status.sh" required "$CI_GITHUB_REPO" 2>/dev/null | tr '\n' ' ')
   for ip_part in $REQUIRED_PARTS; do
     ip_ok=1 ip_url= ip_marks=
     for ip_p in $(pool_parts_of "$ip_part"); do
@@ -731,7 +749,7 @@ require() {
   fi
   # The gate's rows at that commit with this Mac's own records of the others (the macOS rows until the Mac is its runner)
   if stamp_from_parts "$sha" >&2 && [ -f "$LOGS/green/plugin/$sha" ]; then head -n 1 "$LOGS/green/plugin/$sha"; exit 0; fi
-  echo "no green check for $sha: push it to gate/<name> (the GitHub Actions gate: every row but the macOS ones on the pool), then run ci/run.sh macos-arm64 and ci/run.sh macos-x64 at that commit here; or ci/run.sh all --azure (stamps in $LOGS/green/plugin/)" >&2; exit 1
+  echo "no green check for $sha: push it to gate/<name> (the GitHub Actions gate: every row but the macOS ones on GitHub-hosted runners), then run ci/run.sh macos-arm64 and ci/run.sh macos-x64 at that commit here; or ci/run.sh all --azure (stamps in $LOGS/green/plugin/)" >&2; exit 1
 }
 
 # --- which checks a commit needs: one table ---------------------------------------------------------------------------

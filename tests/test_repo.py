@@ -356,7 +356,7 @@ class Workflows(unittest.TestCase):
     def test_no_hosted_workflow_starts_on_push_or_pull_request(self):
         for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
             if workflow.name in ("gate.yml", "gate-jobs.yml"):
-                continue  # the self-hosted gate: test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool
+                continue  # the gate: test_the_gate_keeps_fork_code_and_tokens_away_from_its_runners
             if workflow.name == "release-check.yml":
                 continue  # test_the_release_check_holds_nothing_on_its_push_runs
             text = workflow.read_text()
@@ -384,10 +384,12 @@ class Workflows(unittest.TestCase):
             with self.subTest(action):
                 self.assertRegex(action, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 
-    def test_the_gate_keeps_fork_code_and_tokens_away_from_the_pool(self):
+    def test_the_gate_keeps_fork_code_and_tokens_away_from_its_runners(self):
         """This repository is public. The gate (gate.yml) starts on a push or by hand and only calls gate-jobs.yml at
-        main, the one workflow the runner group admits; every job there runs only for a push or by hand (a fork's pull
-        request that calls it gets none); no job that checks out the commit holds a token that can post a status."""
+        main; every job there runs only for a push or by hand (a fork's pull request that calls it gets none); no job
+        that checks out the commit holds a token that can post a status. Every job runs on a GitHub-hosted runner (macOS
+        included: free for a public repository), none on a self-hosted machine; no job names a machine of the retired
+        Azure pool."""
         gate = (ROOT / ".github" / "workflows" / "gate.yml").read_text()
         on = gate.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(sorted(re.findall(r"^  (\w+):", on, re.M)), ["push", "workflow_dispatch"])
@@ -397,7 +399,15 @@ class Workflows(unittest.TestCase):
         self.assertEqual(jobs_text.split("\non:\n", 1)[1].split("\n\n", 1)[0].split(), ["workflow_call:"])
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", jobs_text.split("\njobs:\n", 1)[1], re.M | re.S))
         self.assertIn("status", jobs)
+        self.assertNotIn("wake", jobs)
+        self.assertNotRegex(jobs_text, r"theodore-(controller|linux|windows|perf)|ci-wake", "no machine of the retired pool")
+        hosted = {"ubuntu-24.04", "ubuntu-24.04-arm", "windows-2022", "macos-15", "macos-15-intel"}
+        runners = set(re.findall(r'"runner": "([\w.-]+)"', jobs_text))
+        self.assertTrue(runners)
+        self.assertEqual(runners - hosted, set(), "matrix runners are GitHub-hosted")
         for name, body in jobs.items():
+            runs_on = re.search(r"^    runs-on: (.+)$", body, re.M).group(1)
+            self.assertIn(runs_on, hosted | {"${{ matrix.runner }}"}, name)
             cond = re.search(r"^    if: (.+)$", body, re.M)
             self.assertTrue(cond and "github.event_name == 'push' || github.event_name == 'workflow_dispatch'" in cond.group(1), name)
             self.assertIn("    permissions:\n", body, name)
@@ -408,9 +418,13 @@ class Workflows(unittest.TestCase):
             if checkouts:
                 self.assertNotIn("github.token", body, name)
                 self.assertNotIn("statuses:", body, name)
-                self.assertNotIn("theodore-controller", body, name + ": the commit's code never runs on the controller")
-            elif name != "wake":
-                self.assertEqual(name, "status", "only the status job posts")
+            else:
+                self.assertIn(name, ("status", "plan"), "only the status job and the plan job run no checkout")
+                self.assertNotIn("self-hosted", body, "the status and plan jobs run on a GitHub-hosted runner of their own")
+            if name != "status":
+                # the plan job reads the test-failure marks (statuses: read); only the status job may post
+                self.assertNotIn("statuses: write", body, name + ": only the status job posts")
+                self.assertTrue(name == "plan" or "statuses:" not in body, name)
         # the variables ci/run.sh reads (CI_JOBS splits shim from runtime), and no PowerShell variable spelled twice
         # in different case: PowerShell names ignore case, so a loop's $r would overwrite the results folder's $R
         self.assertEqual(len(re.findall(r"^ +CI_JOBS: ", jobs_text, re.M)), 2)
@@ -442,6 +456,8 @@ class Workflows(unittest.TestCase):
         script = self._step_script(jobs_text, "Each row from its job's conclusion")
         between = lambda t: t[t.index("# >>> gate rows"):t.index("# <<< gate rows")]
         self.assertEqual(between(script), between((ROOT / ".github" / "ci" / "gate-status.sh").read_text()))
+        # the plan job's copy too (it leaves out the jobs whose rows are reused: gate_reused)
+        self.assertEqual(between(self._step_script(jobs_text, "The jobs to run")), between(script))
         self.assertNotIn(".result", script)
         self.assertIsNone(re.search(r"[\x00-\x08\x0b-\x1f\x7f]", jobs_text), "no control character (YAML refuses the whole file)")
         block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).split()
@@ -497,6 +513,73 @@ class Workflows(unittest.TestCase):
             for _ in range(5):
                 self.assertEqual(subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status.sh"), "testfailed", str(big)]).returncode, 0)
 
+    @unittest.skipIf(os.name == "nt", "the status job's lines run on a POSIX controller (bash, jq)")
+    def test_the_gates_reads_of_github_retry_a_5xx_and_fail_closed(self):
+        """7 Dec 2026: a run's job list answered HTTP 502 in 4 reads of 5, and the status job stopped without a word.
+        The shared case list (.github/ci/gate-status-retry.test.sh, the same in the three repositories) runs the status
+        job: a 502 every time fails closed with a red "jobs API unreadable" after 5 tries; a 502 (or a page and then a
+        502) and then 200 is green, nothing merged; a 403 fails at once."""
+        done = subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status-retry.test.sh"), str(ROOT), "plugin"],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the status job's lines run on a POSIX controller (bash, jq)")
+    def test_the_gate_reuses_a_row_only_when_its_inputs_are_the_same(self):
+        """A later head reuses a row an earlier run of the gate passed when every input of the row (ROW_INPUTS of main's
+        gate-jobs.yml, and the gate's workflows and .github/ci always) is the same git object at both commits. The shared
+        case list (.github/ci/gate-status-reuse.test.sh, the same in the three repositories) runs the status job: reused
+        when the inputs are the same; refused when one changed, when .github/ci or gate-jobs.yml changed, when the earlier
+        run is not the gate at main or ran another gate-jobs.yml, when that commit marked the row, and when reuse is off."""
+        done = subprocess.run(["bash", str(ROOT / ".github" / "ci" / "gate-status-reuse.test.sh"), str(ROOT), "plugin"],
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_the_macos_rows_run_every_module_that_holds_macos_behaviour(self):
+        """The gate's macOS rows run the runtime job and only the shim modules in MACOS_SHIM_MODULES (the rest run on
+        Linux and Windows there) but on a release/** head, where they run the whole shim suite and are never reused
+        from another commit. A module that names darwin or a macOS mechanism must be in that list, or its macOS case
+        would leave the gate. The runtime job's own suites (test_launcher, test_installer) and the gate's tests of its
+        own scripts (test_repo, test_ci_plan) are not shim modules of that kind. The Linux rows keep TMPDIR inside the
+        checkout, as the macOS rows do (3bfc111: a test that read a path against the working folder failed on macOS
+        only)."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        listed = set(re.search(r"^  MACOS_SHIM_MODULES: >-\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).split())
+        mac = re.compile(r"darwin|Darwin|sys\.platform|platform\.system|keychain|nscurl|launchctl|sandbox-exec|osascript")
+        named = {f.stem for f in (ROOT / "tests").glob("test_*.py") if mac.search(f.read_text(encoding="utf-8"))}
+        self.assertEqual(named - listed - {"test_launcher", "test_installer", "test_repo", "test_ci_plan"}, set())
+        self.assertEqual({m for m in listed if not (ROOT / "tests" / f"{m}.py").is_file()}, set(), "listed modules exist")
+        for line in re.search(r"^  MATRIX_MACOS: \|\n((?:    \S.*\n)+)", jobs_text, re.M).group(1).splitlines():
+            entry = json.loads(line)
+            self.assertTrue(entry.get("jobs") == "runtime" or entry.get("shim_set") == "darwin", entry["name"])
+        modules = re.search(r"^ +CI_SHIM_MODULES: (.*)$", jobs_text, re.M).group(1)
+        self.assertIn("!startsWith(github.ref, 'refs/heads/release/')", modules)
+        self.assertIn("refs/heads/release/*)", jobs_text)
+        self.assertIn("macos-*-shim:darwin) ;;", jobs_text)
+        run_sh = (ROOT / "ci" / "run.sh").read_text()
+        self.assertNotIn("TMPDIR=/tmp", run_sh)
+        self.assertEqual(run_sh.count("export TMPDIR=/repo/"), 2)
+
+    def test_every_row_has_its_job_and_its_inputs_exist(self):
+        """The matrices the plan job hands out name every job of JOB_ROWS (the index aside), each once; every path of
+        ROW_INPUTS is in this repository (a path that is not would compare as absent at both commits: never changed);
+        every row but the secret scan has inputs."""
+        jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
+        block = lambda name: re.search(r"^  %s: \|\n((?:    \S.*\n)+)" % name, jobs_text, re.M).group(1).splitlines()
+        names = [json.loads(l)["name"] for m in ("MATRIX_MACOS", "MATRIX_LINUX", "MATRIX_WINDOWS") for l in block(m)]
+        self.assertEqual(len(names), len(set(names)))
+        rows = dict(l.strip().split("|") for l in block("JOB_ROWS"))
+        self.assertEqual(set(names) | {"index"}, set(rows))
+        inputs = [l.strip().split("|") for l in block("ROW_INPUTS")]
+        # on disk (the gate's test container holds a copy of the tree, not a git checkout)
+        for pattern, paths in inputs:
+            for p in paths.split():
+                self.assertTrue((ROOT / p.lstrip("!")).exists(), p)
+        import fnmatch
+        for label in (l for labels in rows.values() for l in labels.split()):
+            first = next((paths for pattern, paths in inputs if fnmatch.fnmatchcase(label, pattern)), None)
+            self.assertIsNotNone(first, label)
+            self.assertEqual(first == "", label == "secrets-scan", label)
+
     @unittest.skipIf(os.name == "nt", "the index step runs on a Linux machine (bash, python3)")
     def test_the_index_takes_each_platforms_newest_attempt(self):
         """Review 2: after a rerun of only the failed jobs, the other platforms' bundles are in an earlier attempt."""
@@ -523,12 +606,17 @@ class Workflows(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "the index step runs on a Linux machine (bash, python3)")
     def test_the_index_needs_the_pools_bundles_and_the_macos_ones_only_when_the_mac_jobs_ran(self):
-        """The macOS jobs are skipped while the release Mac is not the gate's runner (GATE_MACOS off): its bundles are the
+        """The hosted macOS jobs can be turned off (GATE_MAC_RUNNER off), the release Mac's rows then: its bundles are the
         Mac rows' own, never artifacts of the run, and the index of the others passes. A bundle the run should have built
         (the pool's, or a macOS one when the macOS jobs ran) missing fails it."""
         jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
         script = self._step_script(jobs_text, "tools/runtime_index.py over the bundles")
-        self.assertIn("MACOS_JOB: ${{ needs.macos.result }}", jobs_text.split("\n  index:\n", 1)[1].split("\n  status:\n", 1)[0])
+        # "skipped" reaches the steps only when the variable turned the macOS jobs off, not when the plan job left them out
+        macos_job = "MACOS_JOB: ${{ vars.GATE_MAC_RUNNER == 'off' && needs.macos.result || 'hosted' }}"
+        index, status = jobs_text.split("\n  index:\n", 1)[1].split("\n  status:\n", 1)
+        self.assertIn(macos_job, index)
+        self.assertIn(macos_job, status)
+        self.assertEqual(jobs_text.count("MACOS_JOB: "), 2)
         names = {"macos-arm64": "darwin-arm64", "macos-x64": "darwin-x64", "windows-x64": "win32-x64", "linux-x64": "linux-x64", "linux-arm64": "linux-arm64"}
 
         def run(built, macos_job):
@@ -552,7 +640,7 @@ class Workflows(unittest.TestCase):
         done = run(["windows-x64", "linux-arm64"], "skipped")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("no bundle for linux-x64", done.stdout)
-        for macos_job in ("success", "failure", ""):
+        for macos_job in ("hosted", "success", "failure", ""):
             with self.subTest(macos_job=macos_job):
                 done = run(pool, macos_job)
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -563,7 +651,7 @@ class Workflows(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "the status job's lines run on a POSIX controller (bash, jq: a missing jq fails here)")
     def test_a_run_without_the_macos_jobs_waits_for_the_mac_rows_without_failing(self):
-        """Every row but the macOS ones green, the macOS jobs skipped (GATE_MACOS off): the stamp is pending (the release
+        """Every row but the macOS ones green, the macOS jobs turned off (GATE_MAC_RUNNER off): the stamp is pending (the release
         Mac's rows complete it through ci/run.sh require), not a failure of the run. Any other row missing still fails."""
         jobs_text = (ROOT / ".github" / "workflows" / "gate-jobs.yml").read_text()
         script = self._step_script(jobs_text, "Each row from its job's conclusion")
@@ -593,6 +681,12 @@ class Workflows(unittest.TestCase):
                 jobs = [{"name": "gate / " + n, "run_attempt": 1, "conclusion": conclusion_of(n)} for n, _ in rows]
                 put(f"repos/{slug}/actions/runs/7/jobs?filter=all&per_page=100", {"jobs": [j for j in jobs if j["conclusion"]]})
                 put(f"repos/{slug}/commits/{sha}/statuses?per_page=100", [])
+                # what the reuse of rows reads (gate_reused): main's jobs file, this commit's tree, and no earlier run
+                put(f"repos/{slug}/commits/main", {"sha": "m1"})
+                put(f"repos/{slug}/contents/.github/workflows/gate-jobs.yml?ref=m1", jobs_text)
+                put(f"repos/{slug}/git/commits/{sha}", {"tree": {"sha": "t1"}})
+                put(f"repos/{slug}/git/trees/t1", {"tree": []})
+                put(f"repos/{slug}/actions/workflows/gate.yml/runs?per_page=10", {"workflow_runs": []})
                 (t / "temp" / "gate-results").mkdir(parents=True)
                 env = dict(os.environ, PATH=f"{t / 'bin'}{os.pathsep}{os.environ['PATH']}", GH_STANDIN=str(api),
                            GITHUB_REPOSITORY=slug, GITHUB_RUN_ID="7", GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=sha,
@@ -607,7 +701,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(len(stamp), 1, stamp)
         self.assertIn("state=pending", stamp[0])
-        done, stamp = run(no_mac, "success")
+        done, stamp = run(no_mac, "hosted")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("state=failure", stamp[0])
         done, stamp = run(lambda n: None if n.startswith("macos-") or n == "index" else "success", "skipped")
@@ -1583,7 +1677,9 @@ class StampFromParts(unittest.TestCase):
 
     def stamp(self):
         return subprocess.run(["sh", str(self.repo / "ci" / "run.sh"), "stamp"], capture_output=True, text=True,
-                              env={**os.environ, "THEODORE_CI_LOGS": str(self.logs)}, timeout=60)
+                              # the overload line of a Mac with 8 cores (ci/run.sh: 3 x hw.ncpu), not of the machine
+                              # the suite runs on (GitHub's macos-15 has 3: 9.8 would be overloaded there)
+                              env={**os.environ, "THEODORE_CI_LOGS": str(self.logs), "CI_OVERLOAD": "24"}, timeout=60)
 
     def test_an_outside_failure_rerun_alone_completes_the_stamp_and_a_test_failure_never_does(self):
         for part in self.PARTS:

@@ -45,6 +45,17 @@ FAKE_WORKER = r'''
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))     # as the engine's entry does: -I names no folder
 import first_start_probe                    # compiled by this start, kept beside its source
+# The client lowers a started worker's priority just after it starts it, so a worker that runs first (a loaded
+# machine) can read the priority it was born with: when asked, wait for the priority to come, as long as the client
+# waits for a first start to end (install.FIRST_START_WAIT_S, 180 s) less a margin. 10 s was not enough on the hosted
+# Intel Mac running the whole suite (8 Dec 2026: 0 against 10); a priority that comes at once costs nothing, and one
+# that never comes still fails the test.
+low = int(os.environ.get("FIRST_START_WAIT_NICE") or 0)
+if low and hasattr(os, "getpriority"):
+    import time
+    until = time.monotonic() + 150
+    while os.getpriority(os.PRIO_PROCESS, 0) < low and time.monotonic() < until:
+        time.sleep(0.01)
 record = os.environ.get("FIRST_START_RECORD")
 if record:
     with open(record, "a", encoding="utf-8") as handle:
@@ -94,7 +105,9 @@ class AtInstall(ClientCase):
         self.api.publish_engine(self.ENGINE_VERSION, worker_engine_zip(self.ENGINE_VERSION))
         record = self.box.tmp / "first-start.jsonl"
         # The user's own variable must not reach the worker: the client starts it isolated, as the service does.
-        self.box.env.update({"FIRST_START_RECORD": str(record), "PYTHONDONTWRITEBYTECODE": "1"})
+        # The worker waits for its low priority (FIRST_START_WAIT_NICE): the client sets it just after the start, and
+        # on a loaded runner the worker read its priority first (7 Dec, hosted macOS: -10 against 10).
+        self.box.env.update({"FIRST_START_RECORD": str(record), "PYTHONDONTWRITEBYTECODE": "1", "FIRST_START_WAIT_NICE": "10"})
         self.ready()
         starts = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(starts), 1, "once an install")
@@ -268,6 +281,36 @@ class FirstStartUnit(unittest.TestCase):
         self.assertEqual(second["said"], "ready")
         self.assertEqual(compiled_files(self.engine), compiled)
         self.assertEqual(len(self.record.read_text().splitlines()), 2)
+
+    def test_a_worker_lowered_late_still_records_its_low_priority(self):
+        """The client lowers the worker's priority just after it starts it. On a loaded machine the client can lose the
+        processor for seconds between the two (the hosted Intel Mac, 8 Dec 2026: the worker waited 10 s and read 0 against
+        10), so the stand-in worker waits for its priority as long as the client waits for it to end. Here the client
+        loses 12 s, more than the stand-in's old 10 s wait: the call still names the worker, succeeds, and the worker runs
+        at low priority."""
+        if not hasattr(os, "setpriority"):
+            raise unittest.SkipTest("no process priority here")
+        real = os.setpriority
+        calls: list[tuple] = []
+
+        def late(which, who, value):
+            time.sleep(12)
+            try:
+                real(which, who, value)
+            except OSError as exc:
+                calls.append((which, who, value, exc))
+                raise
+            calls.append((which, who, value, None))
+
+        with mock.patch.dict(os.environ, {"FIRST_START_WAIT_NICE": "10"}), mock.patch.object(install.os, "setpriority", late):
+            result = install.first_start(self.engine, "rt-test", label="9.9.9")
+        self.assertEqual((result["said"], result["exit"]), ("ready", 0), result)
+        start = json.loads(self.record.read_text().splitlines()[0])
+        self.assertEqual(calls, [(os.PRIO_PROCESS, start["pid"], 10, None)], "the client lowered the worker it started")
+        self.assertGreaterEqual(start["nice"], 10, start)
+        # the stand-in's wait ends before the client stops a first start (a worker stopped first proves nothing)
+        self.assertIn("time.monotonic() + 150\n", FAKE_WORKER)
+        self.assertLess(150, install.FIRST_START_WAIT_S)
 
     def test_a_worker_that_never_ends_is_stopped_and_the_install_goes_on(self):
         real_popen = subprocess.Popen

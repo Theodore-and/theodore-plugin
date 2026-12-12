@@ -24,6 +24,8 @@ from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError, URLError
 
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module> (Windows' groups)
 from support import ClientCase, IS_WINDOWS, status_lines  # noqa: F401  (support puts the client on sys.path)
 
 from theodore_client import account, api, cli, core, credentials, desktop, uninstall  # noqa: E402

@@ -120,11 +120,14 @@ PATHOLOGICAL = [
 
 class Pathological(unittest.TestCase):
     def test_each_finishes_in_under_a_second(self):
+        # The thread's CPU time, not the wall clock: what is bounded is the matching's own work (a backtracking pattern
+        # takes seconds of it), and the wall clock also counts time the machine gave to other processes (hosted
+        # macos-15-intel, 7 Dec 2026: 1.43 s of wall clock for a case that takes 44 ms of work).
         for name, text in PATHOLOGICAL:
             with self.subTest(name):
-                started = time.perf_counter()
+                started = time.thread_time()
                 redact_free_text(text)
-                self.assertLess(time.perf_counter() - started, 1.0, name)
+                self.assertLess(time.thread_time() - started, 1.0, name)
 
 
 class Hits(unittest.TestCase):

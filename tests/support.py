@@ -28,6 +28,16 @@ CLIENT_DIR = ROOT / "client"
 PLUGIN = ROOT / "plugins" / "theodore"
 LAUNCHER_DIR = PLUGIN / "skills" / "pptx" / "scripts"
 IS_WINDOWS = os.name == "nt"
+# The wall-clock bounds of timed tests are set on developers' machines and the release Mac. GitHub's hosted runners,
+# where the gate runs (.github/workflows/gate-jobs.yml sets THEODORE_CI_HOSTED=1), are 2 to 4 vCPU virtual machines
+# and measured slower (7 Dec 2026: a 313 ms bound met at 360-383 ms on ubuntu-24.04, 300 ms at 401 ms on macos-x64);
+# there every bound given through wall_bound is 1.5 times as long. Locally and on the release Mac the factor is 1.
+CI_TIME_FACTOR = 1.5 if os.environ.get("THEODORE_CI_HOSTED") == "1" else 1.0
+
+
+def wall_bound(seconds: float) -> float:
+    """A timed test's wall-clock bound, on the machine the suite runs on (CI_TIME_FACTOR)."""
+    return seconds * CI_TIME_FACTOR
 
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "runtime" / "build"))
