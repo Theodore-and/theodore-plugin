@@ -242,6 +242,20 @@ class ChatRoute(Records):
         self.assertEqual({m["host"] for m in self.sent()}, {"cowork"})
         self.assertNotIn(COWORK.encode(), self.disk())
 
+    def test_the_windows_apps_own_data_folders_are_looked_in(self):
+        local = self.place / "Local"
+        tail = Path("local-agent-mode-sessions") / "acct" / "org"
+        line = [{"type": "system", "subtype": "init", "session_id": COWORK}]
+        new = self.write_lines(local / "Claude-Data" / "claude_abc" / tail / "local_one" / "audit.jsonl", line)
+        package = local / "Packages" / "Claude_abc" / "LocalCache" / "Roaming" / "Claude"
+        old = self.write_lines(package / tail / "local_two" / "audit.jsonl", line)
+        self.write_lines(package / tail / "local_one" / "audit.jsonl", line)            # the same session, seen twice
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+            with mock.patch.object(readers, "WINDOWS", False):
+                self.assertEqual(readers._audits(), [])                                 # noqa: SLF001
+            with mock.patch.object(readers, "WINDOWS", True):
+                self.assertEqual(set(readers._audits()), {new, old})                    # noqa: SLF001
+
     def test_cowork_without_a_tool_use_id_reads_nothing(self):
         self.audit(COWORK, "toolu_01AbCdEf")
         env, _made = self.place_call(["apply", "/x"], {}, "cowork")
