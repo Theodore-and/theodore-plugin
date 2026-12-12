@@ -203,6 +203,17 @@ setting off (at a licence refresh, or the service answering `sharing_off`), a lo
 waiting message. Only your own messages are kept: never the assistant's replies, the transcript, files or anything
 else from the conversation. The service keeps them 12 months and only owners and admins of Theodore can read them.
 
+Where Claude Code's prompt hook does not run, the client reads the same messages from the assistant's own record on
+this computer, only for a conversation that used Theodore and only while sharing is on: the Claude app's Code tab (when
+its plugin hooks do not run) from Claude Code's transcript of the session (`~/.claude/projects/<project>/<session>.jsonl`,
+the lines Claude Code marks as sent by a person); Codex from `~/.codex/history.jsonl` (the prompts typed in the
+thread), else from the thread's own record under `~/.codex/sessions/`, without the context Codex adds itself; Cowork
+in the Claude app from the session's log in the app's folder (`local-agent-mode-sessions/.../audit.jsonl`), found
+through the id of the Theodore tool call it holds. Only the person's typed messages are kept, as above, each once; the
+session or thread id is never written down: a used conversation is found again by its hashed id. In a chat of the
+Claude app connected to a folder no typed text is read: each deck gets a random conversation id at its start, so the
+deck's steps and previews keep together.
+
 With the messages go previews of the slides each request worked on: when a deck's `finish` ends well, the engine
 writes small pictures (JPEG, 960 pixels wide, at most 200 KB each; at most 12 slides, each as it was before the request
 and as delivered) into the workspace's `.pptx-state/previews/` and names them in its finish line. While sharing is on,
