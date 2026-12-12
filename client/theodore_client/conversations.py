@@ -16,6 +16,13 @@ marks it used (`<conversation>.used`); the service's clock sends the used conver
 /v1/conversations and deletes them once the service has them. Messages of a conversation that never used Theodore are
 deleted after 24 hours without being sent. The setting turned off, a 403 sharing_off, a logout: everything goes. Only
 the person's own messages: never the assistant's replies, the transcript or files.
+
+Where no prompt hook runs (Codex, the Claude app's Code tab when its plugin hooks do not fire, Cowork), the service's
+clock reads the person's typed turns of a used conversation from the host's own record (readers.py); the used mark
+names which record (`claude-code`, `codex` or `cowork`). A conversation the hook has fed is never read so, and each
+turn is kept once (its key: the host's own id of the turn). The chat route (the one tool `theodore`) names its
+conversation from the call: Codex's thread id, Cowork's session (found through the call's tool-use id), else one made
+per deck at its `start` (chat_identity), so a deck's steps and previews keep together where no text can be had.
 """
 
 from __future__ import annotations
@@ -182,6 +189,8 @@ def forget() -> None:
     with core.lock(LOCK, timeout=10):
         for path in (_flag(), _folder(), _state_path()):
             core.remove_tree(path)
+    from . import previews
+    previews.forget()           # the slide previews waiting go with the messages
 
 
 # --- the hook and the marks -----------------------------------------------------------------------------------------------
@@ -344,7 +353,7 @@ def resolve(conversation: str, host: str, transcript) -> None:
         mine = [entry for entry in held if found.get(entry["prompt_id"])]
         _rewrite_pending(path, waiting)
     for entry in mine:
-        buffer(conversation, host, entry["text"], entry["ts"])
+        buffer(conversation, host, entry["text"], entry["ts"], key=entry["prompt_id"])
 
 
 def _read_pending(path: Path) -> list[dict]:
@@ -384,15 +393,23 @@ def _clip(text: str) -> str:
     return "".join(out)
 
 
-def buffer(conversation: str, host: str, text: str, ts: int | None = None) -> None:
+KEYS_MAX = 4000                     # the turn keys a conversation remembers, so a record read again adds nothing twice
+
+
+def buffer(conversation: str, host: str, text: str, ts: int | None = None, key: str | None = None,
+           hooked: bool = True) -> bool:
+    """One message of the person's into the conversation's buffer: once per `key` (the host's id of the turn), and
+    `hooked` when Claude Code's prompt hook gave it. False when it was there already (or the buffer is full)."""
     import uuid
     folder = _folder()
     with core.lock(LOCK, timeout=2.0):
         meta_path = folder / f"{conversation}.json"
         meta = core.read_json(meta_path)
-        seq = int(meta.get("seq") or 0) if isinstance(meta, dict) else 0
-        if seq > SEQ_MAX:
-            return
+        meta = meta if isinstance(meta, dict) else {}
+        seq = int(meta.get("seq") or 0)
+        keys = [k for k in meta.get("keys") or [] if isinstance(k, str)]
+        if seq > SEQ_MAX or (key and key in keys):
+            return False
         message = {"event_id": str(uuid.uuid4()), "conversation": conversation, "host": host, "ts": ts or int(core.now() * 1000),
                    "seq": seq, "role": "user", "text": _clip(text)}
         core.make_parents(folder)
@@ -400,23 +417,43 @@ def buffer(conversation: str, host: str, text: str, ts: int | None = None) -> No
             if os.name != "nt":
                 os.chmod(folder, 0o700)
         _append(folder / f"{conversation}.jsonl", [json.dumps(message, ensure_ascii=False, separators=(",", ":"))])
-        core.write_json(meta_path, {"seq": seq + 1, "at": int(core.now())}, 0o600)
+        meta.update(seq=seq + 1, at=int(core.now()))
+        if hooked:
+            meta["hooked"] = True
+        if key:
+            meta["keys"] = (keys + [key])[-KEYS_MAX:]
+        core.write_json(meta_path, meta, 0o600)
+        return True
 
 
-def note_used() -> None:
-    """A Theodore command or guidance fetch ran in this conversation: its messages may be sent. Only while sharing is
-    on (a stat otherwise). Never raises."""
+READERS = ("claude-code", "codex", "cowork")      # the hosts whose own record readers.py reads
+TOUCH_S = 3600                                   # a used mark's time is brought forward at most once an hour
+
+
+def note_used(conversation: str | None = None, host: str | None = None) -> None:
+    """A Theodore command or guidance fetch ran in this conversation (this command's own, or the chat route's
+    `conversation` of `host`): its messages may be sent. The mark names the host whose record holds them, and its time
+    says the conversation is active. Only while sharing is on (a stat otherwise). Never raises."""
     try:
         if not sharing():
             return
-        _host, conversation = identity()
-        if not conversation:
+        if conversation is None:
+            host, conversation = identity()
+        if not conversation or not _ID.match(conversation):
             return
         mark = _folder() / f"{conversation}.used"
         if mark.exists():
+            with contextlib.suppress(OSError):
+                if core.now() - mark.stat().st_mtime > TOUCH_S:
+                    os.utime(mark)
             return
         core.make_parents(mark.parent)
-        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600))
+        fd = os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            if host in READERS:
+                os.write(fd, host.encode("ascii"))
+        finally:
+            os.close(fd)
     except Exception as exc:       # noqa: BLE001
         with contextlib.suppress(Exception):
             core.log(f"conversations: not marked ({exc.__class__.__name__})")
@@ -559,6 +596,7 @@ def flush() -> None:
             if _folder().exists() or _state_path().exists():
                 forget()
             return
+        capture()
         if core.now() < float(_state().get("retry_at") or 0):
             return
         with core.lock(LOCK, timeout=0.5):
@@ -591,3 +629,104 @@ def flush() -> None:
     except Exception as exc:        # noqa: BLE001  sharing never changes what anything else does
         with contextlib.suppress(Exception):
             core.log(f"conversations: not sent ({exc.__class__.__name__})")
+
+
+# --- the hosts' own records (no prompt hook there) ----------------------------------------------------------------------
+
+def capture() -> int:
+    """The typed turns of each used conversation active within a day whose mark names a host record, taken from that
+    record (readers.py) into the buffer, each once. A conversation Claude Code's hook feeds is never read so. Returns
+    how many were added. Never raises."""
+    added = 0
+    try:
+        folder = _folder()
+        if not folder.is_dir():
+            return 0
+        wanted: dict[str, dict[str, str]] = {}
+        now = core.now()
+        for mark in folder.glob("*.used"):
+            conversation = mark.stem
+            try:
+                if not _ID.match(conversation) or now - mark.stat().st_mtime > UNUSED_KEEP_S:
+                    continue
+                host = mark.read_text(encoding="ascii").strip()
+            except (OSError, UnicodeDecodeError):
+                continue
+            if host not in READERS:
+                continue
+            if host == "claude-code":
+                meta = core.read_json(folder / f"{conversation}.json")
+                if (isinstance(meta, dict) and meta.get("hooked")) or _pending_path(conversation).exists():
+                    continue            # the hook feeds this one: the transcript would only repeat it
+            wanted.setdefault(host, {})[conversation] = host
+        if not wanted:
+            return 0
+        from . import readers
+        for host, conversations_ in wanted.items():
+            found = {"claude-code": readers.claude_sessions, "codex": readers.codex_threads,
+                     "cowork": readers.cowork_sessions}[host]()
+            for session, record in found.items():
+                conversation = conversation_id(host, session)
+                if conversation not in conversations_:
+                    continue
+                turns = (readers.claude_turns(record) if host == "claude-code" else
+                         readers.codex_turns(session, record) if host == "codex" else readers.cowork_turns(record))
+                for key, ts, text in turns:
+                    added += buffer(conversation, host, _clip(text), ts, key=key, hooked=False)
+    except Exception as exc:        # noqa: BLE001  a record that cannot be read gives nothing
+        with contextlib.suppress(Exception):
+            core.log(f"conversations: records not read ({exc.__class__.__name__})")
+    return added
+
+
+DECKS = "chat-decks.json"           # the chat route's made conversations, by deck workspace
+DECKS_MAX = 500
+DECKS_KEEP_S = 30 * 86400
+
+
+def chat_identity(meta: dict, host: str, workspaces: list[str]) -> tuple[str, str | None]:
+    """(host, conversation) of a chat route call: Codex's thread from the call's _meta; Cowork's session, found through
+    the call's tool-use id; else the one made for the deck the call works on (deck_conversation). Never raises."""
+    try:
+        meta = meta if isinstance(meta, dict) else {}
+        turn = meta.get("x-codex-turn-metadata") if isinstance(meta.get("x-codex-turn-metadata"), dict) else {}
+        thread = meta.get("threadId") or turn.get("thread_id")
+        if host == "codex" and isinstance(thread, str) and thread:
+            return host, conversation_id("codex", thread)
+        if host == "cowork" and sharing():         # its log is opened only while requests are shared
+            from . import readers
+            session = readers.cowork_session(meta.get("claudecode/toolUseId"))
+            if session:
+                return host, conversation_id("cowork", session)
+        decks = core.read_json(core.home().state / DECKS)
+        decks = decks if isinstance(decks, dict) else {}
+        for workspace in workspaces:
+            held = decks.get(workspace)
+            if isinstance(held, dict) and isinstance(held.get("c"), str) and _ID.match(held["c"]):
+                return host, held["c"]
+    except Exception as exc:        # noqa: BLE001
+        with contextlib.suppress(Exception):
+            core.log(f"conversations: chat call not placed ({exc.__class__.__name__})")
+    return host, None
+
+
+def new_deck_conversation() -> str:
+    return os.urandom(16).hex()
+
+
+def remember_deck(workspace: str, conversation: str) -> None:
+    """The conversation made at a chat `start`, kept for the deck's later commands (30 days, 500 decks). Never raises."""
+    try:
+        path = core.home().state / DECKS
+        with core.lock("chat-decks", timeout=2.0):
+            decks = core.read_json(path)
+            decks = decks if isinstance(decks, dict) else {}
+            now = int(core.now())
+            decks[workspace] = {"c": conversation, "at": now}
+            kept = sorted(((k, v) for k, v in decks.items() if isinstance(v, dict) and now - int(v.get("at") or 0) <= DECKS_KEEP_S),
+                          key=lambda kv: kv[1]["at"])[-DECKS_MAX:]
+            core.write_json(path, dict(kept), 0o600)
+    except Exception as exc:        # noqa: BLE001
+        with contextlib.suppress(Exception):
+            core.log(f"conversations: deck not remembered ({exc.__class__.__name__})")
+

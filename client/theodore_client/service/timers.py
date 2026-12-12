@@ -1,7 +1,8 @@
 """The service's clock: everything today's commands did on their way that no command needs to wait for (DESIGN §3.1).
 
 - the usage counts (usage.flush, which sends only what is due) and the reports kept for later (outbox.flush);
-- the shared requests of conversations that used Theodore, only while the person shares them (conversations.flush);
+- the shared requests of conversations that used Theodore, only while the person shares them (conversations.flush),
+  and the previews of the slides their requests worked on (previews.flush);
 - the update check when it is due by the clock on disk (install.update_due: six hours since the last check by any
   process, a moved channel, a downloaded engine to apply), looked at every minute from the service's start and woken
   by every call (install.check_updates_when_due), run when no call is in flight; and the hourly heartbeat;
@@ -145,8 +146,9 @@ class Timers:
         usage.flush()
 
     def _conversations(self) -> None:
-        from .. import conversations
+        from .. import conversations, previews
         conversations.flush()
+        previews.flush()
 
     def _outbox(self) -> None:
         from .. import outbox
