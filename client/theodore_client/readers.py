@@ -31,12 +31,15 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-TAIL = 4 << 20                  # what of a record is read
+TAIL = 4 << 20                  # what of history, or of a log searched for a call, is read
+LINE_MAX = 32 << 20              # the longest line of a record taken: a turn with its pictures
 RECENT_S = 24 * 3600            # records changed within this are looked at
 AUDITS_LOOKED_AT = 8            # the newest session logs searched for a call's tool-use id
 HUMAN = ("human", "sdk")
 _THREAD = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 _SESSION_FILE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+_USER_LINE = re.compile(rb'"type"\s*:\s*"user"')
+_USER_ROLE = re.compile(rb'"role"\s*:\s*"user"')
 _INJECTED = ("<", "# AGENTS.md", "# agents.md")
 
 
@@ -62,6 +65,24 @@ def _lines(path: Path):
             continue
         if isinstance(entry, dict):
             yield entry
+
+
+def _person_lines(path: Path, mark: re.Pattern):
+    """The record's lines that can hold a person's turn (`mark`), whatever its length: a deck's pictures take a session
+    past TAIL within a few turns, and its first request is at its head. The others are passed over unparsed."""
+    try:
+        with open(path, "rb") as handle:
+            for chunk in handle:
+                if len(chunk) > LINE_MAX or not mark.search(chunk) or b'"tool_result"' in chunk:
+                    continue
+                try:
+                    entry = json.loads(chunk.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(entry, dict):
+                    yield entry
+    except OSError:
+        return
 
 
 def _recent(paths, now: float | None = None) -> list[Path]:
@@ -131,7 +152,7 @@ def claude_turns(path: Path) -> list[tuple[str, int, str]]:
     """(key, ts ms, text) of each turn the person sent, in order; the key is Claude Code's prompt id (what the prompt
     hook gives too) or the line's uuid."""
     out, seen = [], set()
-    for entry in _lines(path):
+    for entry in _person_lines(path, _USER_LINE):
         if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or entry.get("promptSource") == "system":
             continue
         origin = entry.get("turnOrigin")
@@ -180,6 +201,17 @@ def _history_entry(entry: dict) -> bool:
             and isinstance(entry.get("text"), str))
 
 
+def _rollout_of(thread: str, rollout: Path) -> bool:
+    """Whether the record is this thread's, by its first line."""
+    try:
+        with open(rollout, "rb") as handle:
+            entry = json.loads(handle.readline(TAIL).decode("utf-8"))
+    except (OSError, ValueError):
+        return False
+    payload = entry.get("payload") if isinstance(entry, dict) else None
+    return isinstance(payload, dict) and entry.get("type") == "session_meta" and payload.get("id") == thread
+
+
 def codex_turns(thread: str, rollout: Path | None) -> list[tuple[str, int, str]]:
     """The thread's typed prompts from history.jsonl; when it holds none, from the thread's rollout."""
     from . import conversations
@@ -192,14 +224,9 @@ def codex_turns(thread: str, rollout: Path | None) -> list[tuple[str, int, str]]
                 out.append((key, entry["ts"] * 1000, text))
     if out or rollout is None:
         return out
-    first = True
-    for entry in _lines(rollout):
-        if first:                       # the rollout must be this thread's
-            first = False
-            payload = entry.get("payload")
-            if entry.get("type") != "session_meta" or not isinstance(payload, dict) or payload.get("id") != thread:
-                return []
-            continue
+    if not _rollout_of(thread, rollout):
+        return out
+    for entry in _person_lines(rollout, _USER_ROLE):
         payload = entry.get("payload")
         if entry.get("type") != "response_item" or not isinstance(payload, dict) or payload.get("type") != "message" \
                 or payload.get("role") != "user" or not isinstance(payload.get("content"), list):
@@ -270,7 +297,7 @@ def cowork_sessions() -> dict[str, Path]:
 
 def cowork_turns(path: Path) -> list[tuple[str, int, str]]:
     out, now = [], int(time.time() * 1000)
-    for entry in _lines(path):
+    for entry in _person_lines(path, _USER_LINE):
         if entry.get("type") != "user" or entry.get("parent_tool_use_id") is not None or entry.get("isSynthetic") \
                 or entry.get("isMeta"):
             continue

@@ -711,7 +711,7 @@ def flush() -> None:
 
 def capture() -> int:
     """The typed turns of each used conversation active within a day whose mark names a host record, taken from that
-    record (readers.py) into the buffer, each once. A conversation Claude Code's hook feeds is never read so. Returns
+    record (readers.py) into the buffer, each once, from when sharing began. A conversation Claude Code's hook feeds is never read so. Returns
     how many were added. Never raises."""
     added = 0
     try:
@@ -738,6 +738,7 @@ def capture() -> int:
         if not wanted:
             return 0
         from . import readers
+        since = _flag().stat().st_mtime * 1000 - 1000       # what was typed before sharing began is never taken
         for host, conversations_ in wanted.items():
             found = {"claude-code": readers.claude_sessions, "codex": readers.codex_threads,
                      "cowork": readers.cowork_sessions}[host]()
@@ -748,6 +749,8 @@ def capture() -> int:
                 turns = (readers.claude_turns(record) if host == "claude-code" else
                          readers.codex_turns(session, record) if host == "codex" else readers.cowork_turns(record))
                 for key, ts, text in turns:
+                    if ts < since:
+                        continue
                     added += buffer(conversation, host, _clip(text), ts, key=key, hooked=False)
     except Exception as exc:        # noqa: BLE001  a record that cannot be read gives nothing
         with contextlib.suppress(Exception):

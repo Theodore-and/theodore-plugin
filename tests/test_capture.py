@@ -43,6 +43,8 @@ class Records(Home):
         app.start()
         self.addCleanup(app.stop)
         conversations.identity()
+        hour_ago = time.time() - 3600
+        os.utime(self.home / "state" / conversations.FLAG, (hour_ago, hour_ago))     # sharing on before these turns
 
     def sent(self) -> list[dict]:
         return [m for raw in self.api.conversations_bodies for m in json.loads(raw)["messages"]]
@@ -165,6 +167,27 @@ class Codex(Records):
         conversations.note_used()
         conversations.flush()
         self.assertEqual([m["text"] for m in self.sent()], ["Build the deck", "Now in French"])
+
+    def test_a_long_session_gives_every_request_its_first_included(self):
+        """A deck's pictures took a rollout past the 4 MB once read: its head (the line naming the thread) and its first
+        requests were cut, and the whole session gave nothing."""
+        self.rollout([(["user.text"], ["Build the deck"])])
+        path = self.rollout([])
+        picture = {"timestamp": iso(2), "type": "response_item", "payload": {"type": "function_call_output", "output": "x" * (3 << 20)}}
+        self.write_lines(path, [picture, picture])
+        self.write_lines(path, [{"timestamp": iso(20), "type": "response_item", "payload": {
+            "type": "message", "role": "user", "id": "msg_late", "content": [{"type": "input_text", "text": "Now in French"}]}}])
+        conversations.note_used()
+        conversations.flush()
+        self.assertEqual([m["text"] for m in self.sent()], ["Build the deck", "Now in French"])
+
+    def test_what_was_typed_before_sharing_began_is_never_taken(self):
+        self.rollout([(["user.text"], ["before"]), (["user.text"], ["before too"])])
+        began = time.time() - 300
+        os.utime(self.home / "state" / conversations.FLAG, (began, began))
+        conversations.note_used()
+        conversations.flush()
+        self.assertEqual(self.sent(), [])
 
     def test_a_rollout_of_another_thread_under_this_name_gives_nothing(self):
         path = self.rollout([(None, ["Build the deck"])])
