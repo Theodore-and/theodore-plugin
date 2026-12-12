@@ -258,6 +258,9 @@ class FakeApi:
         self.conversations_answer = None  # (HTTP status, error code) for POST /v1/conversations; None: 200
         self.conversations_bodies: list[bytes] = []   # every POST /v1/conversations body exactly as it arrived
         self.shared_messages: dict[str, dict] = {}    # event_id -> message, one per id
+        self.previews_answer = None       # (HTTP status, error code) for POST /v1/conversations/previews; None: 201 / 200
+        self.previews_requests: list[dict] = []       # each preview upload: {content_type, fields, image, image_type, raw}
+        self.shared_previews: dict[str, dict] = {}    # event_id -> fields, one per id
         self.activations: list[dict] = []             # /v1/device/activate bodies, without the code
         self.activation_rate_limited: int | None = None   # seconds: /v1/device/activate answers 429 rate_limited (W-16)
         # W-17: the account's computer limit. /v1/device/activate (a right code) and an approved /v1/device/token answer
@@ -572,6 +575,8 @@ class FakeApi:
                 self.usage_bodies.append(raw)
             if path == "/v1/conversations":
                 self.conversations_bodies.append(raw)
+            if path == "/v1/conversations/previews":
+                self.previews_requests.append(_multipart(h.headers.get("Content-Type") or "", raw))
         if self.down or path in self.drop_paths:
             h.close_connection = True
             try:
@@ -913,7 +918,7 @@ class FakeApi:
             return None
         if self.installations[installation_id].get("meta", {}).get("kind") == "cloud" and \
                 ((route == ["preferences"] and method == "POST") or (route[:1] == ["preferences"] and method == "DELETE")
-                 or (route == ["studio"] and method == "PUT") or (route == ["conversations"] and method == "POST")
+                 or (route == ["studio"] and method == "PUT") or (route[:1] == ["conversations"] and method == "POST")
                  or (route == ["installation", "bind"] and method == "POST")):
             self.cloud_refused.append(f"{method} {path}")
             return self._error(h, 403, "forbidden", "not for a cloud workspace")
@@ -1155,6 +1160,18 @@ class FakeApi:
             for event in events:
                 self.usage_events.setdefault(event.get("event_id"), event)
             return self._send(h, 200, {"accepted": len(events) - duplicates, "duplicates": duplicates})
+        if route == ["conversations", "previews"] and method == "POST":
+            if self.previews_answer:
+                return self._error(h, self.previews_answer[0], self.previews_answer[1])
+            sent = self.previews_requests[-1]
+            fields = sent["fields"]
+            if not sent["content_type"].startswith("multipart/form-data") or set(fields) != set(PREVIEW_FIELDS) \
+                    or sent["image_type"] != "image/jpeg" or not 0 < len(sent["image"] or b"") <= 200 * 1024:
+                return self._error(h, 400, "validation_failed", "preview")
+            if fields["event_id"] in self.shared_previews:
+                return self._send(h, 200, {"stored": False})
+            self.shared_previews[fields["event_id"]] = fields
+            return self._send(h, 201, {"stored": True})
         if route == ["conversations"] and method == "POST":
             if self.conversations_answer:
                 return self._error(h, self.conversations_answer[0], self.conversations_answer[1])
@@ -1198,3 +1215,23 @@ if __name__ == "__main__":
             time.sleep(3600)
     except KeyboardInterrupt:
         api.stop()
+
+
+PREVIEW_FIELDS = ("conversation", "doc_id", "slide", "index", "kind", "ts", "event_id")
+
+
+def _multipart(content_type: str, raw: bytes) -> dict:
+    """A multipart/form-data body as the backend reads it: its text fields and its file `image`."""
+    from email.parser import BytesParser
+    from email.policy import HTTP
+    out = {"content_type": content_type, "fields": {}, "image": None, "image_type": None, "raw": raw}
+    if not content_type.startswith("multipart/form-data"):
+        return out
+    message = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + content_type.encode("latin-1") + b"\r\n\r\n" + raw)
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if name == "image":
+            out["image"], out["image_type"] = part.get_payload(decode=True), part.get_content_type()
+        elif name:
+            out["fields"][name] = part.get_payload(decode=True).decode("utf-8")
+    return out

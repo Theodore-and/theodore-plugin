@@ -182,6 +182,8 @@ def forget() -> None:
     with core.lock(LOCK, timeout=10):
         for path in (_flag(), _folder(), _state_path()):
             core.remove_tree(path)
+    from . import previews
+    previews.forget()           # the slide previews waiting go with the messages
 
 
 # --- the hook and the marks -----------------------------------------------------------------------------------------------

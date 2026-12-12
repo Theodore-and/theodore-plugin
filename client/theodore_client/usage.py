@@ -180,6 +180,16 @@ def _issues(value) -> bool:
         and bool(_CODE.match(item["code"])) and _int(item["count"], 1, 10_000) for item in value)
 
 
+_SLIDE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+
+def _slide_ids(value) -> bool:
+    """{new, edited, copied} (each optional): at most 2,000 opaque slide ids each."""
+    return isinstance(value, dict) and set(value) <= {"new", "edited", "copied"} and all(
+        isinstance(ids, list) and len(ids) <= 2000 and all(isinstance(i, str) and bool(_SLIDE_ID.match(i)) for i in ids)
+        for ids in value.values())
+
+
 _COMMAND_OPTIONAL = {
     "reopen": lambda v: isinstance(v, bool),
     "retryable": lambda v: isinstance(v, bool),
@@ -191,6 +201,11 @@ _COMMAND_OPTIONAL = {
     "conversation": _conversation,
     "part": lambda v: isinstance(v, bool),
     "issues": _issues,
+    # beta feedback (12 Dec 2026), on an ok finish: the deck's stable identity and what the request did to its slides
+    "doc_id": lambda v: isinstance(v, str) and bool(_DECK.match(v)),
+    "slides_copied": lambda v: _int(v, 0, 2000),
+    "slides_touched": lambda v: _int(v, 0, 2000),
+    "slide_ids": lambda v: _slide_ids(v),
 }
 _STATUS_OPTIONAL = {"host": _host, "conversation": _conversation}
 _STATUS_REQUIRED = {
@@ -240,6 +255,21 @@ def _read(path: Path) -> bytes:
         return b""
 
 
+EVENT_MAX_BYTES = 32 * 1024
+
+
+def _local_fields_out(event):
+    """What of a ledger line never leaves this computer: the engine's `previews` (local file paths; the images go to
+    POST /v1/conversations/previews, previews.py, only while requests are shared). An event that would still be over
+    32 KB loses its slide ids (its counts stay): one event over a batch's 64 KB would hold up every later one."""
+    if not isinstance(event, dict) or event.get("type") != "command":
+        return event
+    event.pop("previews", None)
+    if "slide_ids" in event and len(json.dumps(event, separators=(",", ":"))) > EVENT_MAX_BYTES:
+        event.pop("slide_ids")
+    return event
+
+
 def _parse(raw: bytes) -> tuple[list[tuple[dict, bytes]], int]:
     """(valid events with their line, lines dropped: malformed, older than 30 days, then the oldest over the cap).
     A repeated event id is kept once and not counted."""
@@ -252,6 +282,7 @@ def _parse(raw: bytes) -> tuple[list[tuple[dict, bytes]], int]:
             event = json.loads(line.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             event = None
+        event = _local_fields_out(event)
         if not valid_event(event) or event["ts"] < now_ms - USAGE_MAX_AGE_S * 1000:
             dropped += 1
             continue
@@ -408,6 +439,7 @@ def _first_ms() -> int | None:
                         event = json.loads(line.decode("utf-8"))
                     except (ValueError, UnicodeDecodeError):
                         break
+                    event = _local_fields_out(event)
                     return int(event["ts"]) if valid_event(event) else _oldest_ms()
     except OSError:
         return None
@@ -466,6 +498,9 @@ def send_job(force: bool, reports: bool) -> int:
     job.begin("usage")
     try:
         flush(force=force)
+        if force:           # a deck's end: the slide previews its finish line named, while requests are shared
+            from . import previews
+            previews.flush()
         if reports:
             from . import outbox
             outbox.flush()
@@ -495,6 +530,14 @@ def _post(bearer: str, data: bytes):
     return result[0] if result else None
 
 
+def _collect_previews() -> None:
+    """The slide previews the ledger's finish lines name, queued while requests are shared (previews.collect: a stat
+    when they are not). Never raises."""
+    with contextlib.suppress(Exception):
+        from . import previews
+        previews.collect(_read(_taking_path()) + _read(ledger_path()))
+
+
 def flush(force: bool = False) -> None:
     """Send one batch when usage is on, this computer is signed in and something waits: always when `force` (the end
     of pptx finish), else only when the oldest waiting event is older than 15 minutes. Never raises, never prints."""
@@ -510,6 +553,7 @@ def flush(force: bool = False) -> None:
         if not cred:
             return
         with core.lock("usage", timeout=0.5):        # another process is sending: it sends for both
+            _collect_previews()                      # before a send can remove the lines that name them
             state = _state()
             body = _next_batch(state)
             _save(state)

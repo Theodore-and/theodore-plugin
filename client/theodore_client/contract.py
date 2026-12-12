@@ -58,6 +58,7 @@ ROUTES = {
     "keys": ("GET", "/v1/keys", False),
     "usage": ("POST", "/v1/usage", True),
     "conversations": ("POST", "/v1/conversations", True),     # metrics v2: shared requests, opt-in
+    "conversations_previews": ("POST", "/v1/conversations/previews", True),     # beta: previews of the slides worked on
     "installation_bind": ("POST", "/v1/installation/bind", True),     # device binding (P039): the public key, once
     "installation_release": ("POST", "/v1/installation/release", True),   # this computer leaves the account (logout, uninstall)
     "licence_nonce": ("POST", "/v1/licence/nonce", True),             # a single-use nonce for the refresh's proof
@@ -69,7 +70,7 @@ ROUTES = {
 
 # Routes the backend is adding and its published contract (openapi.json, snapshotted in tests/fixtures) does not list
 # yet. The contract test lets these through, and fails as soon as the snapshot has one of them: then remove it here.
-PENDING_ROUTES: tuple[str, ...] = ()       # every route the client calls is in the published contract (3d4f226f)
+PENDING_ROUTES: tuple[str, ...] = ("conversations_previews",)      # beta feedback (12 Dec 2026): the backend lane adds it
 
 # --- API error codes (backend design section 5) and the status each becomes -----------------------------------------
 # code: (HTTP status, launcher status name)
