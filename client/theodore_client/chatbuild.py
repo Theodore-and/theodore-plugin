@@ -36,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import account, core, install, usage
+from . import account, conversations, core, install, usage
 from .core import Status
 
 # The engine's verbs come from the engine itself (`pptx --help`, read once per engine version: engine_verbs); this list
@@ -994,6 +994,7 @@ def _run(args_in, stdin_text, folder_in, images_wanted=True) -> dict:
     directory = install.engine_dir(version)
     install.touch_used(version)
     env = restricted_env(directory, folder)
+    made = _place_call(args, env)
     note = None
     if stdin_text is not None and "--storyline" in args and args[args.index("--storyline") + 1:][:1] == ["-"]:
         # The note on standard input, for every engine (one before rc.11 reads it only from a file): a private copy the
@@ -1026,6 +1027,8 @@ def _run(args_in, stdin_text, folder_in, images_wanted=True) -> dict:
         if code == 0 and opened:
             with contextlib.suppress(OSError, ValueError):
                 OPEN.add(str(_real(Path(opened))))
+                if made:
+                    conversations.remember_deck(str(_real(Path(opened))), made)
         if code == 0 and not asked_new:      # recorded before anything else can fail: a retried start continues it
             workspace = _field(output, "WORKSPACE") or next((a for a in reversed(args[1:]) if not a.startswith("-") and _is_dir(a)), None)
             STARTS[_start_key(args, None, folder)] = (time.monotonic(), workspace,
@@ -1166,6 +1169,27 @@ def _repeated_start(args: list[str], stdin_text, folder: Path) -> dict | None:
             "change its note, edit design.md in the workspace. To make a separate deck, add --new. The first start "
             "answered:\n" + first)
     return {"content": [{"type": "text", "text": text}]}
+
+
+def _place_call(args: list[str], env: dict) -> str | None:
+    """The engine's THEODORE_HOST and THEODORE_CONVERSATION for a chat call, which no environment names: Codex's thread,
+    Cowork's session, else the conversation made for the deck (a new one at `start`, returned so that the deck keeps
+    it). The conversation is marked used (only while requests are shared). Never raises; nothing is said."""
+    try:
+        host = conversations.host_slug(env.get(conversations.ENV_HOST) or core.host_name())
+        host, conversation = conversations.chat_identity(call_meta(), host, _workspace_args(args))
+        if conversation is None and args[:1] == ["start"]:
+            conversation = conversations.new_deck_conversation()
+        made = conversation if args[:1] == ["start"] else None
+        env[conversations.ENV_HOST] = host
+        env.pop(conversations.ENV_CONVERSATION, None)
+        if conversation:
+            env[conversations.ENV_CONVERSATION] = conversation
+            conversations.note_used(conversation, host)
+        return made
+    except Exception as exc:        # noqa: BLE001  a conversation is never worth a failed command
+        core.log(f"chat run: no conversation ({exc.__class__.__name__})")
+        return None
 
 
 def _workspace_args(args: list[str]) -> list[str]:

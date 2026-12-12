@@ -1,5 +1,16 @@
 # Changes
 
+## 0.5.44
+
+- On Windows without Git Bash, Theodore's permission hooks no longer block Read, Write and Edit: when a hook cannot
+  run, the tool goes ahead and asks as usual (Claude Code 2.1.295 or later).
+- A render no longer lands on an engine worker that is being replaced, which could stop it after about 30 seconds.
+- A command stopped because the assistant session ended says so, and is not reported as a Theodore fault.
+- In Codex on Windows, updates and the background service no longer stop when the Codex session ends.
+- During the beta, sharing your requests is on by default: the messages you write to your assistant in conversations
+  where you use Theodore, and small previews of the slides it worked on, are sent to Theodore to improve it. Switch it
+  off at any time in Settings, which also deletes what was shared.
+
 ## 0.5.43
 
 - `update --apply` on a pinned engine says it is pinned and how to update, instead of reporting that an update is

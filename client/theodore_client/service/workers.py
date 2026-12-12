@@ -664,6 +664,9 @@ class Worker:
         """`exit`. A recycle or a shrink lets go of the office the workers share (R's one office per user); the
         service's own end (`final`) says `"offices": "stop"`, and the worker stops it (C2; B and R, 25 Nov)."""
         self.retiring = True
+        if getattr(self, "_call", None) is not None:
+            # a call that runs past the grace is stopped by the worker without its end line: said as the service's stop
+            self.lost = self.lost or "was stopped: the Theodore service retired its worker"
         frame = {"t": "exit", "grace_ms": int(grace_ms)}
         if final:
             frame["offices"] = "stop"
@@ -1330,13 +1333,20 @@ class Pool:
             # The spare its long call held back starts now that the call has answered, where the pool still has only
             # the one worker (a call that waited meanwhile started its own).
             spare = how is not None and not self.closed and len(self._live(worker.group)) == 1
+            # A worker due for its recycle leaves the pool here, before its replacement starts: idle while the spare
+            # warmed (seconds), it took the next call, and the `exit` sent once the spare was ready stopped that call
+            # 30 s later (its grace), silently, exit 0 (TR-6WGJA6, 10 Dec 2026: "worker lost in render ... ended from
+            # outside").
+            recycle = not worker.retiring and (worker.calls >= RECYCLE_CALLS or worker.rss_mb >= RECYCLE_RSS_MB)
+            if recycle:
+                worker.retiring = True
             self.cond.notify_all()
         if spare:
             threading.Thread(target=self._spawn, args=how, name="pool-spare", daemon=True).start()
         for hook in list(self.on_release):
             with contextlib.suppress(Exception):
                 hook(worker.group)
-        if worker.calls >= RECYCLE_CALLS or worker.rss_mb >= RECYCLE_RSS_MB:
+        if recycle:
             self.service.log(f"worker {worker.spec.version} recycled after {worker.calls} calls, {worker.rss_mb:.0f} MB")
             threading.Thread(target=self._replace, args=(worker,), daemon=True).start()
 
@@ -1621,6 +1631,8 @@ class Pool:
 
 
 CHAT_GROUP = "chat:"
+# How a call is said to have ended when the host closed the session that asked for it (router._end_orphans).
+SESSION_ENDED = "was stopped because the assistant session that ran this command ended (outside Theodore)"
 
 
 def _answer_lost(call, worker, argv: list[str], how: str, committed: bool, started: float) -> None:
@@ -1628,6 +1640,12 @@ def _answer_lost(call, worker, argv: list[str], how: str, committed: bool, start
     engine was (its watchdog's latest stack, or a crash's) and whether the worker ended of its own accord."""
     stack = worker.last_stack() if hasattr(worker, "last_stack") else getattr(worker, "engine_stack", None)
     call.out(lost_text(how, committed, getattr(worker, "lost_next", None)) + stack_note(stack))
+    if how == SESSION_ENDED:
+        # The host closed the session that asked (its relay disconnected: the session closed, cleared or the app quit),
+        # and the call was stopped for it: not a fault of Theodore's, never filed (TR-T1ZG2H, 10 Dec 2026).
+        with contextlib.suppress(Exception):
+            worker.pool.service.log(f"{argv[0] if argv else call.tool} stopped after its session ended: not filed")
+        return
     end = worker.end_note() if hasattr(worker, "end_note") else ""
     faults.call_lost(argv[0] if argv else call.tool, how, time.monotonic() - started, call.stack_lines(),
                      stack_note(stack, 3000).removeprefix("Last engine stack: ").strip() or None, end or None)

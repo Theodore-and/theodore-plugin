@@ -287,6 +287,29 @@ class Pool(ServiceCase):
         moved = self.call(client, got, "w2", ["write", str(target), "--crash-once", str(self.box.tmp / "flag-w2"), "--touch-first"])
         self.assertEqual(Collector.done(moved)["exit"], 78, "its input changed: not run again")
 
+    def test_a_worker_due_for_its_recycle_takes_no_call_while_its_replacement_starts(self):
+        # TR-6WGJA6 (10 Dec 2026): "worker lost in render: the engine ended (exit 0); elapsed 33 s ... ended from
+        # outside". A worker over the recycle bar stayed in the pool while its replacement warmed; a render took it, and
+        # the `exit` sent once the spare was ready stopped that render at the end of its 30 s grace, exit 0, no end line.
+        record = self.box.tmp / "calls.jsonl"
+        self.env.update({"THEODORE_SERVICE_WORKERS": "1", "FAKE_WORKER_RSS": "900", "FAKE_CALLS": str(record),
+                         "FAKE_WORKER_START_S": "2"})
+        self.service()
+        client, got = self.connect()
+        self.assertEqual(Collector.done(self.call(client, got, "long", ["sleep", "5.5"]))["exit"], 0)   # its stats: 900 MB
+        deadline = time.monotonic() + 15
+        n = 0
+        while "recycled after" not in self.wait_log("recycled after", 0.2) and time.monotonic() < deadline:
+            n += 1
+            self.assertEqual(Collector.done(self.call(client, got, f"short{n}", ["echo", "short"]))["exit"], 0)
+        self.assertIn("recycled after", self.wait_log("recycled after", 1))
+        self.assertEqual(Collector.done(self.call(client, got, "render", ["echo", "render"]))["exit"], 0)
+        rows = [json.loads(line) for line in record.read_text().splitlines()]
+        old = rows[0]["pid"]
+        render = [r for r in rows if r["argv"] == ["echo", "render"]]
+        self.assertEqual(len(render), 1)
+        self.assertNotEqual(render[0]["pid"], old, "the call ran on the replacement, not on the worker being retired")
+
     def kill_when_running(self, pid_file: Path) -> int:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and not pid_file.exists():
@@ -2825,6 +2848,11 @@ class Lifecycle(ServiceCase):
         log = (self.box.home / "logs" / "service.log").read_text()
         self.assertIn("session ended with 1 call(s) running: cancelled", log)
         self.assertIn("still running after its session ended: its worker stopped", log)
+        # TR-T1ZG2H (10 Dec 2026): the host ended the session, not Theodore: said as such, and never filed as a fault
+        self.assertIn("echo stopped after its session ended: not filed", log)
+        reports = self.box.home / "state" / "auto-reports.json"
+        filed = json.loads(reports.read_text()).get("sent", {}) if reports.exists() else {}
+        self.assertEqual(filed, {}, "no automatic report of a call its own session's end stopped")
 
     def test_a_removed_home_ends_the_service_and_stays_removed(self):
         record = self.service()

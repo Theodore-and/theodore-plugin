@@ -300,6 +300,9 @@ def _after_finish() -> None:
     with contextlib.suppress(Exception):
         usage.flush(force=True)
     with contextlib.suppress(Exception):
+        from .. import previews
+        previews.flush()                # the slide previews the finish line named (only while requests are shared)
+    with contextlib.suppress(Exception):
         outbox.flush()
 
 

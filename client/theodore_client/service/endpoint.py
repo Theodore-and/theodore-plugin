@@ -28,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 
-from ..core import CREATE_BREAKAWAY_FROM_JOB, HIDDEN_PROCESS_GROUP
+from ..core import start_hidden
 
 
 def write_denied(error: OSError) -> bool:
@@ -471,16 +471,13 @@ def spawn_detached(command: list[str], home: Path, env: dict | None = None) -> i
     environment = dict(env if env is not None else os.environ)
     log_dir = Path(home) / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
+    if IS_WINDOWS:                       # its own hidden console, outside the job (core.start_hidden: Codex's MCP servers)
+        return start_hidden(command, cwd=str(home), env=environment, stderr=log_dir / "service-start.log",
+                            work=Path(home) / "state")
     stderr = open(log_dir / "service-start.log", "ab")
     try:
         kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": stderr, "env": environment,
                   "cwd": str(home), "close_fds": True}
-        if IS_WINDOWS:
-            try:
-                child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
-            except OSError:              # a job that forbids breaking away still gets its own hidden console
-                child = subprocess.Popen(command, creationflags=HIDDEN_PROCESS_GROUP, **kwargs)
-            return child.pid
         child = subprocess.Popen(command, start_new_session=True, **kwargs)
         threading.Thread(target=child.wait, name="service-reaper", daemon=True).start()
         return child.pid
