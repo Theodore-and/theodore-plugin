@@ -1347,6 +1347,41 @@ class OneConversationOneId(Shared):
         self.assertIsNone(core.process_identity(0))
 
 
+class EarlyMarks(Shared):
+    """0.5.44 marked every conversation used as its session started (the tool server's own names call): its marks go
+    once, so what was typed where Theodore never ran is not sent."""
+
+    def old_mark(self) -> Path:
+        conversations.identity()
+        mark = self.home / "state" / "conversations" / (self.expected() + ".used")
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("claude-code")
+        os.utime(mark, (time.time() - 7200, time.time() - 7200))
+        return mark
+
+    def test_a_mark_the_earlier_client_made_sends_nothing(self):
+        mark = self.old_mark()
+        conversations.buffer(self.expected(), "claude-code", "nothing about slides", key="k1")
+        conversations.flush()
+        self.assertFalse(mark.exists())
+        self.assertEqual(self.api.conversations_bodies, [])
+
+    def test_a_conversation_that_uses_theodore_is_marked_again_and_sent_whole(self):
+        self.old_mark()
+        conversations.buffer(self.expected(), "claude-code", "Make the deck", key="k1")
+        conversations.flush()
+        conversations.note_used()
+        conversations.flush()
+        sent = [m["text"] for raw in self.api.conversations_bodies for m in json.loads(raw)["messages"]]
+        self.assertEqual(sent, ["Make the deck"])
+
+    def test_marks_are_dropped_once_only(self):
+        conversations.flush()
+        mark = self.old_mark()
+        conversations.flush()
+        self.assertTrue(mark.exists())
+
+
 class TurnOrigin(Home):
     """0.5.10: a submitted turn is kept only once Claude Code's transcript says a person sent it."""
     share = True

@@ -59,6 +59,8 @@ TEXT_MAX = 20_000                   # the contract's text limit, in UTF-16 units
 BATCH_MAX = 100
 BATCH_MAX_BYTES = 256 * 1024
 SEQ_MAX = 1_000_000
+MARKS = 2                           # 0.5.44 (1) marked every conversation used when its session started
+_BEGAN = core.now()
 STDIN_MAX = 1 << 21                 # what is read of a hook's input
 SEND_TIMEOUT_S = 10.0
 RETRY_FIRST_S = 15 * 60             # usage's backoff: 15 minutes, doubling, at most 6 hours
@@ -664,6 +666,19 @@ def _post(bearer: str, data: bytes):
         return None
 
 
+def _drop_early_marks() -> None:
+    """Once, after 0.5.44: the used marks made before this client ran go, as that client marked conversations that never
+    used Theodore. One that does use it is marked again by its next command, its messages still waiting for it."""
+    if _state().get("marks") == MARKS:
+        return
+    with core.lock(LOCK, timeout=10):
+        for mark in _folder().glob("*.used") if _folder().is_dir() else []:
+            if mark.stat().st_mtime < _BEGAN:
+                core.remove_tree(mark)
+        core.make_parents(_state_path().parent)
+        core.write_json(_state_path(), {**_state(), "marks": MARKS}, 0o600)
+
+
 def flush() -> None:
     """One batch of the used conversations' messages (the service's clock, every few minutes). Sharing off: whatever
     is still on disk goes. Never raises, never prints."""
@@ -672,6 +687,7 @@ def flush() -> None:
             if _folder().exists() or _state_path().exists():
                 forget()
             return
+        _drop_early_marks()
         capture()
         if core.now() < float(_state().get("retry_at") or 0):
             return
