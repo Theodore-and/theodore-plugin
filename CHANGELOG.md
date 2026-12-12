@@ -1,5 +1,14 @@
 # Changes
 
+## 0.5.45
+
+- Opening an assistant session no longer marks its conversation as one that used Theodore: with shared requests on, only
+  the messages of conversations where Theodore was used are sent. Marks made by 0.5.44 are dropped.
+- A conversation continued with `claude --continue`, `/clear` or `/resume` is kept as one: your messages and the deck's
+  steps no longer land under two.
+- In long Codex, Cowork and Claude sessions every request is kept, not only those near the end; nothing written before
+  sharing was switched on is taken from them.
+
 ## 0.5.44
 
 - On Windows without Git Bash, Theodore's permission hooks no longer block Read, Write and Edit: when a hook cannot

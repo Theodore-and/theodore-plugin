@@ -248,6 +248,37 @@ class Pool(ServiceCase):
                          [("claude-code", expected("claude-code", "sess-a")), ("codex", expected("codex", "thread-b")),
                           ("claude-code", None)])
 
+    def test_a_tool_servers_call_is_filed_under_the_conversation_its_claude_code_is_in(self):
+        """After `claude --continue` or /clear the tool server still has the session id of its start; the prompt hook
+        noted the conversation of its Claude Code process (the number the server's hello names). The names the server
+        asks for at its start mark nothing used."""
+        import hashlib
+        host = subprocess.Popen(["ping", "-n", "300", "127.0.0.1"] if os.name == "nt" else ["sleep", "300"], stdout=subprocess.DEVNULL)
+        self.addCleanup(host.wait)
+        self.addCleanup(host.kill)
+        share = self.box.home / "state" / "share-conversations"
+        share.touch()
+        self.service()
+        with unittest.mock.patch("os.getpid", return_value=host.pid):       # a server started by that process
+            client, got = self.connect()
+        own = {"CLAUDE_CODE_SESSION_ID": "at-start", "THEODORE_HOST": "claude-code"}
+        self.call(client, got, "names", [], tool="list", env=own, params={"skill": "*", "form": "tools"})
+        folder = self.box.home / "state" / "conversations"
+        self.assertEqual(list(folder.glob("*.used")), [])
+        hook = {"hook_event_name": "UserPromptSubmit", "session_id": "the-conversation", "prompt": "a deck please"}
+        done = subprocess.run([sys.executable, "-I", str(CLIENT_DIR), "prompt-submit"], input=json.dumps(hook).encode(),
+                              env={**self.env, "CLAUDECODE": "1", "CLAUDE_PID": str(host.pid)}, capture_output=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        salt = (self.box.home / "state" / "install-salt").read_bytes()
+
+        def expected(session):
+            return hashlib.sha256(salt + f":claude-code:{session}".encode()).hexdigest()[:32]
+        share.touch()
+        answer = json.loads(Collector.stdout(self.call(client, got, "c1", ["echo"], env=own)))
+        self.assertEqual(answer["env"].get("THEODORE_CONVERSATION"), expected("the-conversation"))
+        self.assertEqual([p.stem for p in folder.glob("*.used")], [expected("the-conversation")])
+        self.assertEqual([p.stem for p in folder.glob("*.jsonl")], [expected("the-conversation")])
+
     def test_short_calls_answered_while_a_long_call_runs_and_fifteen_at_once(self):
         self.service()
         client, got = self.connect()
