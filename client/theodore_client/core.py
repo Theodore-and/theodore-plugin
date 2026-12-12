@@ -1679,6 +1679,58 @@ def _parents() -> dict[int, int]:
     return parents
 
 
+# What stands between an assistant and the Theodore program it started: shells, Theodore's own launcher and front, Python.
+_BETWEEN = re.compile(r"^(?:(?:ba|da|a|z|k)?sh|busybox|cmd|conhost|powershell|pwsh|theodore.*|python.*)$", re.IGNORECASE)
+
+
+def process_identity(pid: int, parents: dict[int, int] | None = None) -> tuple[int, str, str] | None:
+    """(parent's number, program's name, birth) of the process holding `pid` now; None when it cannot be read. The
+    birth is the system's own start time, whole and exact: with the number it names one process for good, however often
+    the number is handed out again. Starts no program. `parents`: Windows only, _parents()'s snapshot."""
+    try:
+        if not pid or pid <= 0:
+            return None
+        if IS_WINDOWS:
+            program, started = _windows_process_facts(pid)
+            if started is None:
+                return None
+            return (parents or {}).get(pid, 0), Path(program or "").stem, repr(started)
+        if sys.platform == "darwin":
+            import ctypes
+            import struct
+            info = ctypes.create_string_buffer(136)             # struct proc_bsdinfo (PROC_PIDTBSDINFO, 3)
+            if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo(ctypes.c_int(pid), 3, ctypes.c_uint64(0), info, 136) != 136:
+                return None
+            seconds, micros = struct.unpack_from("=QQ", info, 120)
+            return (struct.unpack_from("=I", info, 16)[0], info.raw[48:64].split(b"\0")[0].decode("utf-8", "replace"),
+                    f"{seconds}.{micros:06d}")
+        head, _, tail = Path(f"/proc/{pid}/stat").read_text(errors="replace").rpartition(")")
+        fields = tail.split()
+        return int(fields[1]), head.partition("(")[2], fields[19]
+    except Exception:       # noqa: BLE001  not known: the caller does without
+        return None
+
+
+def host_process(pid: int) -> tuple[int, str] | None:
+    """(number, birth) of the assistant's process that `pid`, a Theodore program, works for: `pid` itself, or the first
+    process above it that is no shell, launcher or Python. Never one further up: that can be another session, which
+    started this one from a command."""
+    parents = _parents() if IS_WINDOWS else None
+    below = None
+    for _ in range(8):
+        found = process_identity(pid, parents)
+        if found is None:
+            return None
+        parent, name, birth = found
+        if IS_WINDOWS and below is not None and float(birth) > below:
+            return None                 # the parent ended and its number is another program's now
+        if not _BETWEEN.match(name.lstrip("-")):
+            return pid, birth
+        below = float(birth) if IS_WINDOWS else None
+        pid = parent
+    return None
+
+
 def ancestors() -> set[int]:
     """This process and every process above it, to the top: never stopped by Theodore, whatever a record says (a
     parent's number can be another program's now, which is only more left alone)."""

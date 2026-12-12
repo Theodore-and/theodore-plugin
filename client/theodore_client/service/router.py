@@ -62,6 +62,7 @@ class Call:
         self.session = client.session_id
         self.host = client.host
         self.client_role = client.role
+        self.client = client               # whose call it is, also once it waits for another (conversations.serving)
         self.tool = frame["tool"]
         self.args = list(frame.get("args") or [])
         self.params = dict(frame.get("params") or {})

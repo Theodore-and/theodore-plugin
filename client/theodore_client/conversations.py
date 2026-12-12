@@ -17,6 +17,13 @@ marks it used (`<conversation>.used`); the service's clock sends the used conver
 deleted after 24 hours without being sent. The setting turned off, a 403 sharing_off, a logout: everything goes. Only
 the person's own messages: never the assistant's replies, the transcript or files.
 
+One conversation, one id: Claude Code gives its hooks and every Bash command the conversation's current session id, but
+the plugin's tool server lives as long as the Claude Code process and keeps the id of its start, which is another one
+after /clear and /resume and can be after `claude --continue` (Claude Code 2.1.292, 12 Dec 2026). So the hook also notes
+which conversation its Claude Code process is in (`state/conversations/<process number>.process`: the process's birth,
+so that a number used again names nothing, the host and the conversation id), and a call through the tool server takes
+the conversation of the process that server belongs to (serving). No note (sharing off, no hook): the server's own id.
+
 Where no prompt hook runs (Codex, the Claude app's Code tab when its plugin hooks do not fire, Cowork), the service's
 clock reads the person's typed turns of a used conversation from the host's own record (readers.py); the used mark
 names which record (`claude-code`, `codex` or `cowork`). A conversation the hook has fed is never read so, and each
@@ -52,6 +59,8 @@ TEXT_MAX = 20_000                   # the contract's text limit, in UTF-16 units
 BATCH_MAX = 100
 BATCH_MAX_BYTES = 256 * 1024
 SEQ_MAX = 1_000_000
+MARKS = 2                           # 0.5.44 (1) marked every conversation used when its session started
+_BEGAN = core.now()
 STDIN_MAX = 1 << 21                 # what is read of a hook's input
 SEND_TIMEOUT_S = 10.0
 RETRY_FIRST_S = 15 * 60             # usage's backoff: 15 minutes, doubling, at most 6 hours
@@ -129,13 +138,52 @@ def conversation_id(host: str, session: str | None) -> str | None:
     return _sha256(salt + b":" + host.encode("ascii") + b":" + session.encode("utf-8"))[:32]
 
 
+_CALL = threading.local()           # .known: (host, conversation) of the tool call this thread answers (serving)
+
+
 def identity() -> tuple[str, str | None]:
-    """(host, conversation) of the command running now: from its environment (in the service, the call's own)."""
+    """(host, conversation) of the command running now: from its environment (in the service, the call's own), and for
+    a call through the tool server the conversation its Claude Code process is in, when the prompt hook noted it."""
     host = host_slug(core.host_name())
+    known = getattr(_CALL, "known", None)
+    if known is not None and known[0] == host:
+        return known
     try:
         return host, conversation_id(host, core.session_id())
     except Exception:       # noqa: BLE001  an id is never worth a failed command
         return host, None
+
+
+@contextlib.contextmanager
+def serving(client):
+    """This thread answers a call of `client` (the service's connection, or None). A tool server's: identity() is the
+    conversation its Claude Code process is in. A shell command's environment names its own."""
+    before = getattr(_CALL, "known", None)
+    _CALL.known = _process_conversation(client)
+    try:
+        yield
+    finally:
+        _CALL.known = before
+
+
+def _process_conversation(client) -> tuple[str, str] | None:
+    try:
+        if getattr(client, "role", None) != "relay" or not sharing():
+            return None
+        process = getattr(client, "host_process", None)
+        if process is None:
+            pid = getattr(client, "pid", None)
+            process = core.host_process(pid) if type(pid) is int else None
+            if process is None:
+                return None
+            client.host_process = process           # for the connection's life: the server ends with its Claude Code
+        note = core.read_json(_folder() / f"{process[0]}.process")
+        if (isinstance(note, dict) and note.get("birth") == process[1] and isinstance(note.get("host"), str)
+                and isinstance(note.get("conversation"), str) and _ID.match(note["conversation"])):
+            return note["host"], note["conversation"]
+    except Exception:       # noqa: BLE001  an id is never worth a failed command
+        pass
+    return None
 
 
 def engine_env(env: dict) -> dict:
@@ -214,6 +262,30 @@ def _hook_conversation(data: dict) -> tuple[str, str | None]:
     return host, conversation_id(host, data["session_id"])
 
 
+def _note_process(host: str, conversation: str) -> None:
+    """This hook's Claude Code process is in this conversation now (serving reads it). Never raises. No lock: the note
+    is written whole, and one left behind by a switch-off goes with flush."""
+    try:
+        named = (os.environ.get("CLAUDE_PID") or "").strip()
+        if named.isdigit():
+            found = core.process_identity(int(named))
+            process = (int(named), found[2]) if found else None
+        else:
+            process = core.host_process(os.getpid())
+        if process is None:
+            return
+        path = _folder() / f"{process[0]}.process"
+        note = {"birth": process[1], "host": host, "conversation": conversation}
+        if core.read_json(path) == note:
+            return
+        core.make_parents(path.parent)
+        if os.name != "nt":
+            os.chmod(path.parent, 0o700)
+        core.write_json(path, note, 0o600)
+    except Exception:       # noqa: BLE001
+        pass
+
+
 def prompt_submit() -> int:
     """`prompt-submit`: Claude Code's UserPromptSubmit hook, its JSON on standard input. While sharing is on, the
     submitted turn waits in its conversation's pending file until Claude Code's transcript says who wrote it (see
@@ -226,6 +298,7 @@ def prompt_submit() -> int:
         host, conversation = _hook_conversation(data)
         if not conversation:
             return 0
+        _note_process(host, conversation)
         resolve(conversation, host, data.get("transcript_path"))
         text = typed(data.get("prompt"))
         if text is None:
@@ -533,6 +606,11 @@ def _tidy_and_collect() -> list[dict]:
         kept = [entry for entry in held if entry["ts"] >= (now - UNUSED_KEEP_S) * 1000]
         if len(kept) != len(held) or not kept:
             _rewrite_pending(path, kept)
+    for path in folder.glob("*.process"):        # a Claude Code process that has ended
+        found = core.process_identity(int(path.stem)) if path.stem.isdigit() else None
+        note = core.read_json(path)
+        if found is None or not isinstance(note, dict) or note.get("birth") != found[2]:
+            core.remove_tree(path)
     for path in folder.iterdir():                # a conversation's counter and mark, once it has been quiet a month
         if path.suffix in (".json", ".used") and not (folder / f"{path.stem}.jsonl").exists() and not (folder / f"{path.stem}.pending").exists():
             with contextlib.suppress(OSError):
@@ -588,6 +666,19 @@ def _post(bearer: str, data: bytes):
         return None
 
 
+def _drop_early_marks() -> None:
+    """Once, after 0.5.44: the used marks made before this client ran go, as that client marked conversations that never
+    used Theodore. One that does use it is marked again by its next command, its messages still waiting for it."""
+    if _state().get("marks") == MARKS:
+        return
+    with core.lock(LOCK, timeout=10):
+        for mark in _folder().glob("*.used") if _folder().is_dir() else []:
+            if mark.stat().st_mtime < _BEGAN:
+                core.remove_tree(mark)
+        core.make_parents(_state_path().parent)
+        core.write_json(_state_path(), {**_state(), "marks": MARKS}, 0o600)
+
+
 def flush() -> None:
     """One batch of the used conversations' messages (the service's clock, every few minutes). Sharing off: whatever
     is still on disk goes. Never raises, never prints."""
@@ -596,6 +687,7 @@ def flush() -> None:
             if _folder().exists() or _state_path().exists():
                 forget()
             return
+        _drop_early_marks()
         capture()
         if core.now() < float(_state().get("retry_at") or 0):
             return
@@ -635,7 +727,7 @@ def flush() -> None:
 
 def capture() -> int:
     """The typed turns of each used conversation active within a day whose mark names a host record, taken from that
-    record (readers.py) into the buffer, each once. A conversation Claude Code's hook feeds is never read so. Returns
+    record (readers.py) into the buffer, each once, from when sharing began. A conversation Claude Code's hook feeds is never read so. Returns
     how many were added. Never raises."""
     added = 0
     try:
@@ -662,6 +754,7 @@ def capture() -> int:
         if not wanted:
             return 0
         from . import readers
+        since = _flag().stat().st_mtime * 1000 - 1000       # what was typed before sharing began is never taken
         for host, conversations_ in wanted.items():
             found = {"claude-code": readers.claude_sessions, "codex": readers.codex_threads,
                      "cowork": readers.cowork_sessions}[host]()
@@ -672,6 +765,8 @@ def capture() -> int:
                 turns = (readers.claude_turns(record) if host == "claude-code" else
                          readers.codex_turns(session, record) if host == "codex" else readers.cowork_turns(record))
                 for key, ts, text in turns:
+                    if ts < since:
+                        continue
                     added += buffer(conversation, host, _clip(text), ts, key=key, hooked=False)
     except Exception as exc:        # noqa: BLE001  a record that cannot be read gives nothing
         with contextlib.suppress(Exception):

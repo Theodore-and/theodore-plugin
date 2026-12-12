@@ -794,6 +794,7 @@ class _LocalClient:
 
     def __init__(self, deliver):
         self.deliver = deliver
+        self.pid = os.getpid()
         self.session_id = f"local-{os.getpid()}"
 
     def send(self, frame: dict) -> None:

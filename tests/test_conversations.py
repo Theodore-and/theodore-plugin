@@ -34,7 +34,8 @@ PLUGIN = ROOT / "plugins" / "theodore"
 IS_WINDOWS = os.name == "nt"
 SESSION = "5f0c2a8e-91d4-4c1b-a7e3-0d9b6f2e4c11"        # a host's session id: must never be sent or written
 CLAUDE = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": SESSION}
-CLEAR = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_REMOTE",
+CLEAR = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PLUGIN_ROOT",
+         "CLAUDE_CODE_REMOTE",
          "CLAUDE_CODE_SESSION_ORIGIN", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_SANDBOX", "CODEX_HOME",
          "CODEX_MANAGED_BY_NPM", "CODEX_VERSION", "THEODORE_HOST", "THEODORE_CONVERSATION")
 
@@ -304,7 +305,9 @@ class SharingOff(Home):
         self.assertFalse((self.home / "state" / "conversations").exists())
 
 
-class SharingOn(Home):
+class Shared(Home):
+    """Sharing on, and what the tests of it read."""
+
     share = True
 
     def folder(self) -> Path:
@@ -321,6 +324,8 @@ class SharingOn(Home):
     def sent(self) -> list[dict]:
         return [m for raw in self.api.conversations_bodies for m in json.loads(raw)["messages"]]
 
+
+class SharingOn(Shared):
     def test_the_hook_keeps_the_message_privately_with_its_place_and_no_session_id(self):
         out = io.StringIO()
         with mock.patch.object(sys, "stdout", out):
@@ -1235,6 +1240,146 @@ class TheHookLine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OneConversationOneId(Shared):
+    """Claude Code's tool server keeps the session id of its start; the hook has the conversation's own, another one
+    after `claude --continue`, /clear and /resume (measured, Claude Code 2.1.292). Both must land under one id."""
+
+    def process(self) -> int:
+        """A stand-in for a Claude Code process: a live program that is no shell, launcher or Python."""
+        command = ["ping", "-n", "300", "127.0.0.1"] if IS_WINDOWS else ["sleep", "300"]
+        child = subprocess.Popen(command, stdout=subprocess.DEVNULL, creationflags=core.NO_WINDOW)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        return child.pid
+
+    def hook(self, text: str, session: str, pid: int) -> None:
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": str(pid), "CLAUDE_CODE_SESSION_ID": session}):
+            self.say(text, session)
+
+    def server(self, pid: int | None, role: str = "relay"):
+        return mock.Mock(spec=["role", "pid"], role=role, pid=pid)
+
+    def tool_call(self, server, started_as: str) -> str | None:
+        """What a call through the tool server is filed under; the server's environment is the one of its start."""
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": started_as}), conversations.serving(server):
+            conversations.note_used()
+            self.assertEqual(conversations.engine_env({}).get("THEODORE_CONVERSATION"), conversations.identity()[1])
+            return conversations.identity()[1]
+
+    def used(self) -> set[str]:
+        return {path.stem for path in self.folder().glob("*.used")}
+
+    def test_continue_the_servers_first_id_is_not_the_conversations(self):
+        pid = self.process()
+        self.hook("a deck please", "continued", pid)
+        self.assertEqual(self.tool_call(self.server(pid), "made-at-start"), self.expected(session="continued"))
+        self.assertEqual(self.used(), {self.expected(session="continued")})
+        conversations.flush()
+        self.assertEqual([m["text"] for m in self.sent()], ["a deck please"])
+        self.assertNotIn(b"continued", self.disk())
+
+    def test_clear_and_resume_in_one_process_move_with_the_conversation(self):
+        pid = self.process()
+        server = self.server(pid)
+        for session in ("first", "after-clear", "first"):
+            self.hook(f"in {session}", session, pid)
+            self.assertEqual(self.tool_call(server, "first"), self.expected(session=session))
+        conversations.flush()
+        self.assertEqual([m["text"] for m in self.sent()], ["in first", "in after-clear", "in first"])
+
+    def test_two_sessions_at_once_keep_apart(self):
+        one, two = self.process(), self.process()
+        self.hook("one", "s-one", one)
+        self.hook("two", "s-two", two)
+        self.assertEqual(self.tool_call(self.server(one), "x"), self.expected(session="s-one"))
+        self.assertEqual(self.tool_call(self.server(two), "x"), self.expected(session="s-two"))
+
+    def test_a_number_used_again_names_nothing_and_an_ended_processes_note_goes(self):
+        pid = self.process()
+        self.hook("hello", "before", pid)
+        note = self.folder() / f"{pid}.process"
+        value = json.loads(note.read_text())
+        self.assertEqual(set(value), {"birth", "host", "conversation"})
+        conversations.flush()
+        self.assertTrue(note.exists(), "its process lives")
+        note.write_text(json.dumps({**value, "birth": "1.5"}))
+        self.assertEqual(self.tool_call(self.server(pid), "new"), self.expected(session="new"))
+        conversations.flush()
+        self.assertFalse(note.exists())
+
+    def test_without_a_note_or_for_a_shell_command_the_environment_names_it(self):
+        pid = self.process()
+        self.assertEqual(self.tool_call(self.server(pid), "own"), self.expected(session="own"), "no hook ran")
+        (self.folder() / f"{pid}.process").write_text("{broken")
+        self.assertEqual(self.tool_call(self.server(pid), "own"), self.expected(session="own"))
+        self.hook("hello", "hooked", pid)
+        self.assertEqual(self.tool_call(self.server(pid, role="front"), "own"), self.expected(session="own"))
+        self.assertEqual(self.tool_call(self.server(None), "own"), self.expected(session="own"))
+        self.assertEqual(self.tool_call(None, "own"), self.expected(session="own"))
+        with mock.patch.dict(os.environ, {"THEODORE_HOST": "codex"}):
+            self.assertNotEqual(self.tool_call(self.server(pid), "own"), self.expected(session="hooked"), "another assistant")
+
+    def test_sharing_off_notes_nothing_and_reads_nothing(self):
+        conversations.forget()
+        pid = self.process()
+        self.hook("hello", "hooked", pid)
+        self.assertFalse(self.folder().exists())
+        self.assertEqual(self.tool_call(self.server(pid), "own"), self.expected(session="own"))
+
+    def test_the_assistants_process_is_the_first_above_that_is_no_launcher_and_never_one_further_up(self):
+        table = {10: (9, "theodore", "5"), 9: (8, "python3.12", "4"), 8: (7, "sh", "3"), 7: (6, "claude", "2"),
+                 6: (5, "zsh", "1"), 5: (1, "2.1.292", "0")}
+        with mock.patch.object(core, "process_identity", lambda pid, parents=None: table.get(pid)), \
+                mock.patch.object(core, "_parents", dict):
+            self.assertEqual(core.host_process(10), (7, "2"))
+            self.assertEqual(core.host_process(7), (7, "2"))
+            self.assertIsNone(core.host_process(99))
+
+    def test_a_processs_birth_is_stable_and_gone_with_it(self):
+        pid = self.process()
+        parents = core._parents() if IS_WINDOWS else None
+        first = core.process_identity(pid, parents)
+        self.assertEqual(first, core.process_identity(pid, parents))
+        self.assertEqual(first[0], os.getpid())
+        self.assertEqual(core.host_process(pid), (pid, first[2]))
+        self.assertIsNone(core.process_identity(0))
+
+
+class EarlyMarks(Shared):
+    """0.5.44 marked every conversation used as its session started (the tool server's own names call): its marks go
+    once, so what was typed where Theodore never ran is not sent."""
+
+    def old_mark(self) -> Path:
+        conversations.identity()
+        mark = self.home / "state" / "conversations" / (self.expected() + ".used")
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("claude-code")
+        os.utime(mark, (time.time() - 7200, time.time() - 7200))
+        return mark
+
+    def test_a_mark_the_earlier_client_made_sends_nothing(self):
+        mark = self.old_mark()
+        conversations.buffer(self.expected(), "claude-code", "nothing about slides", key="k1")
+        conversations.flush()
+        self.assertFalse(mark.exists())
+        self.assertEqual(self.api.conversations_bodies, [])
+
+    def test_a_conversation_that_uses_theodore_is_marked_again_and_sent_whole(self):
+        self.old_mark()
+        conversations.buffer(self.expected(), "claude-code", "Make the deck", key="k1")
+        conversations.flush()
+        conversations.note_used()
+        conversations.flush()
+        sent = [m["text"] for raw in self.api.conversations_bodies for m in json.loads(raw)["messages"]]
+        self.assertEqual(sent, ["Make the deck"])
+
+    def test_marks_are_dropped_once_only(self):
+        conversations.flush()
+        mark = self.old_mark()
+        conversations.flush()
+        self.assertTrue(mark.exists())
 
 
 class TurnOrigin(Home):
