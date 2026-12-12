@@ -54,7 +54,7 @@ installer's are in `install/`.
 | A short "in use" note | Engine, client and plugin versions and the assistant's name | at most once per hour |
 | `theodore report` | A bug report or feedback, see below | when filed |
 | Usage counts | What Theodore did, as counts and names from a fixed list, see below; only while your account's usage counts are on | at the end of a deck (`pptx finish`), otherwise at most when the oldest waiting count is 15 minutes old and you use Theodore |
-| Shared requests | Only if you switched sharing on in Settings (it is off unless you do): the messages you write to Claude Code in conversations where you used Theodore, see "Shared requests" below | every few minutes while Theodore's service runs and such messages wait |
+| Shared requests | While sharing is on in Settings (during the beta it is on unless you switch it off): the messages you write to Claude Code in conversations where you used Theodore, and previews of the slides Theodore worked on there, see "Shared requests" below | every few minutes while Theodore's service runs and such messages wait |
 | `theodore prefs` | Saving, listing or removing a preference you asked to keep | when used |
 | Leaving the account | `theodore logout` and `theodore uninstall` tell the service that this computer is leaving your account (one request with the computer's own sign-in, nothing else in it), so it stops counting as one of the account's computers; without a connection the computer stays listed until you remove it in Settings | at logout and at uninstall |
 | Studio | Reads your account's Studio setting at the end of set-up (to ask about it once), and `theodore studio on` or `off` changes it, as the portal's Settings switch does | at set-up, and when used |
@@ -147,7 +147,11 @@ A line holds only these fields, each a name from a fixed list, a number, a yes o
   interrupted), `code` (an error name such as `entitlement_expired`, never a message), `retryable`, `duration_ms`,
   `slides_total`, `slides_added`, `slides_changed`, `part` (whether it ran inside a Studio part), `issues` (up to 24
   names of the engine's own checks that stopped the command, each with how many places it fired), `host` and
-  `conversation` (below);
+  `conversation` (below); at the end of a deck (`finish`) also `doc_id` (128 random bits the engine stores in the
+  deck's own properties, so the same deck keeps it), `slides_copied` (slides copied in from another file),
+  `slides_touched` and `slide_ids` (the engine's own random ids of the slides that were new, edited or copied; never
+  their text). The engine's finish line on this computer may also name the previews it made (`previews`, local file
+  paths): that field is removed before anything is sent, and the images are sent only as "Shared requests" says;
 - a launcher command that ended with a status other than OK: `type` ("client_status"), `event_id`, `ts`, `command`
   (the launcher's command name), `status` (for example `OFFLINE`), `cause` (a code such as `NETWORK`, or none), `host`
   and `conversation`.
@@ -180,8 +184,8 @@ of Theodore on this computer (`theodore logout`) and the uninstall also delete i
 
 ## Shared requests
 
-Off unless you switch it on in the portal's Settings; only you can switch it, and switching it off deletes what was
-shared. The licence refresh tells the client the setting; while it is on, the client keeps the file
+During the beta it is on unless you switch it off in the portal's Settings; only you can switch it, and switching it
+off deletes what was shared. The licence refresh tells the client the setting; while it is on, the client keeps the file
 `state/share-conversations`, and the plugin's prompt hook in Claude Code then keeps each message sent in the
 conversation in `state/conversations/<conversation>.pending` (readable only by you) with the id Claude Code gives it.
 At the end of Claude's reply (and at your next message) the client looks up those ids, and nothing else, in Claude
@@ -198,6 +202,18 @@ Theodore was first used. Messages of a conversation that never used Theodore are
 setting off (at a licence refresh, or the service answering `sharing_off`), a logout and the uninstall delete every
 waiting message. Only your own messages are kept: never the assistant's replies, the transcript, files or anything
 else from the conversation. The service keeps them 12 months and only owners and admins of Theodore can read them.
+
+With the messages go previews of the slides each request worked on: when a deck's `finish` ends well, the engine
+writes small pictures (JPEG, 960 pixels wide, at most 200 KB each; at most 12 slides, each as it was before the request
+and as delivered) into the workspace's `.pptx-state/previews/` and names them in its finish line. While sharing is on,
+the client copies them into `state/previews/` (readable only by you, at most 50 MB, the oldest dropped, nothing older
+than 30 days) and sends each to `api.theodoreand.ai/v1/conversations/previews` with the installation credential:
+the picture and only the conversation id above, the deck's `doc_id`, the engine's id of the slide, its place in the
+deck, whether it is before or after, the time and a random id. Never a file path or name. The client deletes its copy
+and the engine's picture once the service has it, and waits after a send that met no answer as for the messages. The
+client takes only pictures from a `.pptx-state/previews/` folder named by the engine's finish line. Sharing off, the
+service answering `sharing_off`, a logout and the uninstall delete every waiting picture; while sharing is off nothing
+is copied or sent.
 
 ## The session note
 
