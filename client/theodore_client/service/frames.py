@@ -41,7 +41,7 @@ class Channel:
     """Frames over a byte stream. `read()` returns the next frame, or None at the end of the stream."""
 
     def __init__(self, stream, *, writer=None, name: str = ""):
-        self._in = stream
+        self._in = self.stream = stream
         self._out = writer if writer is not None else stream
         self._lock = threading.Lock()          # one whole frame at a time
         self._close_lock = threading.Lock()    # never the write lock: a send blocked on a full pipe must not hold a close

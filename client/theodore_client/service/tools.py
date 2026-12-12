@@ -66,9 +66,12 @@ def run(service, call) -> tuple[int, list]:
                               tool=call.tool, progress=call.set_phase, cancelled=call.cancelled, call=call,
                               proxy=context.proxy_layer(getattr(call, "proxy", None)))
     core.begin_call()                   # this thread learns refusals afresh (core.scope_refusals_per_thread)
-    with context.entered(ctx), core.read_only_scope(core.read_only_tool(call.tool, call.args, call.params)):
-        if call.tool != "theodore" or list(call.args)[:1] in (["guide"], ["specimen"], ["skill"], ["search"]):
-            from .. import conversations
+    from .. import conversations
+    with context.entered(ctx), core.read_only_scope(core.read_only_tool(call.tool, call.args, call.params)), \
+            conversations.serving(getattr(call, "client", None)):
+        # Never for the names the tool server asks for itself at every session's start: that is nobody using Theodore.
+        asked = not (call.tool == "list" and call.client_role == "relay" and (call.params or {}).get("form") == "tools")
+        if asked and (call.tool != "theodore" or list(call.args)[:1] in (["guide"], ["specimen"], ["skill"], ["search"])):
             conversations.note_used()       # Theodore ran in this conversation (only while its requests are shared)
         handler = HANDLERS[call.tool]
         try:

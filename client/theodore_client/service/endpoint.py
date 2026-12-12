@@ -742,6 +742,21 @@ def _pipe_server_pid(handle: int):
     return None
 
 
+def peer_pid(stream) -> int | None:
+    """The process at the other end of an accepted pipe (GetNamedPipeClientProcessId); None for a socket."""
+    if not isinstance(stream, PipeConn):
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        pid = wintypes.ULONG()
+        if ctypes.windll.kernel32.GetNamedPipeClientProcessId(wintypes.HANDLE(stream._handle), ctypes.byref(pid)):  # noqa: SLF001
+            return int(pid.value) or None
+    except Exception:       # noqa: BLE001
+        return None
+    return None
+
+
 class PipeListener:
     kind = "pipe"
     hello_timeout = HELLO_TIMEOUT_S

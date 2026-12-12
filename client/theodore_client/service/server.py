@@ -376,7 +376,9 @@ class Service:
         session = hello.get("session") if isinstance(hello.get("session"), dict) else {}
         client.session_id = str(session.get("id") or "")[:128] or f"{client.role}-{secrets.token_hex(6)}"
         client.host = str(session.get("host") or "unknown")
-        client.pid = session.get("pid")
+        # The host's process or one under it. The Windows front does not know its parent: its own number, from the pipe.
+        pid = session.get("pid")
+        client.pid = pid if type(pid) is int else endpoint.peer_pid(client.channel.stream)
         cwd = session.get("cwd")
         client.cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else None
         client.plugin_root = hello.get("plugin_root") if isinstance(hello.get("plugin_root"), str) else None
