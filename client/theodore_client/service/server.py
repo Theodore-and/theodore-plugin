@@ -331,6 +331,8 @@ class Service:
             self.router.client_gone(client)
             if client.role == "relay":
                 self.sessions.detach(client)
+                if self.timers is not None and not self.sessions.relays():
+                    self.timers.sessions_closed()
             channel.close()
 
     def _watch_hello(self, stream, channel: frames.Channel, read: threading.Event) -> None:
