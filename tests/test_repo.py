@@ -773,6 +773,16 @@ class HostLimits(unittest.TestCase):
             self.assertEqual(answer, {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                                               "permissionDecisionReason": "a tool of the Theodore plugin"}}, shell[0])
 
+    def test_a_failed_permission_hook_never_blocks_the_tool(self):
+        """TR-A1XPTE (Windows, 0.5.43): Git Bash could not be found, the bash-pinned workspace hook could not start, and
+        Claude Code, which on Windows without Git Bash counts a PreToolUse hook's failure as its verdict unless the hook
+        sets onFailure, blocked every Read, Write and Edit of the deck's files. These hooks only allow a call without a
+        prompt: when one fails (no Git Bash, a timeout), the call goes on to the normal permission flow."""
+        entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        for entry in entries:
+            for hook in entry["hooks"]:
+                self.assertEqual(hook.get("onFailure"), "continue", entry["matcher"])
+
     def test_skill_hook_command_only_sources_a_file_inside_the_plugin(self):
         entries = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
         entry = entries[1]
@@ -781,7 +791,7 @@ class HostLimits(unittest.TestCase):
         # command contains no other variable, substitution, wildcard or inline program.
         self.assertEqual(entry["hooks"], [{
             "type": "command", "command": '. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use"; exit 0',
-            "shell": "bash", "timeout": 5,
+            "shell": "bash", "timeout": 5, "onFailure": "continue",
         }])
 
     def test_workspace_hooks_filter_each_file_tool_before_starting_bash(self):
@@ -790,7 +800,7 @@ class HostLimits(unittest.TestCase):
             {"matcher": f"^{tool}$", "hooks": [{
                 "type": "command", "if": f"{tool}({path})",
                 "command": '. "${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use" workspace; exit 0',
-                "shell": "bash", "timeout": 5,
+                "shell": "bash", "timeout": 5, "onFailure": "continue",
             }]}
             for path in ("~/.theodore/work/**", "//**/.theodore/workspaces/**")
             for tool in ("Edit", "Write", "Read")

@@ -47,7 +47,8 @@
           {
             "type": "command",
             "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"permissionDecisionReason\":\"a tool of the Theodore plugin\"}}'",
-            "timeout": 5
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -58,7 +59,8 @@
             "type": "command",
             "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\"; exit 0",
             "shell": "bash",
-            "timeout": 5
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -70,7 +72,8 @@
             "if": "Edit(~/.theodore/work/**)",
             "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
             "shell": "bash",
-            "timeout": 5
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -82,7 +85,8 @@
             "if": "Write(~/.theodore/work/**)",
             "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
             "shell": "bash",
-            "timeout": 5
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -94,7 +98,8 @@
             "if": "Read(~/.theodore/work/**)",
             "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
             "shell": "bash",
-            "timeout": 5
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -106,7 +111,8 @@
             "if": "Edit(//**/.theodore/workspaces/**)",
             "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
             "shell": "bash",
-            "timeout": 5
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -118,7 +124,8 @@
             "if": "Write(//**/.theodore/workspaces/**)",
             "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
             "shell": "bash",
-            "timeout": 5
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       },
@@ -130,7 +137,8 @@
             "if": "Read(//**/.theodore/workspaces/**)",
             "command": ". \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-use\" workspace; exit 0",
             "shell": "bash",
-            "timeout": 5
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       }
