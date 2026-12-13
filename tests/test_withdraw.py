@@ -451,6 +451,47 @@ class LateAnswers(ClientCase):
         forget.assert_not_called()
         self.assertEqual(sent, [self.old["installation_secret"], self.assertNewSignInKept()])
 
+    def test_an_item_refused_for_the_old_sign_in_is_asked_again_for_the_new_one(self):
+        """A batch is answered whole, its items each with a status: a 403 in it is the account's it was sent for."""
+        from theodore_client import api
+        from theodore_client.service import texts
+        store = texts.Texts(pool=api.KeptAlive())
+        self.addCleanup(store.pool.close)
+        real, sent = store._read_batch, []                                                               # noqa: SLF001
+
+        def read(*args):
+            got = real(*args)
+            sent.append(1)
+            if len(sent) == 1:
+                self.sign_in_again()
+                return [texts.Got(403, None, None, code="entitlement_inactive") for _item in got]
+            return got
+        with mock.patch.object(store, "_read_batch", read), mock.patch.object(store, "forget") as forget:
+            got = store.fetch([texts.Item("section", "deck-design", "", "lead", "launcher")], "guide deck-design")
+        self.assertEqual([answer.status for answer in got], [200])
+        forget.assert_not_called()
+        self.assertNewSignInKept()
+
+    def test_a_key_made_for_the_old_sign_in_never_brings_its_credential_back(self):
+        from theodore_client import account, credentials, device
+        real = device.new_private_key
+        for meanwhile, act in (("signed in again", self.sign_in_again), ("signed out", account.logout)):
+            with self.subTest(meanwhile=meanwhile):
+                bare = {k: v for k, v in credentials.load().items() if k != "device_key"}
+                calls = []
+
+                def slow():
+                    calls.append(1)
+                    if len(calls) == 1:         # the new sign-in makes its own key
+                        act()
+                    return real()
+                with mock.patch.object(device, "new_private_key", slow):
+                    self.assertEqual(device.ensure_key(bare), bare)
+                if act is account.logout:
+                    self.assertIsNone(credentials.load())
+                else:
+                    self.assertNewSignInKept()
+
     def test_a_real_revocation_still_ends_the_sign_in_from_every_place(self):
         from theodore_client import account, api, commands, core, credentials
         from theodore_client.service import texts
