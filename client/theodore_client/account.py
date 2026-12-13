@@ -11,7 +11,7 @@ import sys
 import time
 
 from . import __version__, core, credentials
-from .contract import (ACTIVATION_CODE_PATTERN, CLOUD_PASS_PATTERN, DELETE_CREDENTIAL_ON, DELETE_TOKEN_ON, DEVICE_CLIENT_ID,
+from .contract import (ACTIVATION_CODE_PATTERN, CLOUD_PASS_PATTERN, DELETE_CREDENTIAL_ON, DEVICE_CLIENT_ID,
                        ENTITLEMENT_AUD, ENTITLEMENT_ENV, ENTITLEMENT_FILE_KEY)
 from .core import Status, quoted_launcher
 
@@ -85,11 +85,18 @@ def stored_token() -> tuple[str | None, dict]:
     return (token, decode_claims(token)) if token else (None, {})
 
 
-def save_token(token: str, release: dict | None = None, auto_reports: bool | None = None, asked_at: float | None = None) -> None:
+def save_token(token: str, release: dict | None = None, auto_reports: bool | None = None, asked_at: float | None = None,
+               bearer: str | None = None) -> bool:
     """Store the token. What is known about automatic reports is kept with it: the server's answer when it gives
     one, otherwise what was known before. Read and written under the `entitlement` lock; an "on" from a refresh asked
-    at `asked_at` never replaces an "off" recorded after that moment (a refusal another process learned meanwhile)."""
+    at `asked_at` never replaces an "off" recorded after that moment (a refusal another process learned meanwhile).
+    `bearer`: the credential a refresh was asked with. False, and nothing stored, when this computer holds another one
+    by now, or none. Asked under the lock: a sign-in stores its credential first and its licence here after, so either
+    it is seen, or its licence is written after this one."""
     with core.lock("entitlement", timeout=30):
+        if bearer is not None and not api.holds(bearer):
+            core.log("licence of a credential this computer no longer holds (signed out or in again meanwhile): not stored")
+            return False
         old = core.read_json(_token_path())
         known = old.get("auto_reports") if isinstance(old.get("auto_reports"), dict) else None
         record = {ENTITLEMENT_FILE_KEY: token, "saved_at": int(time.time())}
@@ -103,6 +110,7 @@ def save_token(token: str, release: dict | None = None, auto_reports: bool | Non
         core.write_json(_token_path(), record, 0o600)
     from . import withdraw
     withdraw.access_back()          # a licence again: what was removed when access ended downloads again
+    return True
 
 
 AGENT_REPORTS_FEATURE = "agent-reports"
@@ -222,11 +230,13 @@ def import_pending_activation() -> None:
 
 
 def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: bool = False,
-            learn_refusals: bool = True) -> dict:
+            learn_refusals: bool = True, again: bool = True) -> dict:
     """POST /v1/licence/refresh. Saves the new token. Raises ApiError / NetworkError to the caller. `nudge_updates`:
     when the channel moved, the next guide checks the manifest at once (off for the refresh made only to learn the
     usage switch, which must not change when updates are looked for). `learn_refusals=False` leaves the local sign-in
-    in place for a subsequent release request, even when the refresh is refused."""
+    in place for a subsequent release request, even when the refresh is refused. When the person signed out and in again
+    while it was on its way (a sign-in's detached check, slow), the answer is the old sign-in's: nothing of it is kept,
+    and it is asked once more (`again`) for the new one, whose own check did not start while this one ran."""
     cred = credentials.load()
     if not cred:
         raise api.sign_in_required()
@@ -245,13 +255,9 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
     except api.ApiError as error:
         if not error.well_formed:
             raise
-        if not learn_refusals or error.code == "device_proof_required":
-            raise                   # the proof could not be made this time (no nonce): the licence stays until it expires
-        if error.code in DELETE_TOKEN_ON or error.http_status in (401, 403):
-            delete_token()
-        if error.code in DELETE_CREDENTIAL_ON:
-            credentials.delete()
-        raise
+        if learn_refusals and again and error.http_status in (401, 403) and api.replaced(cred["installation_secret"]):
+            return refresh(timeout, nudge_updates=nudge_updates, unless_gone=unless_gone, again=False)
+        raise                       # what a refusal deletes is gone by now (api._signed_out)
     if unless_gone and _state_gone():
         return answer       # a detached refresh whose folder was uninstalled while it waited: it writes nothing
     token = answer.get("entitlement_token")
@@ -261,7 +267,11 @@ def refresh(timeout: float = 20.0, *, nudge_updates: bool = True, unless_gone: b
     switch = answer.get("auto_report_enabled", release.get("auto_report_enabled"))
     core.register_secret(token)
     try:
-        save_token(token, release, switch if isinstance(switch, bool) else None, asked_at)
+        if not save_token(token, release, switch if isinstance(switch, bool) else None, asked_at, cred["installation_secret"]):
+            if again and api.replaced(cred["installation_secret"]):
+                return refresh(timeout, nudge_updates=nudge_updates, unless_gone=unless_gone, learn_refusals=learn_refusals,
+                               again=False)
+            return answer           # signed out meanwhile: none of its switches is kept either
     except OSError as exc:
         if not core.read_only_state_error(exc):
             raise

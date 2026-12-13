@@ -273,30 +273,32 @@ class Texts:
     # --- one request ---------------------------------------------------------------------------------------------------
 
     def _refused(self, error: api.ApiError, what: str) -> Status:
-        """A refusal of the service as the status the assistant acts on (commands._api's rules); every held body goes."""
+        """A refusal of the service as the status the assistant acts on (commands._api's rules); every held body goes.
+        The credential and licence it ends are deleted by now (api._signed_out). A refusal of an earlier sign-in never
+        comes here: _send asks again with the one stored now, and what is held stays, since no held body is served
+        before the service confirms it for that sign-in (a conditional request)."""
         if not error.well_formed:
             return api.status_from(error, what)
         self.forget(refused=error.code in ("installation_revoked", "unauthenticated", "account_suspended", "entitlement_inactive",
                                            "device_proof_invalid"))
         if error.code in ("installation_revoked", "unauthenticated"):
-            credentials.delete()
-            account.delete_token()
             return account.login_start("this device was signed out; it needs to sign in again.")
-        if error.http_status in (401, 403) and error.code != "auto_reports_disabled":
-            account.delete_token()
         return api.status_from(error, what)
 
     def _send(self, method: str, url: str, what: str, *, body=None, headers: dict | None = None, limit: int | None = None,
               passing: tuple[str, ...] = (), statuses: tuple[int, ...] = (), again: bool | None = None, redirects: bool = True,
-              seconds: float = REQUEST_SECONDS):
+              seconds: float = REQUEST_SECONDS, retry: bool = True, sent: list[str] | None = None):
         """One authenticated request on the pool. A network failure is today's OFFLINE status; a refusal its status
         (after which nothing held is served); an error whose code is in `passing`, or whose HTTP status is in
         `statuses`, is raised as ApiError for the caller."""
         with self._counting:                       # a call's batches go at once (fetch)
             self.requests += 1
         self._last_request = time.monotonic()
+        bearer = self._credential()
+        if sent is not None:
+            sent.append(bearer)
         try:
-            return self.pool.request(method, url, bearer=self._credential(), body=body, headers=headers, limit=limit,
+            return self.pool.request(method, url, bearer=bearer, body=body, headers=headers, limit=limit,
                                      again=again, redirects=redirects, timeout=_timeout(seconds))
         except api.NetworkError as error:
             raise api.offline(error, what) from None
@@ -305,6 +307,9 @@ class Texts:
                 raise
             if error.http_status >= 500:
                 raise api.status_from(error, what) from None     # the service failed, it refused nothing: held bodies stay
+            if retry and error.well_formed and error.http_status in (401, 403) and api.replaced(bearer):
+                return self._send(method, url, what, body=body, headers=headers, limit=limit, passing=passing, statuses=statuses,
+                                  again=again, redirects=redirects, seconds=seconds, retry=False, sent=sent)
             raise self._refused(error, what) from None
 
     def fetch(self, items: list[Item], what: str) -> list[Got]:
@@ -334,32 +339,39 @@ class Texts:
                 raise result
         return [got for result in results for got in result]
 
-    def _fetch_batch(self, items: list[Item], what: str) -> list[Got]:
+    def _fetch_batch(self, items: list[Item], what: str, retry: bool = True) -> list[Got]:
         """Items one batch holds: one request, conditional where a body is held (see fetch)."""
         held = {item: self._held.get(item.key) for item in items}
         if time.monotonic() >= self._single_until:
+            sent: list[str] = []
             try:
-                got = self._batch(items, held, what)
+                got = self._batch(items, held, what, sent)
             except api.ApiError as error:           # a service without the route: its 404 or 405, never an item's
                 core.log(f"texts: the service has no batch route ({error.http_status}); single routes for {SINGLE_ROUTES_SECONDS:g} s")
                 self._single_until = time.monotonic() + SINGLE_ROUTES_SECONDS
             else:
-                return self._settled(items, got, what)
+                bearer = sent[-1] if sent else None
+                if retry and bearer and any(answer.status == 403 for answer in got) and api.replaced(bearer):
+                    return self._fetch_batch(items, what, retry=False)      # an earlier sign-in's, as in _send
+                return self._settled(items, got, what, bearer)
         return self._settled(items, self._single(items, held, what), what)
 
-    def _settled(self, items: list[Item], got: list[Got], what: str) -> list[Got]:
-        """After a successful request: refused items raise as the single routes' refusals would; nothing else."""
+    def _settled(self, items: list[Item], got: list[Got], what: str, bearer: str | None = None) -> list[Got]:
+        """After a successful request: refused items raise as the single routes' refusals would; nothing else. `bearer`:
+        the credential a batch was sent with; a refusal of one no longer stored here deletes nothing."""
         if core.refused():
             raise api.sign_in_required()
         for item, answer in zip(items, got):
             if answer.status == 403:
                 error = api.ApiError(403, answer.code or "entitlement_inactive", f"{item.skill} is not in this account's plan",
                                      well_formed=True)
-                api._signed_out(403, error.code, api.url_for("guide_batch"), True)
+                if api._still_held(bearer):
+                    api._signed_out(403, error.code, api.url_for("guide_batch"), True)
                 raise self._refused(error, f"guide {item.skill}")
         return got
 
-    def _batch(self, items: list[Item], held: dict, what: str) -> list[Got]:
+    def _batch(self, items: list[Item], held: dict, what: str, sent: list[str]) -> list[Got]:
+        """`sent` takes the credential each try was sent with, the answered one last."""
         body_items = []
         for number, item in enumerate(items):
             entry: dict = {"id": f"i{number}", "type": item.kind, "skill": item.skill}
@@ -378,7 +390,8 @@ class Texts:
             try:
                 _status, _headers, raw = self._send("POST", api.url_for("guide_batch"), what, body={"v": 1, "items": body_items},
                                                     headers={"Accept": "application/zip"}, limit=BATCH_ANSWER_MAX,
-                                                    statuses=(404, 405, 429) + (() if blipped else SERVER_BLIPS), again=True)
+                                                    statuses=(404, 405, 429) + (() if blipped else SERVER_BLIPS), again=True,
+                                                    sent=sent)
                 break
             except api.ApiError as error:
                 if error.http_status == 429:

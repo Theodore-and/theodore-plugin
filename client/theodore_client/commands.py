@@ -81,11 +81,13 @@ def _bearer() -> str:
     return cred["installation_secret"]
 
 
-def _api(route: str, what: str, *, passing: tuple[str, ...] = (), keep=None, **kwargs):
+def _api(route: str, what: str, *, passing: tuple[str, ...] = (), keep=None, again: bool = True, **kwargs):
     """One authenticated call; every refusal becomes its status, except the error codes in `passing`, and the errors
-    for which `keep(error)` is true (a network failure among them), which the caller answers itself."""
+    for which `keep(error)` is true (a network failure among them), which the caller answers itself. A refusal of an
+    earlier sign-in (signed out and in again meanwhile) is asked once more with the one stored now (`again`)."""
+    bearer = _bearer()
     try:
-        return api.call(route, bearer=_bearer(), **kwargs)
+        return api.call(route, bearer=bearer, **kwargs)
     except api.NetworkError as error:
         if keep is not None and keep(error):
             raise
@@ -95,12 +97,10 @@ def _api(route: str, what: str, *, passing: tuple[str, ...] = (), keep=None, **k
             raise
         if not error.well_formed:
             raise api.status_from(error, what) from None
-        if error.code in ("installation_revoked", "unauthenticated"):
-            credentials.delete()
-            account.delete_token()
+        if again and error.http_status in (401, 403) and api.replaced(bearer):
+            return _api(route, what, passing=passing, keep=keep, again=False, **kwargs)
+        if error.code in ("installation_revoked", "unauthenticated"):      # deleted by now (api._signed_out)
             raise account.login_start("this device was signed out; it needs to sign in again.") from None
-        if error.http_status in (401, 403) and error.code != "auto_reports_disabled":
-            account.delete_token()
         raise api.status_from(error, what) from None
 
 

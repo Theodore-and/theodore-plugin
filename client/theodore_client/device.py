@@ -276,11 +276,14 @@ def _unsupported() -> bool:
 
 def ensure_key(cred: dict) -> dict:
     """The credential with a device key: one is made and stored with it when it has none (an installation from before
-    0.3.9, or a fresh log in). Returns the credential unchanged when the key cannot be stored."""
+    0.3.9, or a fresh log in). Returns the credential unchanged when the key cannot be stored, or when the person signed
+    out (and perhaps in again) while it was made: storing it then would bring the earlier sign-in back."""
     if decode_key(cred.get("device_key")) is not None:
         return cred
-    from . import credentials
+    from . import api, credentials
     d = new_private_key()
+    if not api.holds(cred["installation_secret"]):
+        return cred
     if credentials.store(cred["installation_id"], cred["installation_secret"], device_key=encode_key(d)) is None:
         return cred
     stored = credentials.load() or {}
