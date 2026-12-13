@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.50
+
+- Behind a company proxy on Windows, set-up no longer depends on how many PowerShell modules the computer has.
+- The Windows installer stops at its time limit; it could run on for up to a minute.
+- Launcher generation 19.
+
 ## 0.5.49
 
 - Signing in again is no longer undone by a late answer to the sign-in before it.
