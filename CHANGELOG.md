@@ -9,6 +9,7 @@
   current, and the uninstall takes them back.
 - Set-up from a chat in the ChatGPT app finds the Codex inside the app.
 - ChatGPT and Codex show Theodore's icon, colour and links.
+- Launcher generation 18.
 
 ## 0.5.46
 
