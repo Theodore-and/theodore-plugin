@@ -179,7 +179,8 @@ def _host() -> str | None:
         return "codex"
     if os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
         return "claude-code"
-    return None
+    named = os.environ.get("THEODORE_HOST")         # a call through the plugin's tools: the host its relay named
+    return named if named in ("claude-code", "codex") else None
 
 
 def _new_session_needed(host: str | None, first_deck: bool = True) -> bool:

@@ -8,7 +8,7 @@ it (core.emit: the refusal block once refused, an automatic report when the stat
   engine chosen by its pins, the command run by a warm worker (or one-shot for an engine without one), its pictures
   attached for apply and render, the usage counts and reports sent in the background after finish.
 - theodore: the client's own commands, run in this process with their output captured (status, doctor, report,
-  prefs, studio, packs, update, version, whoami, login, usage, guide, specimen, skill, and stop).
+  prefs, style, studio, packs, update, version, whoami, login, usage, guide, specimen, skill, and stop).
 - guide, specimen, list: the texts (texts.Texts, lane D's): one authorised request per call, bodies in memory.
 - search, and specimen's sheet option: worked-slide search (worked.py), one authorised request per call, nothing on disk.
 - chat: the one tool of the Claude app's chat and of Codex (chat.py).
@@ -42,7 +42,7 @@ def shows_pictures(args: list[str]) -> bool:
 NAMES_WAIT_S = 1.2
 # The MCP `theodore` tool (an agent's call) runs these; a shell's command line (role front) runs every command but
 # those that set up, remove or replace this installation, which the front runs in a client of its own (lane C).
-THEODORE_COMMANDS = ("status", "doctor", "report", "prefs", "studio", "packs", "update", "version", "whoami", "login",
+THEODORE_COMMANDS = ("status", "doctor", "report", "prefs", "style", "studio", "packs", "update", "version", "whoami", "login",
                      "usage", "guide", "specimen", "skill", "stop", "wait", "help", "--help", "-h")
 SHELL_ONLY_HERE = ("uninstall", "setup", "python", "mcp", "service", "install-plugin", "__bootstrap", "pptx")
 KEEP_HELD_ON = ("OFFLINE", "RETRY")

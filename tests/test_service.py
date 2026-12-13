@@ -3138,6 +3138,21 @@ class ShellTexts(ServiceCase):
                          "every front reached the service")
 
 
+class StyleThroughTheTool(ServiceCase):
+    """The style notice asks for `theodore style`; an assistant with the plugin's tools calls it there, not in a shell."""
+
+    def test_the_questions_and_the_save_run_through_the_theodore_tool(self):
+        self.service()
+        relay, got = self.connect(role="relay")
+        asked = self.call(relay, got, "y1", ["style"], tool="theodore")
+        self.assertEqual(Collector.done(asked)["exit"], 0, Collector.stdout(asked))
+        self.assertIn("theodore-style-<key>", Collector.stdout(asked))
+        saved = self.call(relay, got, "y2", ["style", "save", "sharp", "flat", "any"], tool="theodore")
+        self.assertEqual(Collector.done(saved)["exit"], 0, Collector.stdout(saved))
+        self.assertEqual(len(self.api.preferences), 1)
+        self.assertIn("rounded corners and gradients", self.api.preferences[0]["text"])
+
+
 class Relay(ServiceCase):
     """`theodore mcp` against the real service: the plugin's tools and calls answered out of order."""
 
