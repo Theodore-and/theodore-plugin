@@ -1296,7 +1296,10 @@ class OneConversationOneId(Shared):
             self.hook(f"in {session}", session, pid)
             self.assertEqual(self.tool_call(server, "first"), self.expected(session=session))
         conversations.flush()
-        self.assertEqual([m["text"] for m in self.sent()], ["in first", "in after-clear", "in first"])
+        # each under its own conversation; no order between the two, whose messages can share a millisecond
+        self.assertEqual(sorted((m["conversation"], m["seq"], m["text"]) for m in self.sent()),
+                         sorted([(self.expected(session="first"), 0, "in first"), (self.expected(session="first"), 1, "in first"),
+                                 (self.expected(session="after-clear"), 0, "in after-clear")]))
 
     def test_two_sessions_at_once_keep_apart(self):
         one, two = self.process(), self.process()
