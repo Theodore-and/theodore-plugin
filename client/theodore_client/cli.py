@@ -35,7 +35,7 @@ HELP = """Theodore client commands (run through the launcher):
                                  (details of more than one line: put them in a UTF-8 file and pass --details-file; --details - reads standard input)
   prefs add "<text>" | list | remove <id>
   packs install <pack>|--all [--background]    packs status     tools install git [--background]
-  hosts register [--without-plugin] | unregister | settings [--apply | --remove] | add-window
+  hosts register [--without-plugin] | unregister | settings [--apply | --remove]
                                  (--without-plugin: only on the user's yes, where their company turned plugins off)
   activate --grant - | --grant-file F          uninstall
   usage [--show]                 where the usage counts stand; --show prints the next batch exactly as it would be sent
@@ -134,7 +134,7 @@ def _parser():
     su.add_argument("--background", action="store_true")
     su.add_argument("--wait", type=float, default=0.0)
     hs = sub.add_parser("hosts", add_help=False)
-    hs.add_argument("action", choices=("register", "unregister", "settings", "add-window"))
+    hs.add_argument("action", choices=("register", "unregister", "settings"))
     hs.add_argument("--apply", action="store_true")
     hs.add_argument("--remove", action="store_true")
     hs.add_argument("--local", action="store_true", help=argparse.SUPPRESS)

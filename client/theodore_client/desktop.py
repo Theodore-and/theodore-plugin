@@ -55,13 +55,11 @@ PLUGIN_APP_LINK = "claude://" + PLUGIN_LINK.removeprefix("https://")
 # elsewhere the window opens the listing.
 LISTING_LINK: str | None = None
 ADD_WINDOW_FILE = "claude-add-window.json"   # in state: Theodore opened Claude's add window once, never again
-# Which add window a claude:// plugin link opens depends on the app's mode at that moment (app-rig, Windows app
-# 18.19841.1, 4 Dec 2026, no model): in Code mode, where the person is after the set-up, it is the window for this
-# computer ("Add to this computer" installs Theodore into Claude Code only and leaves the account, so the app's chats
-# never get it); in chat mode it is the account's ("Sync", then "Add Theodore", then "Continue"). claude://claude.ai/new
-# switches the app to chat mode; give Claude about 4 s after the URL handoff before sending the add link.
+# A claude:// plugin link opens the account's add window ("Sync", "Add Theodore", "Continue") only in chat mode; in Code
+# mode, where the person is after the set-up, the app shows its list of plugins and no window (app-rig, Windows app
+# 18.19841.1, 13 Dec 2026). claude://claude.ai/new switches the app to chat mode; give Claude about 4 s after the URL
+# handoff before sending the add link.
 CHAT_MODE_LINK = "claude://claude.ai/new"
-CODE_MODE_LINK = "claude://code/new"
 CHAT_MODE_OPEN_TIMEOUT_S = 10.0
 CHAT_MODE_WAIT_S = 4.0
 
@@ -324,21 +322,6 @@ def add_window_link() -> str:
     return LISTING_LINK or PLUGIN_LINK
 
 
-def _open_in_mode(mode_link: str, url: str) -> bool:
-    """A link in the Claude app, after the one that brings the app to the mode the link should open in."""
-    from . import account
-    if not account._open_browser(mode_link, wait_s=CHAT_MODE_OPEN_TIMEOUT_S):
-        return False
-    time.sleep(CHAT_MODE_WAIT_S)
-    return account._open_browser(url)
-
-
-def open_this_computer_window() -> bool:
-    """The same add window from the app's Code mode, where it adds Theodore to Claude Code on this computer ("Add to this
-    computer") and leaves the account: for an account that cannot take the plugin. Only on request (hosts add-window)."""
-    return bool(config_dirs()) and not core.cloud_sandbox() and _open_in_mode(CODE_MODE_LINK, PLUGIN_APP_LINK)
-
-
 def open_add_window(host: str | None, code_tab: bool) -> bool:
     """Ask the system to open the Claude app's add window at the end of set-up, once per Theodore home. The app must
     be on this computer and its account must still need the plugin. Codex and cloud sandboxes leave the link, and the
@@ -350,8 +333,12 @@ def open_add_window(host: str | None, code_tab: bool) -> bool:
         path = core.home().state / ADD_WINDOW_FILE
         if path.exists() or (LISTING_LINK is not None and code_tab):
             return False
+        from . import account
         url = "claude://" + add_window_link().removeprefix("https://")
-        opened = _open_in_mode(CHAT_MODE_LINK, url)
+        opened = account._open_browser(CHAT_MODE_LINK, wait_s=CHAT_MODE_OPEN_TIMEOUT_S)
+        if opened:
+            time.sleep(CHAT_MODE_WAIT_S)
+            opened = account._open_browser(url)
         core.home().ensure()
         core.write_atomic(path, json.dumps({"at": int(core.now()), "url": url, "opened": opened}) + "\n", 0o600)
         return opened

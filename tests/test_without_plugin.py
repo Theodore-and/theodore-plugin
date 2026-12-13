@@ -286,10 +286,10 @@ class WithoutThePlugin(_Hosts):
         commands = self.inside()
         from theodore_client import install
         (self.agents / "theodore-studio.md").unlink()           # the person removed this one: it stays away
-        self.release("0.5.47")
+        self.release("0.5.99")
 
         def run() -> dict:
-            with mock.patch.object(install, "update_state", return_value={"plugin_latest": "0.5.47"}), \
+            with mock.patch.object(install, "update_state", return_value={"plugin_latest": "0.5.99"}), \
                     mock.patch.object(install, "save_update_state") as saved, mock.patch.object(install, "announce"), \
                     mock.patch.object(commands, "refresh_stable_launcher", return_value=None):
                 commands._update_plugins(mock.Mock())
@@ -297,8 +297,8 @@ class WithoutThePlugin(_Hosts):
         self.assertEqual(run()["hosts"], {"theodore": "current", "claude-code": "updated", "codex": "updated"})
         self.assertTrue(run()["ok"])
         self.assertEqual(run()["hosts"]["claude-code"], "current")
-        self.assertIn("body 0.5.47", (self.skills / "theodore-pptx" / "SKILL.md").read_text())
-        self.assertIn("0.5.47", (self.codex_home / "agents" / "theodore-studio.toml").read_text())
+        self.assertIn("body 0.5.99", (self.skills / "theodore-pptx" / "SKILL.md").read_text())
+        self.assertIn("0.5.99", (self.codex_home / "agents" / "theodore-studio.toml").read_text())
         self.assertFalse((self.agents / "theodore-studio.md").exists())
 
     def test_the_welcome_asks_first_and_never_names_reload(self):
@@ -326,20 +326,12 @@ class WithoutThePlugin(_Hosts):
             copy = self.box.tmp / "win" / ".agents" / "skills" / "theodore-pptx"
             self.assertEqual(record["agents_skills"][1], str(copy))
             self.assertFalse(copy.is_symlink())
-            self.release("0.5.47")
+            self.release("0.5.99")
             self.assertEqual(without_plugin.refresh("codex", None, record, self.plugin), "updated")
-            self.assertIn("body 0.5.47", (copy / "SKILL.md").read_text())
+            self.assertIn("body 0.5.99", (copy / "SKILL.md").read_text())
             without_plugin.take_back("codex", None, record, [])
         self.assertFalse(copy.exists())
         self.assertEqual(record, {})
-
-    def test_the_window_for_this_computer_opens_from_code_mode(self):
-        from theodore_client import account
-        self.inside()
-        with mock.patch.object(desktop, "config_dirs", return_value=[self.box.tmp]), mock.patch.object(desktop.time, "sleep"), \
-                mock.patch.object(account, "_open_browser", return_value=True) as opened:
-            self.assertTrue(desktop.open_this_computer_window())
-        self.assertEqual([call.args[0] for call in opened.call_args_list], ["claude://code/new", desktop.PLUGIN_APP_LINK])
 
 
 if __name__ == "__main__":

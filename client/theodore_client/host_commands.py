@@ -1061,12 +1061,6 @@ def hosts(action: str, apply: bool, remove: bool = False, *, local: bool = False
             core.write_atomic(_hosts_unregistered_path(), str(int(core.now())), 0o600)
         lines += [f"{name}: removed" for name, tool in (("claude-code", claude), ("codex", codex)) if tool]
         lines += edits + [f"not removed: {item}" for item in left] + notes
-    elif action == "add-window":
-        opened = desktop.open_this_computer_window()
-        return core.emit(Status("OK", "Claude's add window is opening in its Code tab." if opened else "Claude's add window could not be opened.",
-                                "give the user the line below.",
-                                ("In the Claude window that just opened, press Add to this computer, then Continue."
-                                 if opened else f"Open {desktop.PLUGIN_APP_LINK} from the Claude app's Code tab, then press Add to this computer.")))
     elif action == "settings":
         if remove:
             lines += settings_remove()
@@ -1111,10 +1105,8 @@ def hosts(action: str, apply: bool, remove: bool = False, *, local: bool = False
         print(line)
     failed = [l for l in lines if "FAILED" in l]
     if failed:
-        window = (f"run {quoted_launcher()} hosts add-window (Claude's own add window, for this computer), or "
-                  if any(l.startswith("claude-code:") for l in failed) and desktop.config_dirs() else "")
         return core.emit(Status("RETRY", f"an assistant could not be set up: {'; '.join(failed)}",
-                                f"{window}register by hand with the commands under 'Other ways' at {core.site_url('/install')}, then continue.",
+                                f"register by hand with the commands under 'Other ways' at {core.site_url('/install')}, then continue.",
                                 "Theodore is installed, but I could not add it to one of your assistants automatically. I will add it by hand."))
     tell = "Theodore is registered in the assistants found on this computer." if action == "register" else "Done."
     if not_added:

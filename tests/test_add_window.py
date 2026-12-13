@@ -50,8 +50,8 @@ class TheSetUpsAddWindow(AppCase):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
     def assertOpenedOnce(self):
-        """Chat mode first, then the add link: from Code mode the add link alone opens the window for this computer,
-        not the account's (app-rig, Windows app, 4 Dec 2026). The opener is detached, so its lines may come after the
+        """Chat mode first, then the add link: from Code mode the add link alone opens no window
+        (app-rig, Windows app, 13 Dec 2026). The opener is detached, so its lines may come after the
         welcome returns."""
         deadline = time.monotonic() + 10
         while len(self.urls()) < 2 and time.monotonic() < deadline:
