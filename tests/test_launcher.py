@@ -1567,6 +1567,7 @@ class SessionStartHook(LauncherCase):
         self.assertEqual(len(kept), 1)
         message = json.loads(kept[0].read_text(encoding="utf-8"))
         self.assertEqual((message["text"], message["host"], message["seq"]), ("Build the Q3 deck", "claude-code", 0))
+        self.box.wait_jobs(600)         # set-up may still write its record here, and Windows then refuses the read
         self.assertNotIn(sid.encode(), b"".join(p.read_bytes() for p in state.rglob("*") if p.is_file()))
 
     @unittest.skipUnless(IS_WINDOWS, "Windows shells")
