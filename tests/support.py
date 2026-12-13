@@ -209,8 +209,11 @@ def _fake_runtime_parts(node: str | None) -> dict[str, tuple[str, bytes]]:
     # macOS loses a priority set on a process while it execs (13 Dec 2026: 321 of 2,500 starts through a shell like this
     # one, none of 2,500 started directly, as the client starts the real interpreter). So where a first start's test
     # waits for its low priority (FIRST_START_WAIT_NICE), this shell has it before its exec; 150 s at most, and not at
-    # all where there is no ps.
-    wrapper = f'''#!/bin/sh
+    # all where there is no ps. There the shell is bash itself: macOS's /bin/sh execs bash at its own start, and a
+    # priority set in that moment was lost for good and waited for in vain (69 of 1,500 starts under load, /bin/bash
+    # none of 1,500).
+    shell = "/bin/bash" if sys.platform == "darwin" else "/bin/sh"
+    wrapper = f'''#!{shell}
 case "${{FIRST_START_WAIT_NICE:-}} $* " in
   [1-9]*" serve "*) n=0
     while [ $n -lt 1500 ] && ni=$(ps -o ni= -p $$ 2>/dev/null) && [ "$ni" -lt "$FIRST_START_WAIT_NICE" ]; do n=$((n+1)); sleep 0.1; done ;;

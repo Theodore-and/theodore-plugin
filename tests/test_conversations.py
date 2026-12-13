@@ -638,14 +638,20 @@ class TheHookLine(unittest.TestCase):
     def test_pre_tool_use_near_cap_stays_under_300_ms_in_bash(self):
         for name, payload, allow in self.near_cap_skill_inputs():
             with self.subTest(name=name):
-                times = []
+                times, spent = [], []
                 for _ in range(7):
                     begun = time.perf_counter()
-                    self.assert_decision(payload, allow, timeout=5)
+                    self.assert_decision(payload, allow, timeout=5, cpu=spent)
                     times.append(time.perf_counter() - begun)
+                median = statistics.median(spent)
+                timings = (f"near-cap skill, {name}: median {median * 1000:.1f} ms of CPU, "
+                           f"wall clock {statistics.median(times) * 1000:.1f} ms (7 runs, shell start included)")
+                print(f"\n{timings}", file=sys.stderr)
+                # The hook's own CPU time, as assert_workspace_timing: the wall clock also counts the time a loaded
+                # machine gives to other processes (13 Dec 2026, a hosted Intel Mac: 0.43 s in one copy of seven).
                 # Git Bash on Windows starts and parses more slowly (pool, 5 Dec: 0.45 s median for the worst shape).
                 # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose shells start more slowly
-                self.assertLess(statistics.median(times), wall_bound(1.0 if IS_WINDOWS else 0.3))
+                self.assertLess(median, wall_bound(1.0 if IS_WINDOWS else 0.3), timings)
 
     def test_pre_tool_use_returns_without_reading_in_non_bash_shells(self):
         shells = [("dash", []), ("zsh", ["--emulate", "sh"])]
@@ -709,13 +715,13 @@ class TheHookLine(unittest.TestCase):
               "(11 runs, shell start included)", file=sys.stderr)
         return median
 
-    def assert_workspace_timing(self, label, payload, allow, baseline, multiple, allowance):
+    def assert_workspace_timing(self, label, payload, allow, baseline, bound_for, baseline_allow=True):
         shell = self.bash() if IS_WINDOWS else "/bin/bash"
         small_times, large_times, small_cpu, large_cpu = [], [], [], []
         # Interleave both inputs so the baseline sees the same shell startup.
         for _ in range(11):
             begun = time.perf_counter()
-            self.assert_workspace_decision(baseline, True, shell=[shell], cpu=small_cpu)
+            self.assert_workspace_decision(baseline, baseline_allow, shell=[shell], cpu=small_cpu)
             small_times.append(time.perf_counter() - begun)
             begun = time.perf_counter()
             self.assert_workspace_decision(payload, allow, shell=[shell], cpu=large_cpu)
@@ -725,8 +731,7 @@ class TheHookLine(unittest.TestCase):
         # loaded machine gives to other processes. 7 Dec 2026, with nothing of the hook's changed: Windows 827 ms of
         # wall clock against 773 ms, Linux arm64 in Docker on a loaded Mac 417 ms against 360 ms.
         small, large = statistics.median(small_cpu), statistics.median(large_cpu)
-        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose processors are slower
-        bound = wall_bound(min(3.0, multiple * small + allowance))
+        bound = bound_for(small)
         timings = (f"workspace {label}, {shell}: median {large * 1000:.1f} ms of CPU ({len(payload)} bytes), "
                    f"baseline {small * 1000:.1f} ms of CPU ({len(baseline)} bytes), bound {bound * 1000:.1f} ms; "
                    f"wall clock {statistics.median(large_times) * 1000:.1f} ms and {statistics.median(small_times) * 1000:.1f} ms "
@@ -1056,25 +1061,33 @@ class TheHookLine(unittest.TestCase):
         self.assert_workspace_decision(payload + extra + ',0]}', False)
         self.assert_workspace_decision(payload + extra + '],"tool_name":"Read"}', False)
 
-    def test_workspace_rejects_dense_payloads_quickly(self):
+    def dense_payloads(self, size):
         write = self.workspace_payload("Write", content="const title = 'Theodore';")
         extra = ',"extra":[0'
-        zeros = ',0' * ((65536 - len(write) - len(extra) - 1) // 2)
+        zeros = ',0' * ((size - len(write) - len(extra) - 1) // 2)
         key_size = len(',"x0000":0')
-        fields = ''.join(f',"x{i:04d}":0' for i in range((65536 - len(write)) // key_size))
+        fields = ''.join(f',"x{i:04d}":0' for i in range((size - len(write)) // key_size))
         multi_edit = self.workspace_payload("MultiEdit", edits=[])[:-3]
         edit = '{"old_string":"x","new_string":"y"}'
-        edits = (edit + ',') * ((65536 - len(multi_edit) - len(edit) - 3) // (len(edit) + 1)) + edit
-        for label, payload in (
+        edits = (edit + ',') * ((size - len(multi_edit) - len(edit) - 3) // (len(edit) + 1)) + edit
+        return {label: payload.ljust(size) for label, payload in (
             ("Write with top-level array after selectors", write[:-1] + extra + zeros + ']}'),
             ("Write with top-level array before selectors", '{' + extra[1:] + zeros + '],' + write[1:]),
             ("Write with many top-level fields", write[:-1] + fields + '}'),
             ("unsupported MultiEdit with many edits", multi_edit + edits + ']}}'),
-        ):
+        )}
+
+    def test_workspace_rejects_dense_payloads_quickly(self):
+        # Against the same payload at half the size: a scan that reads its input once costs at most twice as much, one
+        # that goes quadratic four times. Against a tiny payload the bound measured the machine's speed instead (13 Dec
+        # 2026, a hosted Intel Mac: 594 ms of CPU against 585, with nothing of the hook's changed). No wall_bound here: both
+        # sizes run on the same machine, and 1.5 times this bound would let a quadratic scan through.
+        half, full = self.dense_payloads(32768), self.dense_payloads(65536)
+        for label, payload in full.items():
             with self.subTest(label=label):
-                self.assertLessEqual(len(payload), 65536)
-                self.assert_workspace_timing(label, payload.ljust(65536), False, write,
-                                             multiple=10, allowance=0.25)
+                self.assertEqual((len(half[label]), len(payload)), (32768, 65536))
+                self.assert_workspace_timing(label, payload, False, half[label],
+                                             lambda small: min(3.0, 3 * small + 0.05), baseline_allow=False)
 
     @unittest.skipUnless(IS_WINDOWS, "Git Bash and Windows file paths")
     def test_workspace_windows_profile_and_legacy_install_precedence(self):
@@ -1125,8 +1138,10 @@ class TheHookLine(unittest.TestCase):
                     payload = self.deck_js_payload(tool, size)
                     self.assertEqual(len(payload), size)
                     if size == 65536:
+                        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), whose processors
+                        # are slower
                         self.assert_workspace_timing(tool, payload, True, baseline,
-                                                     multiple=16, allowance=0.25)
+                                                     lambda small: wall_bound(min(3.0, 16 * small + 0.25)))
                     else:
                         self.time_workspace_decision(tool, payload, True)
 
