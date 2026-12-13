@@ -1970,10 +1970,13 @@ class StudioParts(ServiceCase):
             answer = json.loads(Collector.stdout(frames_[name]).splitlines()[0])
             self.assertEqual(Path(answer["argv"][1]).name, name, "each designer got its own part's answer")
             batches.append(answer.get("batch", 1))
-        # The first may run alone when it reaches the gathering before the others reached the service; every other part
-        # of the burst is gathered, in equal shares over the free workers, at most ceil(7 parts / 2 workers) = 4 in a
-        # build; under load the cap can leave one part over, which then goes alone too.
-        self.assertLessEqual(batches.count(1), 2, f"at most the first and one left over ran alone: {batches}")
+        # A part runs alone when no other is on its way and a worker is free: the first of the burst, and on a slow
+        # machine, where the second reaches the service after the 15 ms window, that one too on the other worker. With
+        # both workers taken every other part is gathered, in equal shares over the free workers, at most
+        # ceil(7 parts / 2 workers) = 4 in a build; the cap can leave one part over, which then goes alone as well
+        # ([1, 1, 4, 4, 1, 4, 4] on a GitHub Mac). At 3 this still fails with no gathering at all (seven alone), but no
+        # longer when a part on its way is not waited for: four GatheringUnit tests hold that, with no clock to lose.
+        self.assertLessEqual(batches.count(1), 3, f"at most one a worker and one left over ran alone: {batches}")
         self.assertGreaterEqual(max(batches), 2, f"the others went in builds of several: {batches}")
         self.assertLessEqual(max(batches), 4, f"never more than the cap in a build: {batches}")
         self.assertLessEqual(len(set(batches) - {1}), 2, f"in equal shares: {batches}")
