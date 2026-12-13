@@ -23,7 +23,7 @@ from theodore_client import account, core, desktop
 
 APP_LINK = "claude://claude.ai/customize/plugins/new?marketplace=Theodore-and%2Ftheodore-plugin&plugin=theodore"
 LISTING = "https://claude.ai/directory/plugins/theodore"
-STEPS = "in the Claude window that just opened, wait a few seconds, then press Sync, Add Theodore and Continue"
+STEPS = "in the Claude window that just opened, wait a few seconds, then press Sync, Theodore, Add and Continue"
 CHAT_MODE = "claude://claude.ai/new"
 FALLBACK = "once you add it to your Claude account: " + LINK
 

@@ -55,7 +55,7 @@ PLUGIN_APP_LINK = "claude://" + PLUGIN_LINK.removeprefix("https://")
 # elsewhere the window opens the listing.
 LISTING_LINK: str | None = None
 ADD_WINDOW_FILE = "claude-add-window.json"   # in state: Theodore opened Claude's add window once, never again
-# A claude:// plugin link opens the account's add window ("Sync", "Add Theodore", "Continue") only in chat mode; in Code
+# A claude:// plugin link opens the account's add window ("Sync", "Theodore", "Add", "Continue") only in chat mode; in Code
 # mode, where the person is after the set-up, the app shows its list of plugins and no window (app-rig, Windows app
 # 18.19841.1, 13 Dec 2026). claude://claude.ai/new switches the app to chat mode; give Claude about 4 s after the URL
 # handoff before sending the add link.
@@ -367,7 +367,7 @@ def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
                 update += (f"press Add on Theodore's card, then Continue if Claude asks ({link} if no card is shown)"
                            + REOPEN_AFTER_ADD)
             elif opened and LISTING_LINK is None:
-                update += ("in the Claude window that just opened, wait a few seconds, then press Sync, Add Theodore and "
+                update += ("in the Claude window that just opened, wait a few seconds, then press Sync, Theodore, Add and "
                            f"Continue ({PLUGIN_LINK} if it did not open)")
             elif opened:
                 update += ("in the Claude window that just opened, press Add, then Continue if Claude asks "

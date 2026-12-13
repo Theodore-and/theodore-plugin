@@ -1526,6 +1526,10 @@ if [ "${1:-}" = "uninstall" ]; then
     settings=$(sed -n 's/^ *"path": *"\(.*\)",\{0,1\}$/\1/p' "$rec" | head -n 1)
     left="$left; Theodore's changes to ${settings:-the Claude Code settings.json}, which need Theodore's runtime to take back exactly: what it added and the values before are kept in $rec. To take them back, install Theodore again and run its uninstall, or edit that settings file by that record"
   fi
+  if grep -qE '"(without_plugin|claude_skills|agents_skills)":' "$rec" 2>/dev/null; then
+    keep_settings=1
+    left="$left; what Theodore added to Claude Code or Codex beside its plugin (its two skills, its Studio agent, its tool server), as named in $rec: install Theodore again and run its uninstall to take it back"
+  fi
   security=/usr/bin/security extra=
   # Test seams (a keychain file, a stand-in for security), honoured only against a loopback API.
   case "$(jget "$CONF" api_base)" in http://127.0.0.1*|http://localhost*) extra=${THEODORE_TEST_KEYCHAIN:-}; security=${THEODORE_TEST_SECURITY:-$security} ;; esac

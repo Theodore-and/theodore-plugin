@@ -66,10 +66,13 @@ PLUGIN_SKILLS = "(theodore:deck-design, theodore:pptx)"
 AGENT_TEXT = "Where Theodore's texts name its agent theodore:studio, it is theodore-studio here."
 
 
+_HOSTS = {"claude": "claude-code", "codex": "codex"}         # targets()' names -> the assistants' own in the record
+
+
 def _own_names(record: dict, assistant: str) -> tuple[bool, bool]:
     """Whether this assistant has Theodore's skills as copies, and its agent as a file of its own."""
     from . import without_plugin
-    host = "claude-code" if assistant == "claude" else "codex"
+    host = _HOSTS[assistant]
     copies = record.get(without_plugin.SKILLS_KEYS[host])       # Codex's are links that keep their names, except on Windows
     return bool(copies) and (host == "claude-code" or core.IS_WINDOWS), "agent" in without_plugin.added(record, host)
 
@@ -222,12 +225,14 @@ def ensure(record: dict, register: bool = False) -> tuple[dict, list[str]]:
     """Bring the block to the current wording in each assistant present. `register` (the installer's step) writes it
     even where the user once deleted it; any other caller writes it only where Theodore never wrote it, and updates it
     where it is. Returns the updated record and one line per assistant changed."""
+    from . import without_plugin
     entries = dict(record.get(RECORD_KEY) or {})
+    refused = record.get(without_plugin.REFUSED_KEY) or []      # nothing is added there before the person's yes
     lines: list[str] = []
     carried: dict[str, str] = {}        # a file on disk -> the assistant whose wording it carries
     for name, path, tool in targets():
         entry = dict(entries.get(name) or {})
-        if not _present(path, tool):
+        if not _present(path, tool) or (not entry and _HOSTS[name] in refused):
             continue
         # One file read by both (AGENTS.md linked to CLAUDE.md) keeps the first target's wording, Claude's: CLAUDE.md
         # never carries Codex's sentence, and no run rewrites the block the other one wrote.

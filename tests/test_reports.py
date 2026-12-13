@@ -32,7 +32,7 @@ class HelpOnACommand(ClientCase):
         before = sorted(p.name for p in self.box.home.rglob("*") if p.name != "client.log")
         out = self.client("hosts", "register", "--help")
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn("hosts register | unregister", out.stdout)
+        self.assertIn("hosts register [--without-plugin] | unregister", out.stdout)
         self.assertEqual(before, sorted(p.name for p in self.box.home.rglob("*") if p.name != "client.log"))
 
 

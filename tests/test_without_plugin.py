@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
 from support import IS_WINDOWS  # noqa: E402
 from test_host_versions import FAKE_CODEX, _Hosts  # noqa: E402
-from theodore_client import desktop, without_plugin  # noqa: E402
+from theodore_client import core, desktop, without_plugin  # noqa: E402
 
 FAKE_CLAUDE = r'''
 import json, os, sys
@@ -121,7 +121,7 @@ class WithoutThePlugin(_Hosts):
         self.assertIn("Only on a yes, run", nxt)
         self.assertIn("hosts register --without-plugin", nxt)
         self.assertIn("Plugins are turned off in Claude Code", tell)
-        self.assertFalse(self.skills.exists() or self.agents.exists() or self.servers.exists())
+        self.assertFalse(self.skills.exists() or self.agents.exists() or self.servers.exists() or (self.claude_dir / "CLAUDE.md").exists())
         self.assertFalse([c for c in self.calls() if " mcp " in c])
         self.assertFalse((self.box.home / "state" / "hosts.pending").exists(), "a company's rule is not tried again every hour")
 
@@ -275,6 +275,7 @@ class WithoutThePlugin(_Hosts):
         path.write_text(json.dumps({"plugins": {"theodore@theodore": [{"scope": "user"}]}}))
         with (self.codex_home / "config.toml").open("a") as config:
             config.write('\n[plugins."theodore@theodore"]\nenabled = true\n')
+        self.box.env["FAKE_REFUSE"] = ""        # plugins are allowed again
         commands = self.inside()
         commands._one_way_per_host()
         self.assert_only_the_plugin()
@@ -300,6 +301,37 @@ class WithoutThePlugin(_Hosts):
         self.assertIn("body 0.5.99", (self.skills / "theodore-pptx" / "SKILL.md").read_text())
         self.assertIn("0.5.99", (self.codex_home / "agents" / "theodore-studio.toml").read_text())
         self.assertFalse((self.agents / "theodore-studio.md").exists())
+
+    def test_skill_copies_from_before_the_question_are_no_yes(self):
+        self.claude()
+        self.register("--without-plugin")
+        record = core.read_json(self.box.home / "state" / "host-settings.json")
+        record.pop(without_plugin.KEY)                                  # as 0.5.46 left it: the copies alone
+        (self.box.home / "state" / "host-settings.json").write_text(json.dumps(record))
+        self.assertEqual(without_plugin.refresh("claude-code", None, record, self.plugin), "updated")
+        self.assertEqual(without_plugin.added(record, "claude-code"), {})
+        (self.box.home / "state" / "host-settings.json").write_text(json.dumps(record))
+        _result, _first, nxt, _tell = self.register()
+        self.assertIn("Do you want to use Theodore there without the plugin?", nxt)
+
+    def test_a_plugin_table_from_before_the_company_turned_plugins_off_takes_nothing_back(self):
+        self.refusing_codex()
+        self.codex_home.mkdir(exist_ok=True)
+        (self.codex_home / "config.toml").write_text('[plugins."theodore@theodore"]\nenabled = true\n')
+        self.register("--without-plugin")
+        record = core.read_json(self.box.home / "state" / "host-settings.json")
+        with mock.patch.dict(os.environ, self.box.env), mock.patch.object(core, "host_executable", return_value=str(self.bin / "codex")):
+            self.assertFalse(without_plugin.give_way(record))
+
+    def test_a_folder_the_person_put_in_the_links_place_is_kept(self):
+        mine = self.box.tmp / "skills" / "theodore-pptx"
+        mine.mkdir(parents=True)
+        (mine / "note.md").write_text("mine")
+        record, left = {"agents_skills": [str(mine)]}, []
+        without_plugin.take_back("codex", None, record, left)
+        self.assertTrue((mine / "note.md").exists())
+        self.assertIn(str(mine), left[0])
+        self.assertEqual(record, {})
 
     def test_the_welcome_asks_first_and_never_names_reload(self):
         self.claude()

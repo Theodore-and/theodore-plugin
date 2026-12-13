@@ -49,10 +49,16 @@ def question(hosts: list[str]) -> str:
             "register --without-plugin; otherwise leave it")
 
 
-def added(record: dict, host: str) -> dict:
-    """What is recorded for an assistant that has Theodore without its plugin; {} for none."""
+def _entry(record: dict, host: str) -> dict:
     entry = (record.get(KEY) or {}).get(host)
     return entry if isinstance(entry, dict) else {}
+
+
+def added(record: dict, host: str) -> dict:
+    """What is recorded for an assistant that has Theodore without its plugin on the person's yes; {} for none. Skill
+    copies from before 0.5.47 were added without that question, so they are no yes (`agreed` is absent)."""
+    entry = _entry(record, host)
+    return entry if entry.get("agreed") else {}
 
 
 def _claude_dir() -> Path:
@@ -142,6 +148,9 @@ def _skills_take_back(host: str, record: dict, left: list[str]) -> None:
         try:
             if path.is_symlink():
                 path.unlink()
+            elif host == "codex" and not core.IS_WINDOWS:       # Theodore made a link here: a folder is the person's
+                if path.exists():
+                    left.append(f"{path} (no longer Theodore's link, so it was left as it is)")
             else:
                 core.remove_tree(path)
         except OSError as exc:
@@ -316,7 +325,7 @@ def _plugin_version(plugin_dir: Path) -> str:
 
 def add(host: str, tool: str, record: dict, plugin_dir: Path) -> str:
     """Every part the assistant's settings allow, on the person's yes. The line to report."""
-    entry = dict(added(record, host))
+    entry = dict(_entry(record, host))
     parts = (("skills", "skills", lambda: copy_skills(host, record, plugin_dir) if host == "claude-code" or core.IS_WINDOWS
               else None if link_skills(record, plugin_dir) else f"they could not be linked into {_skills_dir(host)}"),
              ("Studio agent", "agents", lambda: _add_agent(host, entry, plugin_dir)),
@@ -329,7 +338,7 @@ def add(host: str, tool: str, record: dict, plugin_dir: Path) -> str:
         else:
             not_added[name] = why
     if done:
-        record[KEY] = {**(record.get(KEY) or {}), host: {**entry, "version": _plugin_version(plugin_dir)}}
+        record[KEY] = {**(record.get(KEY) or {}), host: {**entry, "agreed": True, "version": _plugin_version(plugin_dir)}}
     missing = "; ".join(f"{name}: {why}" for name, why in not_added.items())
     if any(why != REFUSED for why in not_added.values()):
         return f"{host}: FAILED ({missing})" + (f"; added without the plugin: {', '.join(done)}" if done else "")
@@ -339,7 +348,7 @@ def add(host: str, tool: str, record: dict, plugin_dir: Path) -> str:
 def refresh(host: str, tool: str | None, record: dict, plugin_dir: Path) -> str | None:
     """After an update of Theodore's plugin copy: the parts that are there, as Theodore left them, brought up to it. A part
     the person removed or changed stays so. "current", "updated", what went wrong, or None for nothing added here."""
-    entry, key = dict(added(record, host)), SKILLS_KEYS[host]
+    entry, key = dict(_entry(record, host)), SKILLS_KEYS[host]
     copies = [p for p in record.get(key) or [] if Path(p).is_dir() and not Path(p).is_symlink()]
     if not entry and not copies:
         return None
@@ -361,11 +370,12 @@ def refresh(host: str, tool: str | None, record: dict, plugin_dir: Path) -> str 
 
 def take_back(host: str, tool: str | None, record: dict, left: list[str]) -> None:
     """What was added in this assistant, where it is still as recorded; what stays is said in `left`."""
-    entry = dict(added(record, host))
+    entry = dict(_entry(record, host))
     _skills_take_back(host, record, left)
     _agent_take_back(entry, left)
     _server_take_back(host, tool, entry, left)
     entry.pop("version", None)
+    entry.pop("agreed", None)
     everything = {**(record.get(KEY) or {}), host: entry}
     record.pop(KEY, None)
     if kept := {h: e for h, e in everything.items() if e}:
@@ -380,17 +390,20 @@ def give_way(record: dict) -> bool:
     from the assistants' files only, and only where something was added. Whether `record` changed."""
     changed = False
     for host in NAMES:
-        if not added(record, host) and not record.get(SKILLS_KEYS[host]):
+        if not _entry(record, host) and not record.get(SKILLS_KEYS[host]):
             continue
+        tool = core.host_executable("claude" if host == "claude-code" else "codex")
         if host == "claude-code":
             arrived = _hosts._claude_has_theodore()
         else:
             tables = _hosts._codex_tables() or {}
             plugin = (tables.get("plugins") or {}).get("theodore@theodore")
             arrived = isinstance(plugin, dict) and plugin.get("enabled") is not False and (tables.get("features") or {}).get("plugins") is not False
+            # The table can be from before the company turned plugins off: it is in the person's file, the rule is not.
+            arrived = arrived and not (tool and _hosts._codex_plugins_off(tool))
         if arrived:
             left: list[str] = []
-            take_back(host, core.host_executable("claude" if host == "claude-code" else "codex"), record, left)
+            take_back(host, tool, record, left)
             core.log(f"hosts: {host}: the plugin is there, so what was added without it was taken back" + "".join(f"; not removed: {i}" for i in left))
             changed = True
     return changed
