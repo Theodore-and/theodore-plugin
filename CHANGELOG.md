@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.49
+
+- Signing in again is no longer undone by a late answer to the sign-in before it.
+- The style questions open without a "failed" line first.
+- `doctor` says a part is still being set up while it is arriving, instead of calling it failed.
+
 ## 0.5.48
 
 0.5.47 was on staging only. The card it showed in the chat is not in this version.

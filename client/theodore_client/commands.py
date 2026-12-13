@@ -1449,6 +1449,9 @@ def status(as_json: bool, wait: float) -> int:
                             "Theodore is ready." + (f" {said}" if said else "")))
 
 
+STILL_SETTING_UP = "still being set up: Theodore is working on it in the background now"
+
+
 def doctor(as_json: bool) -> int:
     account.import_pending_activation()
     ensure_hosts()
@@ -1477,9 +1480,13 @@ def doctor(as_json: bool) -> int:
         except (OSError, subprocess.TimeoutExpired):
             node_version = "did not start"
         add("ok" if node_version.startswith("v") else "fail", "runtime", f"{snap['runtime_id']} (Node {node_version})")
+    elif Job("setup").alive():          # on its way, not failed: the same thing the last line says
+        add("warn", "runtime", STILL_SETTING_UP)
     else:
         add("fail", "runtime", "not installed yet")
-    add("ok" if snap["engine"] else "fail", "engine", f"{snap['engine'] or 'not installed'}" + (f" ({snap['engine_kind']})" if snap["engine_kind"] else "")
+    coming = not snap["engine"] and _engine_job_alive()
+    add("ok" if snap["engine"] else "warn" if coming else "fail", "engine",
+        f"{snap['engine'] or (STILL_SETTING_UP if coming else 'not installed')}" + (f" ({snap['engine_kind']})" if snap["engine_kind"] else "")
         + (f" (previous {snap['engine_previous']})" if snap["engine_previous"] else "") + (f" (pinned to {snap['engine_pinned']})" if snap["engine_pinned"] else ""))
     if snap["signed_in"]:
         until = time.strftime("%Y-%m-%d", time.gmtime(snap["offline_until"])) if snap["offline_until"] else "unknown"
@@ -1630,6 +1637,8 @@ def _still_missing(snap: dict) -> list[str]:
         failed = install.update_state().get("failed") or {}
         if failed.get("version") and not _engine_job_alive():
             missing.append(f"the engine: its set-up failed on this computer (engine {failed['version']}); the next `{launcher} guide pptx` tries again")
+        elif _engine_job_alive():
+            missing.append("the engine: Theodore is setting it up in the background now")
         else:
             missing.append(f"the engine: it comes with the runtime's setup once this computer is signed in, or `{launcher} guide pptx` installs it")
     published = install.published_packs()

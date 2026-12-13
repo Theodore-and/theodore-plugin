@@ -3865,6 +3865,27 @@ class SlowLinkAndLocks(ClientCase):
         self.assertLess(took, 40, "a held lock is waited for briefly, not for minutes")
         self.assertFalse(_job_alive(self.box.home, "engine-update"), "no second engine download waits behind the setup job's lock")
 
+    def test_doctor_during_set_up_says_still_being_set_up_and_fails_nothing(self):
+        # 13 Dec 2026: "FAIL  engine: not installed" while the engine was arriving reads as a broken install.
+        self.without_engine()
+        job = self.box.home / "state" / "jobs" / "setup.json"
+        job.write_text(json.dumps({"pid": self.sleeper().pid, "phase": "downloading engine 1.0.0-rc.3", "percent": 40,
+                                   "started": int(time.time())}))
+        result = self.client("doctor")
+        self.assertStatus(result, "SETUP_IN_PROGRESS", 0)
+        self.assertIn("WARN  engine: still being set up", result.stdout)
+        self.assertNotIn("FAIL", result.stdout)
+        current = self.box.home / "runtime" / "current.txt"
+        kept = current.read_text()
+        current.unlink()                                # the same while the runtime itself is arriving
+        result = self.client("doctor")
+        self.assertIn("WARN  runtime: still being set up", result.stdout)
+        self.assertNotIn("FAIL", result.stdout)
+        current.write_text(kept)
+        job.unlink()                                    # nothing is fetching it: still a failure
+        self.api.drop_paths = {"/v1/releases/manifest"}
+        self.assertIn("FAIL  engine: not installed", self.client("doctor").stdout)
+
     def test_an_engine_update_that_gave_up_on_the_lock_is_not_an_internal_error(self):
         self.without_engine()
         jobs = self.box.home / "state" / "jobs"
