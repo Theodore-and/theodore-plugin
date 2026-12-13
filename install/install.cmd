@@ -162,10 +162,12 @@ echo %CODE%| %SYS32%\findstr.exe /r /i "^[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]-[A-Z0-
 :code_ok
 rem Bound the install, including proxy discovery, retries and assistant CLIs. The child inherits the console
 rem handles so the welcome and statuses come through as they are printed.
+rem No cmdlet between the limit and taskkill: PowerShell looks through every module on the machine for the first one it
+rem does not know (Join-Path), and the install ran on for 17 to 52 s past its limit meanwhile (hosted Windows, 13 Dec 2026).
 if defined THEODORE_INSTALL_RUNNING goto :install_timed
 set "THEODORE_INSTALL_RUNNING=1"
 set "THEODORE_INSTALL_INNER=1"
-"%SYS32%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $q=[char]34; $pct=[char]37; $a=if($env:CODE){' --code '+$env:CODE}else{''}; $i=[Diagnostics.ProcessStartInfo]::new($env:ComSpec,('/d /v:off /s /c '+$q+$q+$pct+'SELF'+$pct+$q+$a+$q)); $i.UseShellExecute=$false; $p=[Diagnostics.Process]::Start($i); if($p.WaitForExit(350000)){exit $p.ExitCode}; & (Join-Path $env:SYS32 'taskkill.exe') /f /t /pid $p.Id | Out-Null; exit 124"
+"%SYS32%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $q=[char]34; $pct=[char]37; $a=if($env:CODE){' --code '+$env:CODE}else{''}; $i=[Diagnostics.ProcessStartInfo]::new($env:ComSpec,('/d /v:off /s /c '+$q+$q+$pct+'SELF'+$pct+$q+$a+$q)); $i.UseShellExecute=$false; $p=[Diagnostics.Process]::Start($i); if($p.WaitForExit(350000)){exit $p.ExitCode}; & ($env:SYS32+'\taskkill.exe') /f /t /pid $p.Id | Out-Null; exit 124"
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="124" exit /b %RC%
 echo THEODORE SETUP_FAILED: cause TIMEOUT: Theodore's installer reached its time limit.

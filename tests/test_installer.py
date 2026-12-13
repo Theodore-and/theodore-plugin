@@ -333,7 +333,7 @@ class Installer(unittest.TestCase):
         import time
         installer = self.box.installer()
         python_key = next(part["url"].split("/dl/", 1)[1] for part in self.api.runtime["parts"] if part["part"] == "python")
-        self.api.dl_delays[python_key] = 60
+        self.api.dl_delays[python_key] = 120
         # Scale down the production watchdog with every network timeout left at its real value.
         source = installer.read_bytes()
         if IS_WINDOWS:
@@ -343,11 +343,12 @@ class Installer(unittest.TestCase):
         installer.write_bytes(source)
         began = time.monotonic()
         result = self.install(installer=installer)
-        # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), where this took 51-55 s on 7 Dec
         self.assertLess(time.monotonic() - began, wall_bound(40))
         self.assertEqual(result.returncode, 68, result.stdout + result.stderr)
         self.assertIn("cause TIMEOUT", status_lines(result.stdout)[0])
-        self.assertTrue(any(r["path"] == f"/dl/{python_key}" for r in self.api.requests))
+        # Cut while the first download was still waiting: curl gives a silent download up after 30 s and the installer
+        # asks again, so a second request is an installer that went on past its limit, however fast the machine is.
+        self.assertEqual([r["path"] for r in self.api.requests].count(f"/dl/{python_key}"), 1)
 
     def test_a_stalled_bootstrap_resumes_the_pinned_archive(self):
         installer = self.box.installer()
