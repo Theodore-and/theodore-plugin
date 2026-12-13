@@ -1,6 +1,8 @@
 # Changes
 
-## 0.5.47
+## 0.5.48
+
+0.5.47 was on staging only. The card it showed in the chat is not in this version.
 
 - Logging in and waiting for set-up are no longer shown as failed commands.
 - Where plugins are turned off, Theodore says so and, if you agree, adds its parts without the plugin. Updates keep them
