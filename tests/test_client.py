@@ -654,18 +654,28 @@ class Engine(ClientCase):
         self.assertEqual(self.state("engines/current.json"), {"version": "1.0.1", "previous": self.ENGINE_VERSION})
         self.assertEqual(self.client("pptx", "version").stdout.strip(), "1.0.1")
 
-    def test_slow_download_applies_at_the_next_guide_not_in_between(self):
+    def test_slow_download_applies_at_the_next_guide_and_never_to_a_deck_in_progress(self):
         self.ready()
+        deck = self.box.tmp / "deck in progress"
+        deck.mkdir()
+        self.assertEqual(self.client("pptx", "start", str(deck)).returncode, 0)
         self.api.publish_engine("1.0.1", engine_zip("1.0.1"))
         later = {"THEODORE_TEST_CLOCK_OFFSET": str(7 * 3600), "THEODORE_TEST_UPDATE_WAIT": "0"}
         first = self.client("guide", "pptx", env=later)             # the download is not awaited: still the old engine
         self.assertIn(f"pptx {self.ENGINE_VERSION} ", first.stdout.splitlines()[0])
         self.box.wait_jobs()
         self.assertTrue((self.box.home / "engines" / "1.0.1").is_dir(), "the new engine was staged in the background")
-        self.assertEqual(self.client("pptx", "version", env=later).stdout.strip(), self.ENGINE_VERSION, "a build never switches version")
+        # Any command finds the staged engine due and starts the detached check that applies it (install.update_due), so
+        # which engine is current in between depends on which of the two is first (13 Dec 2026, a hosted Intel Mac: the
+        # check). What never changes is the engine of a deck already started.
+        self.assertEqual(self.client("pptx", "apply", str(deck), env=later).returncode, 0)
+        self.assertEqual((deck / ".pptx-state" / "engine-used.txt").read_text(), self.ENGINE_VERSION, "a build never switches version")
+        self.box.wait_jobs()
         second = self.client("guide", "pptx", env=later)            # inside the six-hour window: no check, but the staged engine applies
         self.assertIn("pptx 1.0.1 ", second.stdout.splitlines()[0])
         self.assertEqual(self.client("pptx", "version", env=later).stdout.strip(), "1.0.1")
+        self.assertEqual(self.client("pptx", "apply", str(deck), env=later).returncode, 0)
+        self.assertEqual((deck / ".pptx-state" / "engine-used.txt").read_text(), self.ENGINE_VERSION, "nor after it applied")
 
     def test_workspace_stays_on_the_engine_that_started_it(self):
         self.ready()

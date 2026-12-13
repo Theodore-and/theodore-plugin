@@ -206,7 +206,17 @@ def fake_runtime_parts() -> dict[str, tuple[str, bytes | Path]]:
 def _fake_runtime_parts(node: str | None) -> dict[str, tuple[str, bytes]]:
     # The runtime's python names itself to what it runs (THEODORE_TEST_STARTED_BY), so a test can tell it from the
     # engine's venv, whose interpreter is the test's own Python directly.
-    wrapper = f'#!/bin/sh\nTHEODORE_TEST_STARTED_BY=runtime-python exec "{sys.executable}" "$@"\n'.encode()
+    # macOS loses a priority set on a process while it execs (13 Dec 2026: 321 of 2,500 starts through a shell like this
+    # one, none of 2,500 started directly, as the client starts the real interpreter). So where a first start's test
+    # waits for its low priority (FIRST_START_WAIT_NICE), this shell has it before its exec; 150 s at most, and not at
+    # all where there is no ps.
+    wrapper = f'''#!/bin/sh
+case "${{FIRST_START_WAIT_NICE:-}} $* " in
+  [1-9]*" serve "*) n=0
+    while [ $n -lt 1500 ] && ni=$(ps -o ni= -p $$ 2>/dev/null) && [ "$ni" -lt "$FIRST_START_WAIT_NICE" ]; do n=$((n+1)); sleep 0.1; done ;;
+esac
+THEODORE_TEST_STARTED_BY=runtime-python exec "{sys.executable}" "$@"
+'''.encode()
     node_script = (f'#!/bin/sh\nexec "{node}" "$@"\n' if node else '#!/bin/sh\necho v24.0.0-fake\n').encode()
     return {
         "python": ("python.tar.gz", tar_bytes({"python/bin/python3": (wrapper, 0o755)})),

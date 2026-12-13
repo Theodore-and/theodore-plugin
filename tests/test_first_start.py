@@ -47,9 +47,9 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))     # as the eng
 import first_start_probe                    # compiled by this start, kept beside its source
 # The client lowers a started worker's priority just after it starts it, so a worker that runs first (a loaded
 # machine) can read the priority it was born with: when asked, wait for the priority to come, as long as the client
-# waits for a first start to end (install.FIRST_START_WAIT_S, 180 s) less a margin. 10 s was not enough on the hosted
-# Intel Mac running the whole suite (8 Dec 2026: 0 against 10); a priority that comes at once costs nothing, and one
-# that never comes still fails the test.
+# waits for a first start to end (install.FIRST_START_WAIT_S, 180 s) less a margin. A priority that comes at once costs
+# nothing, and one that never comes still fails the test. (Through the stand-in runtime's shell, the shell waits for
+# it before its exec: tests/support.py.)
 low = int(os.environ.get("FIRST_START_WAIT_NICE") or 0)
 if low and hasattr(os, "getpriority"):
     import time
