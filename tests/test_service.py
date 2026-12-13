@@ -3152,6 +3152,16 @@ class StyleThroughTheTool(ServiceCase):
         self.assertEqual(len(self.api.preferences), 1)
         self.assertIn("rounded corners and gradients", self.api.preferences[0]["text"])
 
+    def test_a_session_with_the_tools_is_never_told_to_load_the_plugin(self):
+        (self.box.home / "state" / "welcome.json").write_text(json.dumps({"owed": True}))
+        self.service()
+        relay, got = self.connect(role="relay")
+        for call_id, verb in (("y3", "status"), ("y4", "doctor")):
+            said = Collector.stdout(self.call(relay, got, call_id, [verb], tool="theodore"))
+            self.assertIn("THEODORE ", said)
+            self.assertNotIn("/reload-plugins", said)
+            self.assertNotIn("new session", said)
+
 
 class Relay(ServiceCase):
     """`theodore mcp` against the real service: the plugin's tools and calls answered out of order."""

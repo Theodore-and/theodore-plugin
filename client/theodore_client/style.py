@@ -18,6 +18,7 @@ person chose is never repeated back to them as part of the onboarding.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from . import core
@@ -260,13 +261,18 @@ def command(action: str | None, values: list[str]) -> int:
     def call(route: str, **kwargs):
         return _api(route, "preferences", **kwargs)
 
+    # Through the plugin's tools no variable names the assistant; its relay's hello did. For these questions only: the
+    # welcome and doctor read _host() for advice (reload, a new session) a session that has the tools does not need.
+    named = os.environ.get("THEODORE_HOST")
+    host = _host() or (named if named in ("claude-code", "codex") else None)
+
     if action in (None, "show", "ask"):
         if answered_elsewhere(call):
             return core.emit(Status("OK", "this account already has its style note; nothing to ask.",
                                     "go on with the deck.", None))
         mark_asked()            # asked once: a question left unanswered is not asked again
         return core.emit(Status("OK", "the person's style is asked once, now, before the first deck is planned.",
-                                instructions(_host()), None))
+                                instructions(host), None))
     if action != "save":
         raise core.usage(f"style takes nothing or save ('{action}' given).")
     if core.cloud_installation():
