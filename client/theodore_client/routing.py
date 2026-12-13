@@ -58,9 +58,11 @@ CODEX_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: whe
 
 
 # Where an assistant has Theodore without its plugin (without_plugin.py), the line names the copied skills and the Studio
-# agent as they are listed there: Theodore's texts name the plugin's, theodore:studio.
-COPIED_SKILLS = "(theodore-deck-design, theodore-pptx)"
-PLUGIN_SKILLS = "(theodore:deck-design, theodore:pptx)"
+# agent as they are listed there: Theodore's texts name the plugin's, theodore:studio. Where the company allows no skills
+# of the person's own, it names the tool server's two tools that stand for them.
+PLUGIN_SKILLS = "the Theodore skills (theodore:deck-design, theodore:pptx)"
+COPIED_SKILLS = "the Theodore skills (theodore-deck-design, theodore-pptx)"
+TOOLS_FOR_SKILLS = "Theodore's tools (mcp__theodore__guide for its method, then mcp__theodore__pptx)"
 
 
 AGENT_TEXT = "Where Theodore's texts name its agent theodore:studio, it is theodore-studio here."
@@ -69,18 +71,24 @@ AGENT_TEXT = "Where Theodore's texts name its agent theodore:studio, it is theod
 _HOSTS = {"claude": "claude-code", "codex": "codex"}         # targets()' names -> the assistants' own in the record
 
 
-def _own_names(record: dict, assistant: str) -> tuple[bool, bool]:
-    """Whether this assistant has Theodore's skills as copies, and its agent as a file of its own."""
+def _own_names(record: dict, assistant: str) -> tuple[str, bool]:
+    """What the line calls Theodore's skills in this assistant, and whether its agent is a file of its own."""
     from . import without_plugin
     host = _HOSTS[assistant]
     copies = record.get(without_plugin.SKILLS_KEYS[host])       # Codex's are links that keep their names, except on Windows
-    return bool(copies) and (host == "claude-code" or core.IS_WINDOWS), "agent" in without_plugin.added(record, host)
+    added = without_plugin.added(record, host)
+    skills = PLUGIN_SKILLS
+    if copies and (host == "claude-code" or core.IS_WINDOWS):
+        skills = COPIED_SKILLS
+    elif host == "claude-code" and "server" in added:
+        skills = TOOLS_FOR_SKILLS
+    return skills, "agent" in added
 
 
-def sentence(assistant: str = "claude", copied: bool = False, agent: bool = False) -> str:
-    """The block's line for one assistant ("claude" or "codex", as targets() names them); `copied`, `agent`:
-    it has Theodore's skills and its Studio agent as files of its own, not from the plugin."""
-    text = TEXT.replace(PLUGIN_SKILLS, COPIED_SKILLS) if copied else TEXT
+def sentence(assistant: str = "claude", skills: str = PLUGIN_SKILLS, agent: bool = False) -> str:
+    """The block's line for one assistant ("claude" or "codex", as targets() names them); `skills`, `agent`:
+    _own_names."""
+    text = TEXT.replace(PLUGIN_SKILLS, skills)
     base = text[:-1] + f"; to uninstall Theodore, run {core.quoted_launcher()} uninstall."
     return " ".join([base] + [CODEX_TEXT] * (assistant == "codex") + [AGENT_TEXT] * agent)
 
@@ -88,8 +96,8 @@ def sentence(assistant: str = "claude", copied: bool = False, agent: bool = Fals
 RECORD_KEY = "instructions"
 
 
-def block(newline: str = "\n", assistant: str = "claude", copied: bool = False, agent: bool = False) -> str:
-    return newline.join((BEGIN, sentence(assistant, copied, agent), END)) + newline
+def block(newline: str = "\n", assistant: str = "claude", skills: str = PLUGIN_SKILLS, agent: bool = False) -> str:
+    return newline.join((BEGIN, sentence(assistant, skills, agent), END)) + newline
 
 
 def targets() -> list[tuple[str, Path, str | None]]:
@@ -155,7 +163,7 @@ def _same_file_key(path: Path) -> str:
         return str(path)
 
 
-def write(path: Path, assistant: str = "claude", copied: bool = False, agent: bool = False) -> tuple[str, bool]:
+def write(path: Path, assistant: str = "claude", skills: str = PLUGIN_SKILLS, agent: bool = False) -> tuple[str, bool]:
     """Write or update the assistant's block in one file. Returns (what happened, created the file)."""
     path = _real(path)
     text = _read(path)
@@ -165,7 +173,7 @@ def write(path: Path, assistant: str = "claude", copied: bool = False, agent: bo
     if span is False:
         return f"not changed ({path} has a Theodore marker without its pair)", False
     nl = _newline(text)
-    wanted = block(nl, assistant, copied, agent)
+    wanted = block(nl, assistant, skills, agent)
     if span is None:
         created = not path.exists()
         if not text:

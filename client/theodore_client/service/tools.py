@@ -1,4 +1,4 @@
-"""The service's tools (C1 `call.tool`): pptx, theodore, guide, specimen, list, search, chat, card.
+"""The service's tools (C1 `call.tool`): pptx, theodore, guide, specimen, list, search, chat.
 
 Each runs on the call's thread inside its context (context.entered): the environment overlay, the session, the
 refusal facts and what it prints are the call's own. A status (core.Status) is answered as the command line answers
@@ -11,7 +11,6 @@ it (core.emit: the refusal block once refused, an automatic report when the stat
   prefs, studio, packs, update, version, whoami, login, usage, guide, specimen, skill, and stop).
 - guide, specimen, list: the texts (texts.Texts, lane D's): one authorised request per call, bodies in memory.
 - search, and specimen's sheet option: worked-slide search (worked.py), one authorised request per call, nothing on disk.
-- card: the card in the chat and what it asks for (card.py), for an assistant that draws one.
 - chat: the one tool of the Claude app's chat and of Codex (chat.py).
 """
 
@@ -72,7 +71,6 @@ def run(service, call) -> tuple[int, list]:
             conversations.serving(getattr(call, "client", None)):
         # Never for the names the tool server asks for itself at every session's start: that is nobody using Theodore.
         asked = not (call.tool == "list" and call.client_role == "relay" and (call.params or {}).get("form") == "tools")
-        asked = asked and call.tool != "card"       # nor the set-up's card, which looks by itself while it is open
         if asked and (call.tool != "theodore" or list(call.args)[:1] in (["guide"], ["specimen"], ["skill"], ["search"])):
             conversations.note_used()       # Theodore ran in this conversation (only while its requests are shared)
         handler = HANDLERS[call.tool]
@@ -91,9 +89,8 @@ def run(service, call) -> tuple[int, list]:
 
 def _status(service, call, status: Status) -> int:
     """Answer a status as the command line does; drop held texts on a refusal (mcp.call_tool's rule)."""
-    from .. import card
     with capture.captured() as printed:
-        code = core.emit(card.instead(status))
+        code = core.emit(status)
     call.out(printed.getvalue())
     if core.refused() or status.name not in KEEP_HELD_ON:
         _forget_texts(service, refused=core.refused() or (status.name in REFUSALS and not getattr(status, "keeps_sheets", False)))
@@ -622,18 +619,7 @@ def tool_chat(service, call) -> int:
     return chat.call(service, call)
 
 
-def tool_card(service, call) -> int:
-    """Theodore's card (card.py): the whole MCP result, as JSON, as the chat's."""
-    from .. import card
-    try:
-        result = card.call(str(call.params.get("name") or ""), call.params.get("arguments") or {}, bool(call.params.get("chat")))
-    except Status as status:
-        result = {"content": [{"type": "text", "text": status.render()}], "isError": True}
-    call.out(json.dumps(result, ensure_ascii=False))
-    return 1 if result.get("isError") else 0
-
-
 HANDLERS = {"pptx": tool_pptx, "theodore": tool_theodore, "guide": tool_guide, "specimen": tool_specimen,
-            "list": tool_list, "search": worked.tool_search, "chat": tool_chat, "card": tool_card}
+            "list": tool_list, "search": worked.tool_search, "chat": tool_chat}
 
 __all__ = ["run", "HANDLERS", "attach_pictures", "account"]

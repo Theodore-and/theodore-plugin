@@ -385,21 +385,18 @@ def rpc(ident, method: str, params: dict | None = None) -> dict:
     return message
 
 
-def initialize(ident, client: str, protocol: str = "2025-06-18", cards: bool = False) -> dict:
-    draws = {"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}} if cards else {}
-    return rpc(ident, "initialize", {"protocolVersion": protocol, "capabilities": draws, "clientInfo": {"name": client, "version": "1"}})
+def initialize(ident, client: str, protocol: str = "2025-06-18") -> dict:
+    return rpc(ident, "initialize", {"protocolVersion": protocol, "capabilities": {}, "clientInfo": {"name": client, "version": "1"}})
 
 
 def lines_of(*messages) -> bytes:
     return b"".join((m if isinstance(m, bytes) else json.dumps(m).encode("utf-8")) + b"\n" for m in messages)
 
 
-def handshake(ident, client: str, protocol: str, cards: bool = False) -> bytes:
-    """initialize, initialized and the first tools/list, as a host sends them; from one that draws the card, the card too."""
+def handshake(ident, client: str, protocol: str) -> bytes:
+    """initialize, initialized and the first tools/list, as a host sends them."""
     list_id = f"{ident}-list" if isinstance(ident, str) else ident + 1
-    more = [rpc(90, "resources/list"), rpc(91, "resources/templates/list"), rpc(92, "resources/read", {"uri": "ui://theodore/card.html"})]
-    return lines_of(initialize(ident, client, protocol, cards), rpc(None, "notifications/initialized"), rpc(list_id, "tools/list"),
-                    *(more if cards else []))
+    return lines_of(initialize(ident, client, protocol), rpc(None, "notifications/initialized"), rpc(list_id, "tools/list"))
 
 
 def stub_launcher(folder: Path, says: str = "") -> Path:
@@ -458,9 +455,9 @@ class Parity(unittest.TestCase):
         self.addCleanup(box.close)
         launcher = stub_launcher(box.tmp)
         for args, client in VARIANTS:
-            for cards, (ident, protocol) in [(False, asked) for asked in ASKED] + [(True, ASKED[0])]:
-                with self.subTest(args=args, client=client, id=ident, protocol=protocol, cards=cards):
-                    data = handshake(ident, client, protocol, cards)
+            for ident, protocol in ASKED:
+                with self.subTest(args=args, client=client, id=ident, protocol=protocol):
+                    data = handshake(ident, client, protocol)
                     fresh = Sandbox()               # the client's server writes its first start's line (lever 2): its own home each time
                     self.addCleanup(fresh.close)
                     theirs = real_server(fresh.env, data, *args)
@@ -469,10 +466,9 @@ class Parity(unittest.TestCase):
                     (home / "state").mkdir(parents=True)
                     ours = run_responder(home, launcher, data, *args)
                     self.assertEqual(ours.returncode, 0, ours.stderr[-800:])
-                    by_id = lambda out: sorted(out.splitlines(), key=lambda line: str(json.loads(line)["id"]))   # noqa: E731  the server's first list may come last
-                    expected = by_id(theirs.stdout)
-                    self.assertEqual(len(expected), 5 if cards else 2, theirs.stdout[:400])
-                    self.assertTrue(by_id(ours.stdout) == expected, (ours.stdout[:2000], theirs.stdout[:2000]))
+                    expected = theirs.stdout.splitlines()
+                    self.assertEqual(len(expected), 2, theirs.stdout[:400])
+                    self.assertEqual(ours.stdout.splitlines(), expected)
                     if not IS_WINDOWS:
                         self.assertNotIn(b"\r", ours.stdout)
                     self.assertFalse(ours.stdout.startswith(b"\xef\xbb\xbf"), "no BOM")
@@ -577,31 +573,6 @@ class Responder(unittest.TestCase):
             self.assertEqual(text, self.status.rstrip("\n").replace("run the same command again", "call the same Theodore tool again"))
         self.assertLess(time.monotonic() - started, 15, "bounded: the second call queued behind the first waits less")
         self.assertIn("tool guide answered before set-up was ready", (self.home / "logs" / "first-start.log").read_text())
-
-    def test_the_card_shows_where_the_set_up_stands_with_no_wait(self):
-        done = lambda says: self.answers(run_responder(self.home, stub_launcher(self.box.tmp, says), lines_of(     # noqa: E731
-            initialize(1, "claude-ai", cards=True), rpc(2, "tools/call", {"name": "show", "arguments": {"what": "setup"}}),
-            rpc(3, "tools/call", {"name": "card", "arguments": {"do": "state"}}))).stdout)
-        started = time.monotonic()
-        _hello, shown, state = done(self.status)
-        self.assertLess(time.monotonic() - started, 10)
-        self.assertEqual(shown["result"]["structuredContent"], {"view": "setup", "state": "working", "part": "start", "percent": 41})
-        self.assertEqual(shown["result"]["structuredContent"], state["result"]["structuredContent"])
-        self.assertIn("end your turn", shown["result"]["content"][0]["text"])
-        state = done("THEODORE SETUP_IN_PROGRESS: Theodore is still setting up its runtime on this computer (downloading node, 63%).\n")[2]
-        self.assertEqual(state["result"]["structuredContent"], {"view": "setup", "state": "working", "part": "runtime", "percent": 63})
-        failed = 'THEODORE SETUP_FAILED: cause DISK: the disk is full (3% free).\nNEXT: make room.\nTELL THE USER: The "disk" is full.'
-        state = done(failed)[2]
-        self.assertEqual(state["result"]["structuredContent"], {"view": "setup", "state": "failed", "why": failed})
-
-    def test_another_tool_sends_to_the_card_where_the_assistant_draws_it(self):
-        started = time.monotonic()
-        answers = self.answers(run_responder(self.home, self.launcher, lines_of(
-            initialize(1, "claude-ai", cards=True), rpc(2, "tools/call", {"name": "theodore", "arguments": {"action": "begin"}}))).stdout)
-        self.assertLess(time.monotonic() - started, 10, "the card waits, not the call")
-        lines = answers[1]["result"]["content"][0]["text"].splitlines()
-        self.assertEqual(lines[0], self.status.splitlines()[0])
-        self.assertIn('call the Theodore tool show with what "setup"', lines[1])
 
     def test_once_the_runtime_is_there_a_call_hands_the_session_over_and_reads_no_further(self):
         self.make_ready(complete=False)         # until the runtime is complete, the call is the responder's

@@ -48,8 +48,6 @@ try {
     foreach ($key in 'protocols', 'init-code', 'init-chat', 'init-plain', 'init-codex', 'tools-plugin', 'tools-chat') {
         if (-not $data.ContainsKey($key)) { exit 11 }
     }
-    $cardFile = Get-FsPath $fsDir 'card-1.txt'      # Theodore's card (first-start.sh); deck-design's copy has none beside it
-    if (-not [IO.File]::Exists($cardFile)) { $cardFile = Get-FsPath $fsDir '..\..\pptx\scripts\card-1.txt' }
     $conf = [IO.File]::ReadAllText((Get-FsPath $fsDir 'launcher.json'), $utf8)
     $found = [regex]::Match($conf, '"stage1_client_version"\s*:\s*"([A-Za-z0-9.+-]+)"')
     if (-not $found.Success) { exit 11 }
@@ -237,7 +235,19 @@ function Get-FsSetupStatus { # the launcher's three-line status of the set-up, a
     }
 }
 
-function Get-FsStatusNow { # the set-up's own words; hands over instead once the client can take the session (first-start.sh)
+$script:fsLastStatus = [DateTime]::MinValue
+function Invoke-FsToolCall($idText, [string]$tool) {
+    $budget = 15; $queued = 5
+    if ($env:THEODORE_FIRST_START_WAIT -match '^[0-9]{1,3}$') { $budget = [int]$env:THEODORE_FIRST_START_WAIT; $queued = 1 }   # tests
+    if (([DateTime]::Now - $script:fsLastStatus).TotalSeconds -le 1.5) { $budget = $queued }     # queued behind a call just answered
+    Start-FsSetup
+    $waited = 0
+    while (-not (Test-FsCanHandOver) -and $waited -lt $budget) {
+        if (([IO.File]::Exists((Get-FsPath $fsHome 'state\bootstrap\failed'))) -and -not (Test-FsJobAlive)) { break }
+        [Threading.Thread]::Sleep(1000)
+        $waited++
+    }
+    if (Test-FsCanHandOver) { Exit-FsAdopt 10 }
     $status = ''
     $complete = $false
     try {
@@ -252,51 +262,10 @@ function Get-FsStatusNow { # the set-up's own words; hands over instead once the
         try { $status = Get-FsSetupStatus } catch { $status = '' }
     }
     if (Test-FsCanHandOver) { Exit-FsAdopt 10 }
-    $status = $status.Replace("`r`n", "`n").Trim()
+    $status = $status.Replace("`r`n", "`n").Trim().Replace('run the same command again', 'call the same Theodore tool again')
     if (-not $status) {
         # Only when the launcher said nothing: its own status at the set-up's start, word for word (theodore.cmd).
-        $status = "THEODORE SETUP_IN_PROGRESS: Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at 0% (starting).`nNEXT: run the same command again in 20 seconds. Do not use another slide tool meanwhile.`nTELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
-    }
-    return $status
-}
-
-function Invoke-FsCardCall($idText) { # where the set-up stands, for the card (client card.py, state)
-    Start-FsSetup
-    if (Test-FsCanHandOver) { Exit-FsAdopt 10 }
-    $status = Get-FsStatusNow
-    $first = $status.Split("`n")[0]
-    $percent = 0
-    $found = [regex]::Match($first, '([0-9]{1,3})%', [Text.RegularExpressions.RegexOptions]::RightToLeft)
-    if ($found.Success) { $percent = [int]$found.Groups[1].Value }
-    if ($first.StartsWith('THEODORE SETUP_IN_PROGRESS: ')) {
-        $part = $(if ($first.Contains('the first part is at ')) { 'start' } else { 'runtime' })
-        $state = '"working","part":"' + $part + '","percent":' + $percent
-    } elseif ($first.StartsWith('THEODORE OK: ')) {
-        $state = '"working","part":"runtime","percent":100'
-    } else {
-        $state = '"failed","why":' + (ConvertTo-FsJson $status)
-    }
-    $text = ConvertTo-FsJson ($first + "`nNEXT: " + $data['card-wait'] + "`nTELL THE USER: " + $data['card-tell'])
-    Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + ',"result":{"content":[{"type":"text","text":' + $text + '}],"structuredContent":{"view":"setup","state":' + $state + '}}}')
-}
-
-$script:fsLastStatus = [DateTime]::MinValue
-function Invoke-FsToolCall($idText, [string]$tool) {
-    $budget = 15; $queued = 5
-    if ($env:THEODORE_FIRST_START_WAIT -match '^[0-9]{1,3}$') { $budget = [int]$env:THEODORE_FIRST_START_WAIT; $queued = 1 }   # tests
-    if ($script:fsCards -and $budget -gt 2) { $budget = 2 }         # the card waits, not the call
-    if (([DateTime]::Now - $script:fsLastStatus).TotalSeconds -le 1.5) { $budget = $queued }     # queued behind a call just answered
-    Start-FsSetup
-    $waited = 0
-    while (-not (Test-FsCanHandOver) -and $waited -lt $budget) {
-        if (([IO.File]::Exists((Get-FsPath $fsHome 'state\bootstrap\failed'))) -and -not (Test-FsJobAlive)) { break }
-        [Threading.Thread]::Sleep(1000)
-        $waited++
-    }
-    if (Test-FsCanHandOver) { Exit-FsAdopt 10 }
-    $status = (Get-FsStatusNow).Replace('run the same command again', 'call the same Theodore tool again')
-    if ($script:fsCards -and $status.StartsWith('THEODORE SETUP_IN_PROGRESS: ')) {
-        $status = $status.Split("`n")[0] + "`nNEXT: " + $data['card-next'] + "`nTELL THE USER: " + $data['card-tell']
+        $status = "THEODORE SETUP_IN_PROGRESS: Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at 0% (starting).`nNEXT: call the same Theodore tool again in 20 seconds. Do not use another slide tool meanwhile.`nTELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
     }
     $text = ConvertTo-FsJson $status
     Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + ',"result":{"content":[{"type":"text","text":' + $text + '}]}}')
@@ -307,7 +276,6 @@ function Invoke-FsToolCall($idText, [string]$tool) {
 }
 
 $tools = $data['tools-plugin']
-$script:fsCards = $false        # the assistant draws Theodore's card
 Write-FsLog "started (for $(if ($fsFor) { $fsFor } else { 'plugin' }))"
 try { [IO.File]::WriteAllBytes($fsAdopt + '.read', [byte[]]@()) } catch { exit 11 }     # before the first byte read
 try {
@@ -361,11 +329,6 @@ try {
             } else {
                 $template = $data['init-plain']
             }
-            $script:fsCards = $text.Contains('"io.modelcontextprotocol/ui"') -and $data.ContainsKey('tools-card') -and [IO.File]::Exists($cardFile)
-            if ($script:fsCards) {
-                $template = $template.Replace('"listChanged":true}', '"listChanged":true},"resources":{}')
-                $tools = $tools.Substring(0, $tools.Length - 3) + ',' + $data['tools-card'] + ']}}'
-            }
             $protocols = $data['protocols'].Split(' ')
             $asked = Get-FsString $params 'protocolVersion'
             $protocol = $protocols[0]
@@ -394,18 +357,10 @@ try {
             if ($hasId) {
                 $script:fsPending = $bytes
                 $tool = Get-FsString $params 'name'
-                if ($script:fsCards -and $tool -cin 'show', 'card') { Invoke-FsCardCall $idText }
-                else { Invoke-FsToolCall $idText $(if ($tool) { [regex]::Replace($tool, '[^A-Za-z0-9_-]', '') } else { '?' }) }
+                Invoke-FsToolCall $idText $(if ($tool) { [regex]::Replace($tool, '[^A-Za-z0-9_-]', '') } else { '?' })
                 $script:fsPending = $null
             }
         } elseif ($method.StartsWith('notifications/')) {
-        } elseif ($hasId -and $script:fsCards -and $method -ceq 'resources/read') {
-            Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + [IO.File]::ReadAllText($cardFile, $utf8) + [IO.File]::ReadAllText($cardFile.Replace('card-1.txt', 'card-2.txt'), $utf8).TrimEnd())
-        } elseif ($hasId -and $script:fsCards -and $method -ceq 'resources/list') {
-            $at = $data['card-list'].IndexOf('@ID@', [StringComparison]::Ordinal)
-            Write-FsAnswer ($data['card-list'].Substring(0, $at) + $idText + $data['card-list'].Substring($at + 4))
-        } elseif ($hasId -and $script:fsCards -and $method -ceq 'resources/templates/list') {
-            Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + ',"result":{"resourceTemplates":[]}}')
         } elseif ($hasId) {
             Write-FsAnswer ('{"jsonrpc":"2.0","id":' + $idText + ',"error":{"code":-32601,"message":' + (ConvertTo-FsJson ('method not found: ' + $method)) + '}}')
         }

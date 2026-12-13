@@ -34,7 +34,7 @@ EXIT_STILL_RUNNING = 124
 WAIT_DEFAULT_S = 300.0            # `theodore wait <call-id>` without --timeout (or the caller's deadline) waits this long
 WAIT_MAX_S = 570.0                # the most it waits: under the Bash tool's 10 minutes
 EXIT_CANCELLED = 130
-TOOLS = ("pptx", "theodore", "guide", "specimen", "list", "search", "chat", "card")
+TOOLS = ("pptx", "theodore", "guide", "specimen", "list", "search", "chat")
 COUNTERS = ("spawned", "deck_hashes", "deckjs_full_parses", "packages_written", "files_written", "user_files_written",
             "http_requests", "tls_handshakes")
 

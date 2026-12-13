@@ -29,9 +29,8 @@ const PLUGIN_TOOLS: &str = include_str!("../assets/mcp-tools.json");
 const CHAT_TOOLS: &str = include_str!("../assets/chat-tools.json");
 /// The client's initialize instructions for Codex and Claude app chats (front/assets/chat-instructions.json).
 const CHAT_INSTRUCTIONS: &str = include_str!("../assets/chat-instructions.json");
-/// Theodore's icon, and what the server says about its card to a host that draws it (client card.py; the card itself is
-/// the client's own files).
-const CARD: &str = include_str!("../assets/card.json");
+/// Theodore's icon, for every `initialize` (mcp.py icons).
+const ICONS: &str = include_str!("../assets/icons.json");
 /// The protocol versions the client's own server accepts (mcp.py PROTOCOL_VERSIONS); the first is the default.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_PICTURES: usize = 12;
@@ -134,13 +133,6 @@ pub fn static_tools(chat: bool) -> Vec<Json> {
         .unwrap_or_default()
 }
 
-/// The host draws MCP Apps, as its `initialize` says (card.supported).
-fn draws_cards(card: &Json, params: &Json) -> bool {
-    let name = card.get("extension").and_then(Json::as_str).unwrap_or("");
-    let Some(app @ Json::Obj(_)) = params.get("capabilities").and_then(|c| c.get("extensions")).and_then(|e| e.get(name)) else { return false };
-    app.get("mimeTypes").and_then(Json::as_array).map_or(true, |types| types.is_empty() || types.iter().any(|t| Some(t) == card.get("mime")))
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     /// Before the service answered (or while it is being reached again): calls wait in the table.
@@ -178,7 +170,6 @@ struct State {
     init_id: Option<Json>,
     initialized: bool,
     chat: bool,
-    cards: bool,
     calls: BTreeMap<u64, Call>,
     next: u64,
     tools: Option<Vec<Json>>,
@@ -197,7 +188,6 @@ struct Relay {
     opts: Opts,
     cwd: PathBuf,
     overlay: Json,
-    card: Json,
     session_id: String,
     out: Mutex<io::Stdout>,
     st: Mutex<State>,
@@ -228,9 +218,9 @@ fn text_result(text: &str, error: bool) -> Json {
         .with("isError", Json::Bool(error))
 }
 
-/// The service answers the chat's one tool and the card with the MCP result itself, as JSON: passed on as it is.
+/// The service answers the chat's one tool with the MCP result itself, as JSON: passed on as it is.
 fn whole_result(call: &Call) -> Option<Json> {
-    if call.tool != "chat" && call.tool != "card" {
+    if call.tool != "chat" {
         return None;
     }
     json::parse(call.stdout.trim()).ok().filter(|r| r.get("content").and_then(Json::as_array).is_some())
@@ -262,7 +252,6 @@ pub fn main(opts: Opts) -> i32 {
         opts,
         cwd,
         overlay,
-        card: json::parse(CARD).unwrap_or(Json::Null),
         session_id,
         out: Mutex::new(io::stdout()),
         st: Mutex::new(State {
@@ -274,7 +263,6 @@ pub fn main(opts: Opts) -> i32 {
             init_id: None,
             initialized: false,
             chat: false,
-            cards: false,
             calls: BTreeMap::new(),
             next: 0,
             tools: None,
@@ -383,9 +371,6 @@ impl Relay {
             }
             "tools/list" => self.on_list(raw, id.unwrap_or(Json::Null)),
             "tools/call" => self.on_call(&message, raw, id.unwrap_or(Json::Null)),
-            "resources/list" | "resources/templates/list" | "resources/read" if lock(&self.st).cards => {
-                self.emit(&self.resources(&method, &message, &id.unwrap_or(Json::Null)));
-            }
             "notifications/cancelled" => self.on_cancelled(&message, raw),
             _ => {
                 if let Some(id) = id {
@@ -394,33 +379,6 @@ impl Relay {
                     } else {
                         self.emit(&error_response(&id, -32601, &format!("method not found: {method}")));
                     }
-                }
-            }
-        }
-    }
-
-    /// The installed client's card, in its files (client card.py, FILES); none in a client from before it.
-    fn card_files(&self) -> Vec<PathBuf> {
-        let folder = self.launch.client_dir.join("theodore_client").join(self.card.get("folder").and_then(Json::as_str).unwrap_or(""));
-        let names = self.card.get("files").and_then(Json::as_array);
-        names.into_iter().flatten().filter_map(Json::as_str).map(|name| folder.join(name)).collect()
-    }
-
-    /// The one resource, Theodore's card, for a host that draws it (mcp.py Relay._resources).
-    fn resources(&self, method: &str, message: &Json, id: &Json) -> Json {
-        let part = |name: &str| self.card.get(name).cloned().unwrap_or(Json::Null);
-        match method {
-            "resources/list" => response(id, Json::obj().with("resources", Json::Arr(vec![part("resource")]))),
-            "resources/templates/list" => response(id, Json::obj().with("resourceTemplates", Json::Arr(Vec::new()))),
-            _ => {
-                let mut content = part("content");
-                let asked = message.get("params").and_then(|p| p.get("uri"));
-                match self.card_files().iter().map(std::fs::read_to_string).collect::<io::Result<String>>() {
-                    Ok(text) if asked.is_some() && asked == content.get("uri") => {
-                        content.set("text", Json::Str(text));
-                        response(id, Json::obj().with("contents", Json::Arr(vec![content])))
-                    }
-                    _ => error_response(id, -32002, "resource not found"),
                 }
             }
         }
@@ -439,10 +397,8 @@ impl Relay {
         } else {
             chat_instructions(&self.home, &name)
         };
-        let cards = draws_cards(&self.card, &params) && self.card_files().last().is_some_and(|f| f.is_file());
         let start = {
             let mut st = lock(&self.st);
-            st.cards = cards;
             st.chat = self.opts.for_host.is_some() || is_claude_app(&name);
             st.client_name = name;
             st.client_version = version;
@@ -457,17 +413,13 @@ impl Relay {
             st.connector = true;
             start
         };
-        let mut capabilities = Json::obj().with("tools", Json::obj().with("listChanged", Json::Bool(true)));
-        if cards {
-            capabilities.set("resources", Json::obj());
-        }
         let mut server = Json::obj().with("name", "theodore".into()).with("version", crate::VERSION.into());
-        if let Some(icons) = self.card.get("icons") {
-            server.set("icons", icons.clone());
+        if let Ok(icons) = json::parse(ICONS) {
+            server.set("icons", icons);
         }
         let mut result = Json::obj()
             .with("protocolVersion", protocol.into())
-            .with("capabilities", capabilities)
+            .with("capabilities", Json::obj().with("tools", Json::obj().with("listChanged", Json::Bool(true))))
             .with("serverInfo", server);
         if let Some(text) = instructions {
             result.set("instructions", Json::Str(text));
@@ -503,13 +455,10 @@ impl Relay {
                 return;
             }
         }
-        let mut tools = st.tools.clone().unwrap_or_else(|| static_tools(st.chat));
-        st.served = Some(Json::Arr(tools.clone()).dump());
-        if st.cards && !tools.is_empty() {
-            tools.extend(self.card.get("tools").and_then(Json::as_array).cloned().unwrap_or_default());
-        }
+        let tools = Json::Arr(st.tools.clone().unwrap_or_else(|| static_tools(st.chat)));
+        st.served = Some(tools.dump());
         drop(st);
-        self.emit(&response(&id, Json::obj().with("tools", Json::Arr(tools))));
+        self.emit(&response(&id, Json::obj().with("tools", tools)));
     }
 
     fn chat_tool_name(st: &State) -> String {
@@ -533,10 +482,6 @@ impl Relay {
             Some(dir) => self.cwd.join(dir).to_string_lossy().into_owned(),
             None => self.cwd.to_string_lossy().into_owned(),
         };
-        if st.cards && self.card.get("tools").and_then(Json::as_array).is_some_and(|t| t.iter().any(|t| t.get("name").and_then(Json::as_str) == Some(name))) {
-            let params = Json::obj().with("name", Json::str(name)).with("arguments", arguments).with("chat", Json::Bool(st.chat));
-            return Ok(("card".into(), None, Some(params), images, cwd));
-        }
         if st.chat {
             if name != Self::chat_tool_name(st) {
                 return Err(format!("unknown tool '{name}'."));
@@ -646,17 +591,13 @@ impl Relay {
         }
     }
 
-    fn call_frame(&self, n: u64, call: &Call, resend: bool, cards: bool) -> Json {
-        let mut env = self.overlay.clone();
-        if let (true, Some(name)) = (cards, self.card.get("env").and_then(Json::as_str)) {
-            env.set(name, "1".into());
-        }
+    fn call_frame(&self, n: u64, call: &Call, resend: bool) -> Json {
         let mut f = Json::obj()
             .with("t", "call".into())
             .with("id", Json::str(n.to_string()))
             .with("tool", Json::str(&*call.tool))
             .with("cwd", Json::str(&*call.cwd))
-            .with("env", env)
+            .with("env", self.overlay.clone())
             .with("images", Json::Bool(call.images));
         if let Some(args) = &call.args {
             f.set("args", Json::Arr(args.clone()));
@@ -679,7 +620,7 @@ impl Relay {
             let resend = call.attempted;
             call.attempted = true;
             let call = st.calls.get(&n).expect("present");
-            self.call_frame(n, call, resend, st.cards)
+            self.call_frame(n, call, resend)
         };
         self.write_frame(Some(gen), &frame);
     }
@@ -1145,23 +1086,6 @@ mod tests {
         assert_eq!(chat.len(), 1);
         assert_eq!(chat[0].get("name").and_then(Json::as_str), Some("theodore"));
         assert_eq!(chat[0].get("_meta").and_then(|m| m.get("anthropic/alwaysLoad")), Some(&Json::Bool(true)));
-    }
-
-    #[test]
-    fn the_card_is_for_hosts_that_draw_it() {
-        let card = json::parse(CARD).unwrap();
-        for (params, draws) in [
-            (r#"{"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}}"#, true),
-            (r#"{"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{}}}}"#, true),
-            (r#"{"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/plain"]}}}}"#, false),
-            (r#"{"capabilities":{"extensions":{}}}"#, false),
-            (r#"{"capabilities":{}}"#, false),
-            (r#"{}"#, false),
-        ] {
-            assert_eq!(draws_cards(&card, &json::parse(params).unwrap()), draws, "{params}");
-        }
-        let names: Vec<_> = card.get("tools").and_then(Json::as_array).unwrap().iter().filter_map(|t| t.get("name").and_then(Json::as_str)).collect();
-        assert_eq!(names, ["show", "card"]);
     }
 
     #[test]

@@ -209,8 +209,7 @@ def _status(service, status: Status) -> dict:
             with contextlib.suppress(Exception):
                 service.pool.close_confined()
             chatbuild.drop_licence_copy()
-    from .. import card
-    return _text(mcp.desktop_text(card.instead(status).render()), error=status.name not in ("OK", *PENDING_STATUSES))
+    return _text(mcp.desktop_text(status.render()), error=status.name not in ("OK", *PENDING_STATUSES))
 
 
 def _guide(service, skill: str, section: str | None, role) -> dict:
@@ -453,9 +452,7 @@ def desktop_call(service, params: dict) -> dict:
         from .. import style, welcome
         # The welcome a sign-in this tool finished left owed (welcome.after_sign_in), then the style it leaves to ask.
         if _host() == "codex":      # no question tool: one message that asks everything and ends the turn
-            first_deck = welcome.chat_first_deck(mcp.DESKTOP_TOOL, "codex")
-            # the style's card first: that message ends the turn, and takes the style with it where there is no card
-            ask = "\n".join(line for line in (style.chat_notice(), first_deck) if line)
+            ask = welcome.chat_first_deck(mcp.DESKTOP_TOOL, "codex") or ""
         else:
             ask = "\n".join(line for line in (welcome.chat_welcome(mcp.DESKTOP_TOOL), style.chat_notice()) if line)
         if ask:

@@ -11,9 +11,6 @@
 #   - a tool called before the client can take the session over (below) waits for it (15 s, 5 s for a call queued
 #     behind another), then is answered with the set-up's own three-line status (the launcher's `setup`, at most 8 s)
 #     as a normal result (never an error): within 23 s, inside every host's limit (Claude Code's is 30 s);
-#   - for an assistant that draws Theodore's card (its initialize says so: FS_CARDS) it also lists and serves the card
-#     (card-1.txt and card-2.txt beside it, written by tools/front_assets.py) and its two tools, whose calls are answered with where the
-#     set-up stands as soon as the launcher says it, with no wait: the card asks again by itself;
 #   - once the runtime is complete (its .ready, which the client's set-up writes when the last part is in) and the
 #     installed client takes a session over (its mcp.py reads THEODORE_MCP_ADOPT; a client before 0.5.33 does not),
 #     hands the session to it at the next message, the call itself included: it writes the messages it read to
@@ -61,10 +58,6 @@ command -v awk >/dev/null 2>&1 && command -v fold >/dev/null 2>&1 || exit 11
 FS_VERSION=$(sed -n 's/^[[:space:]]*"stage1_client_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*$/\1/p' "$FS_CONF" 2>/dev/null | head -n 1)
 case "$FS_VERSION" in ''|*[!A-Za-z0-9.+-]*) exit 11 ;; esac
 
-FS_CARD=$FS_DIR/card
-[ -f "$FS_CARD-1.txt" ] || FS_CARD=$FS_DIR/../../pptx/scripts/card      # deck-design's copy of this file has none beside it
-
-T_TOOLS_CARD= T_CARD_LIST= T_CARD_WAIT= T_CARD_NEXT= T_CARD_TELL=
 T_PROTOCOLS= T_INIT_CODE= T_INIT_CHAT= T_INIT_PLAIN= T_INIT_CODEX= T_TOOLS_PLUGIN= T_TOOLS_CHAT=
 while IFS= read -r fs_l || [ -n "$fs_l" ]; do
   case "$fs_l" in
@@ -75,11 +68,6 @@ while IFS= read -r fs_l || [ -n "$fs_l" ]; do
     "init-codex "*) T_INIT_CODEX=${fs_l#* } ;;
     "tools-plugin "*) T_TOOLS_PLUGIN=${fs_l#* } ;;
     "tools-chat "*) T_TOOLS_CHAT=${fs_l#* } ;;
-    "tools-card "*) T_TOOLS_CARD=${fs_l#* } ;;
-    "card-list "*) T_CARD_LIST=${fs_l#* } ;;
-    "card-wait "*) T_CARD_WAIT=${fs_l#* } ;;
-    "card-next "*) T_CARD_NEXT=${fs_l#* } ;;
-    "card-tell "*) T_CARD_TELL=${fs_l#* } ;;
   esac
 done < "$FS_DATA"
 [ -n "$T_PROTOCOLS" ] && [ -n "$T_INIT_CODE" ] && [ -n "$T_INIT_CHAT" ] && [ -n "$T_INIT_PLAIN" ] && [ -n "$T_INIT_CODEX" ] &&
@@ -218,10 +206,6 @@ EOF
   [ -n "$P_OK" ] || P_OK=BAD
 }
 
-fs_unknown() { # the method read is none this server has
-  fs_put "{\"jsonrpc\":\"2.0\",\"id\":$P_ID,\"error\":{\"code\":-32601,\"message\":\"method not found: $(fs_json_text "$P_METHOD")\"}}"
-}
-
 fs_json_text() { # text: its JSON string body (backslash, quote, tab, carriage return, line feed; other controls dropped)
   # sed escapes, not awk's gsub: what a backslash in gsub's replacement makes differs between awks (mawk, Ubuntu and
   # Debian's awk, gives one where BSD awk and gawk give two). awk only joins the lines, with a literal \n.
@@ -281,46 +265,11 @@ fs_start_setup() { # the launcher's own set-up, detached from this session's inp
   ( THEODORE_BOOTSTRAP_WAIT=0 sh "$FS_LAUNCHER" setup --wait 1 </dev/null >/dev/null 2>&1 & ) 2>/dev/null
 }
 
-fs_status_now() { # the set-up's own words (FS_STATUS); hands over instead once the client can take the session
-  if fs_complete; then
-    # Set up, but the client (before 0.5.33) cannot take this session over: only a new session reaches it.
-    FS_STATUS="THEODORE UPDATE_REQUIRED: Theodore is set up on this computer, but this conversation's Theodore server started before it was and its client cannot take the conversation over.
-NEXT: do not retry in this conversation. Tell the user the message below.
-TELL THE USER: Theodore is now set up. Start a new conversation (or reload the app) to use it."
-    fs_log "the client ($fs_cv) cannot take the session over: a new session is needed"
-  else
-    FS_STATUS=$(fs_setup_status)
-  fi
-  fs_can_hand_over && fs_adopt 10
-  # Only when the launcher said nothing: its own status at the set-up's start, word for word (theodore, progress_status).
-  [ -n "$FS_STATUS" ] || FS_STATUS="THEODORE SETUP_IN_PROGRESS: Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at 0% (starting).
-NEXT: run the same command again in 20 seconds. Do not use another slide tool meanwhile.
-TELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
-}
-
-fs_card_call() { # id: where the set-up stands, for the card (client card.py, state)
-  fs_start_setup
-  fs_can_hand_over && fs_adopt 10
-  fs_status_now
-  fs_percent=$(printf '%s\n' "$FS_STATUS" | sed -n '1s/.*[^0-9]\([0-9]\{1,3\}\)%.*/\1/p')
-  fs_first=$(printf '%s\n' "$FS_STATUS" | head -n 1)
-  case "$fs_first" in
-    "THEODORE SETUP_IN_PROGRESS: "*"the first part is at "*) fs_state='"working","part":"start","percent":'${fs_percent:-0} ;;
-    "THEODORE SETUP_IN_PROGRESS: "*) fs_state='"working","part":"runtime","percent":'${fs_percent:-0} ;;
-    "THEODORE OK: "*) fs_state='"working","part":"runtime","percent":100' ;;
-    *) fs_state='"failed","why":"'$(fs_json_text "$FS_STATUS")'"' ;;
-  esac
-  fs_put "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"$(fs_json_text "$fs_first
-NEXT: $T_CARD_WAIT
-TELL THE USER: $T_CARD_TELL")\"}],\"structuredContent\":{\"view\":\"setup\",\"state\":$fs_state}}}"
-}
-
 FS_LAST_STATUS=0
 fs_tool_call() { # id: wait (bounded) for the runtime's first part; then hand over, or answer the set-up's status
   fs_now=$(date +%s)
   fs_budget=15 fs_queued=5
   case "${THEODORE_FIRST_START_WAIT:-}" in ''|*[!0-9]*) ;; *) fs_budget=$THEODORE_FIRST_START_WAIT fs_queued=1 ;; esac   # tests
-  [ -n "$FS_CARDS" ] && [ "$fs_budget" -gt 2 ] && fs_budget=2         # the card waits, not the call
   [ $((fs_now - FS_LAST_STATUS)) -le 1 ] && fs_budget=$fs_queued      # queued behind a call just answered
   fs_start_setup
   fs_waited=0
@@ -330,9 +279,18 @@ fs_tool_call() { # id: wait (bounded) for the runtime's first part; then hand ov
     fs_waited=$((fs_waited + 1))
   done
   fs_can_hand_over && fs_adopt 10
-  fs_status_now
+  if fs_complete; then
+    # Set up, but the client (before 0.5.33) cannot take this session over: only a new session reaches it.
+    fs_status="THEODORE UPDATE_REQUIRED: Theodore is set up on this computer, but this conversation's Theodore server started before it was and its client cannot take the conversation over.
+NEXT: do not retry in this conversation. Tell the user the message below.
+TELL THE USER: Theodore is now set up. Start a new conversation (or reload the app) to use it."
+    fs_log "the client ($fs_cv) cannot take the session over: a new session is needed"
+  else
+    fs_status=$(fs_setup_status)
+  fi
+  fs_can_hand_over && fs_adopt 10
   # The status names the launcher's command; here the same tool is called again.
-  fs_rest=$FS_STATUS fs_status=
+  fs_rest=$fs_status fs_status=
   while :; do
     case "$fs_rest" in
       *"run the same command again"*)
@@ -341,17 +299,16 @@ fs_tool_call() { # id: wait (bounded) for the runtime's first part; then hand ov
       *) fs_status=$fs_status$fs_rest; break ;;
     esac
   done
-  case "$FS_CARDS$fs_status" in
-    "1THEODORE SETUP_IN_PROGRESS: "*) fs_status="$(printf '%s\n' "$fs_status" | head -n 1)
-NEXT: $T_CARD_NEXT
-TELL THE USER: $T_CARD_TELL" ;;
-  esac
+  # Only when the launcher said nothing: its own status at the set-up's start, word for word (theodore, progress_status).
+  [ -n "$fs_status" ] || fs_status="THEODORE SETUP_IN_PROGRESS: Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at 0% (starting).
+NEXT: call the same Theodore tool again in 20 seconds. Do not use another slide tool meanwhile.
+TELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready."
   fs_put "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"$(fs_json_text "$fs_status")\"}]}}"
   FS_LAST_STATUS=$(date +%s)
   fs_log "tool ${P_TOOL:-?} answered before set-up was ready, after ${fs_waited} s: $(printf '%s' "$fs_status" | head -n 1 | cut -c1-120)"
 }
 
-FS_INIT= FS_PENDING= FS_LISTED=0 FS_TOOLS=$T_TOOLS_PLUGIN FS_CARDS=
+FS_INIT= FS_PENDING= FS_LISTED=0 FS_TOOLS=$T_TOOLS_PLUGIN
 FS_CR=$(printf '\r')
 fs_log "started (for ${FS_FOR:-plugin})"
 : > "$FS_ADOPT.read" 2>/dev/null || exit 11       # before the first byte read (see Exit above)
@@ -394,12 +351,6 @@ while :; do
       else
         fs_t=$T_INIT_PLAIN
       fi
-      FS_CARDS=
-      case "$fs_line" in *'"io.modelcontextprotocol/ui"'*) [ -f "$FS_CARD-2.txt" ] && [ -n "$T_TOOLS_CARD" ] && FS_CARDS=1 ;; esac
-      if [ -n "$FS_CARDS" ]; then
-        fs_sub "$fs_t" '"listChanged":true}' '"listChanged":true},"resources":{}'; fs_t=$FS_OUT
-        FS_TOOLS=${FS_TOOLS%']}}'},$T_TOOLS_CARD']}}'
-      fi
       fs_protocol=${T_PROTOCOLS%% *}
       for fs_p in $T_PROTOCOLS; do [ "$P_PROTOCOL" = "$fs_p" ] && fs_protocol=$fs_p; done
       [ "$P_HASID" = 1 ] || P_ID=null
@@ -417,19 +368,13 @@ while :; do
     tools/call)
       if [ "$P_HASID" = 1 ]; then
         FS_PENDING=$fs_line
-        case "$FS_CARDS$P_TOOL" in 1show|1card) fs_card_call "$P_ID" ;; *) fs_tool_call "$P_ID" ;; esac
+        fs_tool_call "$P_ID"
         FS_PENDING=
       fi ;;
     notifications/*) ;;
-    resources/list|resources/templates/list|resources/read)
-      if [ "$P_HASID" != 1 ]; then :
-      elif [ -z "$FS_CARDS" ]; then fs_unknown
-      elif [ "$P_METHOD" = resources/read ]; then printf '{"jsonrpc":"2.0","id":%s' "$P_ID"; cat "$FS_CARD-1.txt" "$FS_CARD-2.txt"
-      elif [ "$P_METHOD" = resources/list ]; then fs_sub "$T_CARD_LIST" @ID@ "$P_ID"; fs_put "$FS_OUT"
-      else fs_put "{\"jsonrpc\":\"2.0\",\"id\":$P_ID,\"result\":{\"resourceTemplates\":[]}}"
-      fi ;;
     *)
-      [ "$P_HASID" = 1 ] && fs_unknown ;;
+      [ "$P_HASID" = 1 ] &&
+        fs_put "{\"jsonrpc\":\"2.0\",\"id\":$P_ID,\"error\":{\"code\":-32601,\"message\":\"method not found: $(fs_json_text "$P_METHOD")\"}}" ;;
   esac
 done
 fs_log "input ended after $(( $(fs_ms) - FS_T0 )) ms"

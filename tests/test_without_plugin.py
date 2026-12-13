@@ -159,6 +159,15 @@ class WithoutThePlugin(_Hosts):
         self.assertFalse(self.agents.exists() or self.servers.exists())
         self.assertNotIn("theodore-studio", (self.claude_dir / "CLAUDE.md").read_text())
 
+    def test_where_only_its_tools_are_allowed_the_line_names_them_and_no_skill(self):
+        self.claude()
+        self.managed(strictPluginOnlyCustomization=["skills", "agents"])
+        result, *_rest = self.register("--without-plugin")
+        self.assertIn("claude-code: added without the plugin (tool server); ", result.stdout)
+        text = (self.claude_dir / "CLAUDE.md").read_text()
+        self.assertIn("use Theodore's tools (mcp__theodore__guide for its method, then mcp__theodore__pptx), unless", text)
+        self.assertNotIn("deck-design", text)
+
     def test_everything_refused_is_said_plainly(self):
         self.claude()
         self.managed(strictPluginOnlyCustomization=True)

@@ -2,8 +2,6 @@
 
 ## 0.5.47
 
-- Set-up shows one small card in assistants that draw them: log in, watch it get ready, make a deck. The choice between
-  two slide styles is a card too. Elsewhere it stays in words, as before.
 - Logging in and waiting for set-up are no longer shown as failed commands.
 - Where plugins are turned off, Theodore says so and, if you agree, adds its parts without the plugin. Updates keep them
   current, and the uninstall takes them back.
