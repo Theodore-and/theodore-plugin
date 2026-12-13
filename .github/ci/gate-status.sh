@@ -58,11 +58,11 @@ gr_jobs_file() { # <owner/repo> <ref>: gate-jobs.yml at <ref>
   gr_api -H 'Accept: application/vnd.github.raw' "repos/$1/contents/$JOBS_FILE?ref=$2"
 }
 gr_main_blobs() { # <owner/repo>: every blob gate.yml has had on main, a line each (exit 1 when none is readable)
-  local c b out=
-  for c in $(gr_api --paginate "repos/$1/commits?sha=main&path=$GATE_WORKFLOW&per_page=100" --jq '.[].sha'); do
-    b=$(gr_api "repos/$1/contents/$GATE_WORKFLOW?ref=$c" --jq .sha 2>/dev/null) && [ -n "$b" ] && out="$out$b"$'\n'
-  done
-  [ -n "$out" ] && printf '%s' "$out"
+  local c out
+  out=$(for c in $(gr_api --paginate "repos/$1/commits?sha=main&path=$GATE_WORKFLOW&per_page=100" --jq '.[].sha'); do
+    gr_api "repos/$1/contents/$GATE_WORKFLOW?ref=$c" --jq .sha 2>/dev/null &       # side by side: a short line each
+  done; wait)
+  [ -n "$out" ] && printf '%s\n' "$out"
 }
 gr_run() { # <owner/repo> <run id> <sha>: when the run is the gate's, print the commit of the gate-jobs.yml it ran
   local slug=$1 id=$2 sha=$3 got path head event jobs_sha blob
@@ -185,7 +185,7 @@ gate_reused() { # <owner/repo> <repo> <sha> <label> ...: each of the labels (row
   # <that run's URL> TAB <its commit>. Exit 1 when main's gate-jobs.yml, the runs, or <sha>'s inputs are not readable; an
   # earlier run that is not readable is passed over
   local slug=$1 repo=$2 sha=$3 _gr_ls= _gr_read= _gr_out= _gr_keys= mref jobs table rows mine left runs pair id head
-  local label a b match jobs_sha got marks keep
+  local label a b match jobs_sha got passed marks keep
   shift 3
   [ "${GATE_REUSE:-on}" != off ] && [ $# -gt 0 ] || return 0
   mref=$(gr_api "repos/$slug/commits/main" --jq .sha) && [ -n "$mref" ] || return 1
@@ -196,31 +196,37 @@ gate_reused() { # <owner/repo> <repo> <sha> <label> ...: each of the labels (row
   mine=$_gr_keys
   left=$(printf '%s' "$mine" | cut -f1 | tr '\n' ' ')
   [ -n "${left// /}" ] || return 0
-  [ -n "$GR_MAIN_BLOBS" ] || GR_MAIN_BLOBS=$(gr_main_blobs "$slug") || return 1
   runs=$(gr_api "repos/$slug/actions/workflows/${GATE_WORKFLOW##*/}/runs?per_page=${GR_REUSE_RUNS:-10}" \
     --jq '.workflow_runs[] | select(.path == "'"$GATE_WORKFLOW"'" and .head_sha != "'"$sha"'") | "\(.id):\(.head_sha)"') || return 1
   for pair in $runs; do
     [ -n "${left// /}" ] || break
     id=${pair%%:*} head=${pair#*:}
-    # shellcheck disable=SC2086
-    gr_row_keys "$slug" "$head" "$table" $left || continue
-    match=
+    # first the run's own jobs (one read): the inputs, many reads, only of the rows it passed, and none for a run that
+    # passed none of them (the Mac rows, which the hosted gate never runs, cost 85 reads of inputs, 13 Dec 2026)
+    got=$(gr_run_rows "$slug" "$id" "$rows") || continue
+    passed=
     for label in $left; do
+      [ "$(printf '%s\n' "$got" | awk -F'\t' -v p="$label" '$1 == p { print $2 }')" != success ] || passed="$passed $label"
+    done
+    [ -n "$passed" ] || continue
+    # shellcheck disable=SC2086
+    gr_row_keys "$slug" "$head" "$table" $passed || continue
+    match=
+    for label in $passed; do
       a=$(printf '%s' "$mine" | awk -F'\t' -v l="$label" '$1 == l { print $2 }')
       b=$(printf '%s' "$_gr_keys" | awk -F'\t' -v l="$label" '$1 == l { print $2 }')
       [ -n "$a" ] && [ "$a" = "$b" ] && match="$match $label"
     done
     [ -n "$match" ] || continue
+    [ -n "$GR_MAIN_BLOBS" ] || GR_MAIN_BLOBS=$(gr_main_blobs "$slug") || return 1
     jobs_sha=$(gr_run "$slug" "$id" "$head") || continue
     # the gate-jobs.yml that run ran is main's now, byte for byte (the same blob)
     [ "$(gr_jobs_file "$slug" "$jobs_sha")" = "$jobs" ] || continue
-    got=$(gr_run_rows "$slug" "$id" "$rows") || continue
     marks=$(gate_marks "$slug" "$repo" "$head") || continue
     keep=
     for label in $left; do
       case " $match " in *" $label "*)
-        if [ "$(printf '%s\n' "$got" | awk -F'\t' -v p="$label" '$1 == p { print $2 }')" = success ] \
-            && ! printf '%s\n' "$marks" | awk -v p="$label" '$0 == p { f = 1 } END { exit !f }'; then
+        if ! printf '%s\n' "$marks" | awk -v p="$label" '$0 == p { f = 1 } END { exit !f }'; then
           printf '%s\tsuccess\thttps://github.com/%s/actions/runs/%s\t%s\n' "$label" "$slug" "$id" "$head"; continue
         fi ;;
       esac
