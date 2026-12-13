@@ -273,30 +273,30 @@ class Texts:
     # --- one request ---------------------------------------------------------------------------------------------------
 
     def _refused(self, error: api.ApiError, what: str) -> Status:
-        """A refusal of the service as the status the assistant acts on (commands._api's rules); every held body goes."""
+        """A refusal of the service as the status the assistant acts on (commands._api's rules); every held body goes.
+        The credential and licence it ends are deleted by now (api._signed_out). A refusal of an earlier sign-in never
+        comes here: _send asks again with the one stored now, and what is held stays, since no held body is served
+        before the service confirms it for that sign-in (a conditional request)."""
         if not error.well_formed:
             return api.status_from(error, what)
         self.forget(refused=error.code in ("installation_revoked", "unauthenticated", "account_suspended", "entitlement_inactive",
                                            "device_proof_invalid"))
         if error.code in ("installation_revoked", "unauthenticated"):
-            credentials.delete()
-            account.delete_token()
             return account.login_start("this device was signed out; it needs to sign in again.")
-        if error.http_status in (401, 403) and error.code != "auto_reports_disabled":
-            account.delete_token()
         return api.status_from(error, what)
 
     def _send(self, method: str, url: str, what: str, *, body=None, headers: dict | None = None, limit: int | None = None,
               passing: tuple[str, ...] = (), statuses: tuple[int, ...] = (), again: bool | None = None, redirects: bool = True,
-              seconds: float = REQUEST_SECONDS):
+              seconds: float = REQUEST_SECONDS, retry: bool = True):
         """One authenticated request on the pool. A network failure is today's OFFLINE status; a refusal its status
         (after which nothing held is served); an error whose code is in `passing`, or whose HTTP status is in
         `statuses`, is raised as ApiError for the caller."""
         with self._counting:                       # a call's batches go at once (fetch)
             self.requests += 1
         self._last_request = time.monotonic()
+        bearer = self._credential()
         try:
-            return self.pool.request(method, url, bearer=self._credential(), body=body, headers=headers, limit=limit,
+            return self.pool.request(method, url, bearer=bearer, body=body, headers=headers, limit=limit,
                                      again=again, redirects=redirects, timeout=_timeout(seconds))
         except api.NetworkError as error:
             raise api.offline(error, what) from None
@@ -305,6 +305,9 @@ class Texts:
                 raise
             if error.http_status >= 500:
                 raise api.status_from(error, what) from None     # the service failed, it refused nothing: held bodies stay
+            if retry and error.well_formed and error.http_status in (401, 403) and api.replaced(bearer):
+                return self._send(method, url, what, body=body, headers=headers, limit=limit, passing=passing, statuses=statuses,
+                                  again=again, redirects=redirects, seconds=seconds, retry=False)
             raise self._refused(error, what) from None
 
     def fetch(self, items: list[Item], what: str) -> list[Got]:

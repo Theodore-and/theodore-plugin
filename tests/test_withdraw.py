@@ -347,5 +347,128 @@ class InUse(unittest.TestCase):
         self.assertFalse((self.home / "engines").exists())
 
 
+class LateAnswers(ClientCase):
+    """A person signs out, and in again, while a request of the first sign-in is on its way (its detached licence check,
+    slow on a loaded computer). Its answer is about the first sign-in: the new one's credential and licence stay. Found by
+    the gate on GitHub's Macs, 13 Dec 2026: the check was refused late, and the new sign-in was gone."""
+
+    def setUp(self):
+        super().setUp()
+        from theodore_client import core
+        self.ready()
+        for patch in (mock.patch.dict(os.environ, dict(self.box.env), clear=True), mock.patch.object(core, "_HOME", None),
+                      mock.patch.object(core, "_CONFIG", None), mock.patch.object(core, "_REFUSAL", None),
+                      mock.patch.object(core.Job, "spawn")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        from theodore_client import credentials
+        self.old = credentials.load()
+
+    def sign_in_again(self):
+        from theodore_client import account
+        account.logout()
+        self.assertEqual(account.login_start(link=True).name, "SIGN_IN_REQUIRED")
+        self.api.approve_device()
+        self.assertEqual(account.login_finish(5, chat=True).name, "OK")
+
+    def meanwhile(self, owner, name: str, act, after: bool = False) -> list:
+        """`act` runs once, while the first request sent through owner.name with the old credential is on its way: before
+        the service has it, or (`after`) when it has answered. Returns the bearers that were sent."""
+        real, sent = getattr(owner, name), []
+
+        def send(*args, **kwargs):
+            bearer = kwargs.get("bearer")
+            sent.append(bearer)
+            first = bearer == self.old["installation_secret"] and sent.count(bearer) == 1
+            if first and not after:
+                act()
+            answer = real(*args, **kwargs)
+            if first and after:
+                act()
+            return answer
+        patch = mock.patch.object(owner, name, send)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return sent
+
+    def assertNewSignInKept(self):
+        from theodore_client import account, core, credentials
+        held = credentials.load()
+        self.assertIsNotNone(held, "the new sign-in's credential stays")
+        self.assertNotEqual(held["installation_id"], self.old["installation_id"])
+        self.assertEqual(account.stored_token()[1].get("iid"), held["installation_id"], "and its own licence")
+        self.assertFalse(core.refused())
+        return held["installation_secret"]
+
+    def refresh_route(self):
+        """device.for_refresh sends its own requests through call_json first; only the refresh itself is held."""
+        from theodore_client import api
+        real = api.call_json
+        box = type("Box", (), {"refresh": staticmethod(lambda **kwargs: real("licence_refresh", **kwargs))})
+        patch = mock.patch.object(api, "call_json", lambda route, **kwargs: box.refresh(**kwargs) if route == "licence_refresh"
+                                  else real(route, **kwargs))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return box
+
+    def test_a_late_refusal_of_the_old_licence_check_keeps_the_new_sign_in_and_asks_for_it(self):
+        from theodore_client import account
+        sent = self.meanwhile(self.refresh_route(), "refresh", self.sign_in_again)
+        self.assertTrue(account.refresh().get("entitlement_token"))
+        self.assertEqual(sent, [self.old["installation_secret"], self.assertNewSignInKept()], "once more, with the new one")
+
+    def test_a_late_licence_of_the_old_sign_in_never_replaces_the_new_ones(self):
+        from theodore_client import account
+        sent = self.meanwhile(self.refresh_route(), "refresh", self.sign_in_again, after=True)
+        account.refresh()
+        self.assertEqual(sent, [self.old["installation_secret"], self.assertNewSignInKept()])
+
+    def test_a_late_licence_after_a_logout_is_not_stored_and_turns_nothing_on(self):
+        from theodore_client import account, conversations
+        self.api.share_conversations = True
+        self.meanwhile(self.refresh_route(), "refresh", lambda: (account.logout(), conversations.forget()), after=True)
+        account.refresh()
+        self.assertEqual(account.stored_token(), (None, {}))
+        self.assertFalse(conversations.sharing())
+
+    def test_a_command_refused_for_the_old_sign_in_is_answered_for_the_new_one(self):
+        from theodore_client import api, commands
+        sent = self.meanwhile(api, "call", self.sign_in_again)
+        status, _headers, _raw = commands._api("studio_get", "Studio")                                  # noqa: SLF001
+        self.assertEqual(status, 200, "no log-in link for a person who is signed in")
+        self.assertEqual(sent[0], self.old["installation_secret"])
+        self.assertEqual(sent[-1], self.assertNewSignInKept())
+
+    def test_a_text_refused_for_the_old_sign_in_is_answered_for_the_new_one_and_what_is_held_stays(self):
+        from theodore_client import api
+        from theodore_client.service import texts
+        store = texts.Texts(pool=api.KeptAlive())
+        self.addCleanup(store.pool.close)
+        sent = self.meanwhile(store.pool, "request", self.sign_in_again)
+        with mock.patch.object(store, "forget") as forget:
+            status, _headers, _raw = store._send("GET", api.url_for("studio_get"), "Studio")[:3]         # noqa: SLF001
+        self.assertEqual(status, 200)
+        forget.assert_not_called()
+        self.assertEqual(sent, [self.old["installation_secret"], self.assertNewSignInKept()])
+
+    def test_a_real_revocation_still_ends_the_sign_in_from_every_place(self):
+        from theodore_client import account, api, commands, core, credentials
+        from theodore_client.service import texts
+        store = texts.Texts(pool=api.KeptAlive())
+        self.addCleanup(store.pool.close)
+        for place, ask in (("refresh", account.refresh), ("command", lambda: commands._api("studio_get", "Studio")),
+                           ("texts", lambda: store._send("GET", api.url_for("studio_get"), "Studio"))):     # noqa: SLF001
+            with self.subTest(place=place):
+                self.assertIsNotNone(credentials.load())
+                self.api.revoke_all()
+                with self.assertRaises(Exception):
+                    ask()
+                self.assertIsNone(credentials.load())
+                self.assertEqual(account.stored_token(), (None, {}))
+                self.assertTrue(core.refused())
+                core._REFUSAL = None                                                                     # noqa: SLF001
+                self.sign_in_again()
+
+
 if __name__ == "__main__":
     unittest.main()

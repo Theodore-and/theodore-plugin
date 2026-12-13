@@ -876,17 +876,32 @@ def _still_held(bearer: str | None) -> bool:
     installation and deletes its credential: a request sent with it just before (a detached licence check, 0.5.10) is
     then refused as revoked, which is no news. Taken as one, it removed the engine and packs (withdraw.py), and a sign-in
     made meanwhile lost its new credential. Unknown (no bearer passed): held, as before."""
-    if not bearer:
-        return True
-    from . import credentials
-    try:
-        cred = credentials.load()
-    except Exception:       # noqa: BLE001  unreadable: treated as held, the refusal counts as it always did
-        return True
-    if cred and cred.get("installation_secret") == bearer:
+    if not bearer or holds(bearer):
         return True
     core.log("refusal of a credential this computer no longer holds (signed out or in again meanwhile): nothing changed")
     return False
+
+
+def holds(bearer: str) -> bool:
+    """Whether this is the credential stored on this computer now. Unreadable: yes, so nothing changes by default."""
+    from . import credentials
+    try:
+        cred = credentials.load()
+    except Exception:       # noqa: BLE001
+        return True
+    return bool(cred) and cred.get("installation_secret") == bearer
+
+
+def replaced(bearer: str) -> bool:
+    """Whether this computer holds another sign-in than the one a request carried: signed out, and in again, while it
+    was on its way. Its answer is the old sign-in's, so the caller asks once more with the new one (a refused request
+    did nothing). False when none is stored: a real refusal has just deleted it (_signed_out)."""
+    from . import credentials
+    try:
+        cred = credentials.load()
+    except Exception:       # noqa: BLE001  unreadable: the answer counts as it always did
+        return False
+    return bool(cred) and cred.get("installation_secret") != bearer
 
 
 def _signed_out(http_status: int, code: str, url: str = "", well_formed: bool = False) -> None:
@@ -894,7 +909,9 @@ def _signed_out(http_status: int, code: str, url: str = "", well_formed: bool = 
     installation loses the credential and the stored licence now, so no later command works from what is on disk; an
     account that is refused (403) loses the stored licence. Automatic reports being off is not a refusal of the account.
     A definitive refusal in the service's own error envelope also marks Theodore's engine, manual and packs for removal
-    (withdraw.py; made at the end of the command, never while the engine runs)."""
+    (withdraw.py; made at the end of the command, never while the engine runs). This is the one place that deletes them
+    for a refusal: _api_error asks first whether the refused credential is still the one stored (_still_held), and a
+    caller that deleted them again after it removed a newer sign-in (13 Dec 2026)."""
     if not well_formed:
         return
     from . import account, credentials, specimens, withdraw
@@ -910,7 +927,7 @@ def _signed_out(http_status: int, code: str, url: str = "", well_formed: bool = 
         core.mark_refused("suspended", code)    # the same, central: nothing runs or prints after it; the credential stays
         account.delete_token()
         core.log(f"account refused by the service ({code}): licence deleted, credential kept")
-    elif code in DELETE_TOKEN_ON or (http_status == 403 and code != "auto_reports_disabled"):
+    elif code in DELETE_TOKEN_ON or (http_status in (401, 403) and code not in ("auto_reports_disabled", "device_proof_required")):
         account.delete_token()
 
 
