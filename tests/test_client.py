@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import CLIENT_DIR, populate_work, IS_WINDOWS, RUNTIME_ID, SITE, ClientCase, Sandbox, client_archive, engine_zip, pack_zip, status_lines
+from support import CLIENT_DIR, populate_work, IS_WINDOWS, RUNTIME_ID, SITE, ClientCase, Sandbox, client_archive, engine_zip, pack_zip, status_lines, wait_until
 
 DAY = 86400
 
@@ -2851,7 +2851,11 @@ class AutoUpdate(ClientCase):
         self.client("skill", "pptx", env=env)
         self.box.wait_jobs()
         self.assertEqual((self.box.home / "client" / "current.txt").read_text(), "9.9.9")
-        self.assertIn("claude plugin update theodore@theodore", log.read_text().splitlines())
+        # The client's job ends, then starts the new client's check, which starts the plugin's job: for a moment between
+        # the first two no job is on record, and wait_jobs can end there (GitHub's Intel Mac, 13 Dec 2026).
+        update = "claude plugin update theodore@theodore"
+        self.assertTrue(wait_until(lambda: log.exists() and update in log.read_text().splitlines(), 60), "the plugin files move too")
+        self.box.wait_jobs()
 
     def test_a_current_plugin_hears_nothing(self):
         self.ready()
