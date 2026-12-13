@@ -122,9 +122,14 @@ fn run_launcher(launcher: &Path, args: &[OsString]) -> i32 {
     }
     line.push('"');
     let comspec = home::env_value("ComSpec").unwrap_or_else(|| "cmd.exe".into());
-    let status = Command::new(comspec).raw_arg(line).status();
-    match status {
-        Ok(s) if plain || !s.success() => s.code().unwrap_or(1),
+    let mut command = Command::new(comspec);
+    command.raw_arg(line);
+    if !plain {
+        command.env(home::STATUS_CODES, "1"); // still setting up is told apart from set up, below
+    }
+    match command.status() {
+        Ok(s) if plain => s.code().unwrap_or(1),
+        Ok(s) if !s.success() => home::status_exit(s.code().unwrap_or(1)),
         Ok(_) => {
             // Set up now: the command itself, through the front again (which never hands over to set-up twice).
             match std::env::current_exe().and_then(|me| Command::new(me).args(args).env("THEODORE_FRONT_SETUP", "1").status()) {

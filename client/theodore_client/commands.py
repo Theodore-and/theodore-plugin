@@ -30,15 +30,16 @@ front = core.LazyModule(__package__ + ".front")
 outbox = core.LazyModule(__package__ + ".outbox")
 routing = core.LazyModule(__package__ + ".routing")
 sessions = core.LazyModule(__package__ + ".sessions")
+without_plugin = core.LazyModule(__package__ + ".without_plugin")
 _host_commands = core.LazyModule(__package__ + ".host_commands")
 
 # Keep the command entry points and their helpers importable from this module.
 _HOST_EXPORTS = frozenset({
-    "AGENTS_SKILL_LINKS", "CLAUDE_MCP_RULE", "CLAUDE_PLUGIN", "CLAUDE_WORKSPACE_EDIT_RULE", "CODEX_CLI",
+    "CLAUDE_MCP_RULE", "CLAUDE_PLUGIN", "CLAUDE_WORKSPACE_EDIT_RULE", "CODEX_CLI",
     "CODEX_MARKETPLACE_FILE", "CODEX_MCP_WINDOWS_COMMAND", "CODEX_MCP_WINDOWS_COMMANDS", "CODEX_RULES_TELL",
     "CODEX_TAKES_THEODORE", "HOSTS_RETRY_S", "RETIRED_RULES", "SET_UP_ID", "SYNCED_ID", "SYNCED_RECORD_KEY",
     "_ASSISTANT_NAMES", "_CODEX_TABLES", "_NOT_THERE", "_PROGRAM_HEADS", "_REGISTERED", "_USAGE_ERROR",
-    "_agents_skills_dir", "_agents_skills_link", "_agents_skills_take_back", "_claude_code_one_copy",
+    "_claude_code_one_copy", "_one_way_per_host",
     "_claude_code_synced_take_back", "_claude_directory_copy", "_claude_files_take_back", "_claude_has_theodore",
     "_claude_managed_settings", "_claude_market_allowed", "_claude_read_rule", "_claude_registration",
     "_claude_set_up_copy", "_claude_settings_apply", "_claude_settings_path", "_claude_settings_restore",
@@ -142,6 +143,12 @@ def split_parts(text: str, limit: int = GUIDE_PART_CHARS) -> list[str]:
 GUIDE_TOOL = "mcp__plugin_theodore_theodore__guide"      # the plugin's guide tool, as Claude Code names it
 
 
+def _guide_tool() -> str:
+    """The same tool under its registered server's name where Claude Code has Theodore without the plugin."""
+    direct = without_plugin.added(_host_commands._host_record(), "claude-code")
+    return GUIDE_TOOL.replace(without_plugin.PLUGIN_TOOLS, without_plugin.SERVER_TOOLS) if direct else GUIDE_TOOL
+
+
 def whole_by_default() -> bool:
     """The host keeps a long command output whole (Claude Code), so a guide without --part prints the whole text."""
     return bool(os.environ.get("CLAUDECODE"))
@@ -163,7 +170,7 @@ def _opening(skill: str, name: str, body: str, part: int, total: int, command: s
     lines = [first,
             "If the shell shows only a preview or the path of a saved output, read that file in full, from the first "
             "line to the last, before designing anything: searching it is not reading it.",
-            f"Where the Theodore tool {GUIDE_TOOL} is available, it returns this text whole in one step and is the "
+            f"Where the Theodore tool {_guide_tool()} is available, it returns this text whole in one step and is the "
             f"better way to read it ({_tool_arguments(skill, section, role)})."]
     if total > 1:               # after the lines a preview must show: the command can be long
         lines.append(f"The parts: {command} --part N, for N from 1 to {total}"
@@ -1515,7 +1522,10 @@ def doctor(as_json: bool) -> int:
                 "(Theodore registers itself there once Codex is updated)")
             continue
         registered = None if core.cloud_sandbox() else _host_commands._host_registration(name, found)
-        if registered is False:
+        host = "claude-code" if name == "claude" else name
+        if registered is False and without_plugin.added(_host_commands._host_record(), host):
+            add("ok", f"assistant {name}", f"{where}; Theodore is there without its plugin, which is turned off")
+        elif registered is False:
             add("warn", f"assistant {name}", f"{where}; Theodore's plugin is not registered in it: run {quoted_launcher()} hosts register, "
                 "then start a new session")
         else:
@@ -1898,6 +1908,18 @@ def _update_plugins(job: Job) -> None:
             retry[host] = {"count": count, "at": int(core.now()) + delay}
             install.record_update_failure(f"plugin-update/{host}", detail, cause="PLUGIN_UPDATE")
 
+    def without(host: str, tool: str | None) -> None:
+        """An assistant without the plugin: the parts added there instead are brought up to Theodore's plugin copy."""
+        if not due(host):
+            return
+        detail = without_plugin.refresh(host, tool, record, plugin)
+        if detail is None:
+            results.pop(host, None)
+            retry.pop(host, None)
+            return
+        _host_commands._save_host_record(record)
+        result(host, detail)
+
     plugin = core.home().plugin
     claude = core.host_executable("claude")
     # Claude Code's copy is updated whoever added it: claude_registered False says only that Theodore did not add it
@@ -1933,7 +1955,7 @@ def _update_plugins(job: Job) -> None:
             and not _host_commands._hosts_unregistered_path().exists():
         if due("claude-code"):
             job.progress("installing Theodore's own copy in Claude Code beside the account's")
-            line = _host_commands._claude_install(claude, record, core.config(), plugin, copy_skills=False)
+            why, _refused = _host_commands._claude_install(claude, record, core.config(), plugin)
             _host_commands._save_host_record(record)
             _host_commands._claude_code_one_copy()
             installed = _host_commands._claude_plugin_version(claude)
@@ -1941,10 +1963,9 @@ def _update_plugins(job: Job) -> None:
                 result("claude-code", "updated")
             else:
                 result("claude-code", f"its copy synced from claude.ai is {synced}, and Theodore's own could not be added "
-                                      f"({line.removeprefix('claude-code: ')})"[:300])
+                                      f"({why or 'not listed after its install'})"[:300])
     elif claude_version is None:
-        results.pop("claude-code", None)
-        retry.pop("claude-code", None)
+        without("claude-code", claude)
     elif latest and claude_version and not install._newer(latest, claude_version):
         result("claude-code", "current")
     elif due("claude-code"):
@@ -1962,8 +1983,7 @@ def _update_plugins(job: Job) -> None:
             result("claude-code", "updated")
 
     if codex_version is None:
-        results.pop("codex", None)
-        retry.pop("codex", None)
+        without("codex", codex)
     elif latest and codex_version and not install._newer(latest, codex_version):
         result("codex", "current")
     elif due("codex"):

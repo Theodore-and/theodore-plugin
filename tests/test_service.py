@@ -605,11 +605,11 @@ class Pool(ServiceCase):
         self.assertTrue(old["oneshot"])
         refused = self.call(client, got, "r", ["refuse"])
         self.assertIn("THEODORE SIGN_IN_REQUIRED", Collector.stdout(refused), "the one-shot engine's licence JSON, read")
-        self.assertEqual(Collector.done(refused)["exit"], 65)
+        self.assertEqual(Collector.done(refused)["exit"], 0)
         # a worker's licence refusal (exit 77): the client's status for it, never 77
         install_engine(self.box.home, ENGINE)
         worker = self.call(client, got, "l", ["licence"])
-        self.assertEqual(Collector.done(worker)["exit"], 65)
+        self.assertEqual(Collector.done(worker)["exit"], 0)
         self.assertIn("THEODORE SIGN_IN_REQUIRED", Collector.stdout(worker))
 
 

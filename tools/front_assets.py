@@ -9,6 +9,7 @@
                                  choice stands (mcp.chat_instructions): routing.CHAT_TEXT, and where routing.chosen()
                                  looks for the choice (its record in host-settings.json and the block's two markers),
                                  plus the Codex plugin's mcp.CODEX_INSTRUCTIONS
+  front/assets/icons.json        Theodore's icon, for every `initialize` (mcp.icons)
   plugins/theodore/skills/pptx/scripts/first-start.txt
                                  what the launcher's first-start responder (first-start.sh, first-start.ps1.txt) answers
                                  to initialize and the first tools/list before Theodore is set up: the client's own
@@ -54,6 +55,11 @@ def chat_instructions() -> str:
     return out.stdout
 
 
+def icons() -> str:
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); from theodore_client import mcp; print(json.dumps(mcp.icons()))")
+    return subprocess.run([sys.executable, "-I", "-c", code, str(ROOT / "client")], capture_output=True, check=True, text=True).stdout
+
+
 # The responder's data, one "<key> <value>" a line, each value one JSON-RPC answer on one line. Keys:
 #   protocols      the protocol versions the server accepts (mcp.PROTOCOL_VERSIONS), the first its answer otherwise
 #   init-code      initialize for Claude Code ("claude-code", no --for): routing.TEXT + OVER_OTHER_TOOLS
@@ -73,7 +79,7 @@ def answer(result, marks=0):
     return text.replace('"@@ID@@"', "@ID@", 1)
 def init(instructions):
     result = {"protocolVersion": "@PROTOCOL@", "capabilities": {"tools": {"listChanged": True}},
-              "serverInfo": {"name": "theodore", "version": "@VERSION@"}}
+              "serverInfo": {"name": "theodore", "version": "@VERSION@", "icons": mcp.icons()}}
     if instructions:
         result["instructions"] = instructions
     return answer(result, 1)
@@ -108,7 +114,7 @@ def first_start() -> str:
 def main(argv: list[str]) -> int:
     check = "--check" in argv
     want = {"chat-tools.json": chat_tools(), "mcp-tools.json": C1_TOOLS.read_text(encoding="utf-8"),
-            "chat-instructions.json": chat_instructions(), FIRST_START: first_start()}
+            "chat-instructions.json": chat_instructions(), "icons.json": icons(), FIRST_START: first_start()}
     stale = []
     for name, text in want.items():
         path = name if isinstance(name, Path) else ASSETS / name

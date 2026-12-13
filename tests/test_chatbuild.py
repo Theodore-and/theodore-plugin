@@ -1226,7 +1226,7 @@ class Desktop(McpCase):
         self.assertStatus(self.client("logout"), "OK", 0)
         self.assertFalse(copy.exists(), "signing out removes a left-over copy with the main licence")
         refused = server.call("theodore", action="run", folder=str(folder), args=["list"])
-        self.assertTrue(refused.get("isError"))
+        self.assertFalse(refused.get("isError"))
         self.assertIn("SIGN_IN_REQUIRED", refused["content"][0]["text"])
         self.assertFalse(copy.exists())
         self.assertEqual(server.close(), b"")
@@ -1237,7 +1237,7 @@ class Desktop(McpCase):
         the chat's next call after the approval finishes the sign-in itself (lane chat, 28 Nov)."""
         server = self.server(args=("--for", "claude-desktop"), env={"HOME": str(self.box.tmp)})
         first = server.call("theodore", action="check")
-        self.assertTrue(first.get("isError"))
+        self.assertFalse(first.get("isError"), "nothing has failed")
         text = first["content"][0]["text"]
         self.assertIn("THEODORE SIGN_IN_REQUIRED", text)
         self.assertIn("/device", text, "the link the person opens")
@@ -1245,7 +1245,7 @@ class Desktop(McpCase):
         self.assertNotIn("login --start", text)
         self.assertIn("call theodore again with the same action: it finishes the sign-in itself", text)
         waiting = server.call("theodore", action="check")              # asked again before approving: the same link
-        self.assertTrue(waiting.get("isError"))
+        self.assertFalse(waiting.get("isError"))
         self.assertNotIn("login --finish", waiting["content"][0]["text"])
         self.api.approve_device()
         signed = server.call("theodore", action="check")
@@ -1262,7 +1262,7 @@ class Desktop(McpCase):
         self.api.revoke_all()
         (self.box.home / "state" / "entitlement.json").unlink()     # what a refusal does to the main licence
         refused = server.call("theodore", action="run", folder=str(folder), args=["list"])
-        self.assertTrue(refused.get("isError"))
+        self.assertFalse(refused.get("isError"))
         self.assertFalse((self.box.home / "state" / "chat" / "state" / "entitlement.json").exists())
         self.assertEqual(server.close(), b"")
 

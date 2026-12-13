@@ -360,8 +360,11 @@ class Front(FrontCase):
         (self.home / "bin").mkdir()
         (self.home / "bin" / "theodore").write_text('#!/bin/sh\necho "setup launcher: $*"\nexit 67\n')
         done = self.front("guide", "pptx")
-        self.assertEqual(done.returncode, 67)
+        self.assertEqual(done.returncode, 67, "the launcher's own code: it knows what its caller asked for")
         self.assertEqual(done.stdout.decode().strip(), "setup launcher: guide pptx")
+        again = {"THEODORE_FRONT_SETUP": "1"}       # started again by the front after the launcher: never handed over twice
+        self.assertEqual(self.front("guide", "pptx", env=again).returncode, 0, "still setting up is no failure")
+        self.assertEqual(self.front("guide", "pptx", env={**again, "THEODORE_STATUS_CODES": "1"}).returncode, 67)
         (self.home / "bin" / "theodore").unlink()
         done = self.front("guide", "pptx")
         self.assertEqual(done.returncode, 78)
@@ -496,7 +499,7 @@ class RelayTests(FrontCase):
         relay = self.relay(env={"FAKE_SERVICE_DELAY": "3"})
         started = time.monotonic()
         answer = relay.initialize()
-        self.assertEqual(answer["result"]["serverInfo"], {"name": "theodore", "version": plugin_version()})
+        self.assertEqual(answer["result"]["serverInfo"], {"name": "theodore", "version": plugin_version(), "icons": mcp.icons()})
         self.assertEqual(answer["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(answer["result"]["capabilities"], {"tools": {"listChanged": True}})
         tools = relay.request("tools/list")["result"]["tools"]

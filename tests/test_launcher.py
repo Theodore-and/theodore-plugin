@@ -122,12 +122,14 @@ class FirstRun(LauncherCase):
         python = next(p for p in self.api.runtime["parts"] if p["part"] == "python")
         with self.api.hold_downloads(python["url"].split("/dl/", 1)[1]):
             result = self.run_launcher("guide", "pptx", env={"THEODORE_BOOTSTRAP_WAIT": "1"})
-            first, nxt, tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 67)
+            first, nxt, tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 0)
             self.assertRegex(first, r"the first part is at \d+% \(")
             self.assertEqual(nxt, "NEXT: run the same command again in 20 seconds. Do not use another slide tool meanwhile.")
             self.assertIn("first time", tell)
             again = self.run_launcher("guide", "pptx", env={"THEODORE_BOOTSTRAP_WAIT": "1"})      # the job is still running: no second one
-            self.assertStatus(again, "SETUP_IN_PROGRESS", 67)
+            self.assertStatus(again, "SETUP_IN_PROGRESS", 0)
+            asked = self.run_launcher("guide", "pptx", env={"THEODORE_BOOTSTRAP_WAIT": "1", "THEODORE_STATUS_CODES": "1"})
+            self.assertStatus(asked, "SETUP_IN_PROGRESS", 67)
             self.assertEqual((self.box.home / "logs" / "bootstrap.log").read_text().count("\n"), 0, "one quiet job")
             import time
             downloads = lambda: len([r for r in self.api.requests if r["path"].startswith("/dl/runtime/")])
@@ -182,7 +184,7 @@ class FirstRun(LauncherCase):
         size = config[self.python_key() + "_size"]
         (staging / "stage1-python.tar.gz").write_bytes(b"x" * (size // 4))
         result = self.run_launcher("guide", "pptx")
-        first, _n, _t = self.assertStatus(result, "SETUP_IN_PROGRESS", 67)
+        first, _n, _t = self.assertStatus(result, "SETUP_IN_PROGRESS", 0)
         self.assertIn("the first part is at 2", first)        # a quarter: 24% or 25%
         self.assertFalse((self.box.home / "logs" / "bootstrap.log").exists(), "no second job was started")
         (boot / "pid").unlink()
@@ -257,7 +259,7 @@ class WindowsShells(LauncherCase):
         result = fresh.run_launcher("version", env={"THEODORE_TEST_STARTER": "wmic", "THEODORE_BOOTSTRAP_WAIT": "2"}, timeout=120)
         # wall_bound: 1.5 times on hosted CI runners only (THEODORE_CI_HOSTED=1), where this took 26.6 s on 7 Dec
         self.assertLess(time.monotonic() - started, wall_bound(25), "the caller did not wait for the download")
-        self.assertEqual(result.returncode, 67, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.api.dl_delay = 0.0
         fresh.wait_jobs(120)
 
@@ -552,7 +554,7 @@ class Failures(LauncherCase):
         launcher = synced / "skills" / "pptx" / "scripts" / "theodore"
         cloud = {"CLAUDE_CODE_REMOTE": "true", "CLAUDE_CODE_SESSION_ORIGIN": "claude_ai_chat"}
         ready = self.run_launcher("setup", env=cloud, launcher=launcher)          # a deck command (status and the like: below)
-        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
         self.assertNotIn("CONNECTOR_REQUIRED", ready.stdout)
         self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded here")
         self.box.wait_jobs()
@@ -560,7 +562,7 @@ class Failures(LauncherCase):
         shutil.rmtree(self.box.home / "runtime")
         (self.box.home / "state" / "bootstrap").mkdir(parents=True, exist_ok=True)
         (self.box.home / "state" / "bootstrap" / "pid").write_text(str(os.getpid()))
-        _first, nxt, _tell = self.assertStatus(self.run_launcher("guide", "pptx", env=cloud, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+        _first, nxt, _tell = self.assertStatus(self.run_launcher("guide", "pptx", env=cloud, launcher=launcher), "SETUP_IN_PROGRESS", 0)
         self.assertIn("run the same command again in 20 seconds", nxt)
         self.assertIn("not attached to this chat", nxt)
         self.assertIn("plugin_theodore_theodore__theodore", nxt)
@@ -581,13 +583,13 @@ class Failures(LauncherCase):
         launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
         with self.api.hold_downloads(*(p["url"].split("/dl/", 1)[1]
                                        for p in self.api.runtime["parts"] if p["part"] != "python")):
-            first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=launcher), "SETUP_IN_PROGRESS", 67)
+            first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=launcher), "SETUP_IN_PROGRESS", 0)
             self.assertNotIn("the first part is at", first, "the client's answer, after stage 1")
             self.assertIn("not attached to this chat", nxt)
             self.assertIn("plugin_theodore_theodore__theodore", nxt)
             # the stable copy, which Theodore's own statuses name in a cloud workspace, says the same
             stable = self.box.home / "bin" / "theodore"
-            _first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=stable), "SETUP_IN_PROGRESS", 67)
+            _first, nxt, _tell = self.assertStatus(self.run_launcher("setup", env=self.CLOUD, launcher=stable), "SETUP_IN_PROGRESS", 0)
             self.assertIn("plugin_theodore_theodore__theodore", nxt)
         self.box.wait_jobs()
 
@@ -616,7 +618,7 @@ class Failures(LauncherCase):
         # Two probes (15 s and 30 s at most) and the 23 s wait made a first answer of up to 68 s.
         launcher = self.synced_copy() / "skills" / "pptx" / "scripts" / "theodore"
         ready = self.run_launcher("setup", env=self.CLOUD, launcher=launcher)
-        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
         heads = [r for r in self.api.requests if r["method"] == "HEAD" and r["path"].startswith("/dl/client/")]
         self.assertEqual(len(heads), 1, heads)
         self.box.wait_jobs()
@@ -637,7 +639,7 @@ class Failures(LauncherCase):
                 self.assertFalse(self.box.home.exists(), "nothing written")
         # the first deck command sets the engine up
         ready = self.run_launcher("setup", env=self.CLOUD, launcher=launcher)
-        self.assertIn(ready.returncode, (0, 67), ready.stdout + ready.stderr)
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
         self.assertTrue([r for r in self.api.requests if r["path"].startswith("/dl/")], "the runtime is downloaded now")
         self.box.wait_jobs()
 
@@ -1067,7 +1069,7 @@ class Failures(LauncherCase):
         dead = f"http://127.0.0.1:{closed_port()}/python.tar.gz"
         self.box.write_launcher_json(**{self.python_key() + "_url": dead})
         result = self.run_launcher("guide", "pptx", env={"TEMP": str(temp), "TMP": str(temp)})
-        self.assertIn(result.returncode, (67, 68), result.stdout)
+        self.assertIn(result.returncode, (0, 68), result.stdout)
         self.assertFalse(expired.exists(), "recorded more than an hour ago: removed")
         self.assertFalse(untouched.exists(), "untouched for an hour in today's temporary folder: removed")
         self.assertTrue(fresh.exists() and recent.exists(), "recent ones stay")
@@ -1158,7 +1160,7 @@ class Failures(LauncherCase):
         dead = f"http://127.0.0.1:{closed_port()}/python.tar.gz"
         self.box.write_launcher_json(**{self.python_key() + "_url": dead})
         result = self.run_launcher("guide", "pptx", env=env)
-        self.assertIn(result.returncode, (67, 68), result.stdout + result.stderr)
+        self.assertIn(result.returncode, (0, 68), result.stdout + result.stderr)
         for folder in expired:
             self.assertFalse(folder.exists(), f"expired and recorded under an encoded path: removed ({folder!r})")
         fresh = self.record_odd_folders(age=60)
@@ -1183,7 +1185,7 @@ class Failures(LauncherCase):
         self.box.write_launcher_json(**{self.python_key() + "_url": dead})
         result = self.run_launcher("guide", "pptx")
         self.assertNotIn("unbound", result.stderr)
-        self.assertIn(result.returncode, (67, 68), result.stdout + result.stderr)
+        self.assertIn(result.returncode, (0, 68), result.stdout + result.stderr)
         status_lines(result.stdout)
         self.assertTrue(folder.exists())
 
@@ -1818,9 +1820,9 @@ class HotPath(LauncherCase):
         self.api.issue_activation_code("ABCD-1234")
         self.assertStatus(self.run_launcher("login", "--code", "ABCD-1234"), "OK", 0)       # sets up and signs in
         self.box.wait_jobs(600)
-        for _ in range(10):         # SETUP_IN_PROGRESS (67) is the set-up's "again shortly", as an agent reads it
+        for _ in range(10):         # SETUP_IN_PROGRESS is the set-up's "again shortly", as an agent reads it
             guide = self.run_launcher("guide", "pptx", timeout=600)      # installs the engine when the set-up did not
-            if guide.returncode != 67:
+            if "THEODORE SETUP_IN_PROGRESS" not in guide.stdout:
                 break
             self.box.wait_jobs(600)
             time.sleep(2)
@@ -1946,7 +1948,7 @@ class HotPath(LauncherCase):
         broken = run("version")
         self.assertNotEqual(self.started(), ["python"], "not the hot path")
         current.write_text(good)
-        self.assertIn(broken.returncode, (0, 67, 68, 78), broken.stdout + broken.stderr)
+        self.assertIn(broken.returncode, (0, 68, 78), broken.stdout + broken.stderr)
 
     @unittest.skipIf(IS_WINDOWS, "the sh launcher")
     def test_skill_through_the_hot_path_always_exits_0_and_says_everything_on_standard_output(self):

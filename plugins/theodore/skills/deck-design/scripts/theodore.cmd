@@ -34,8 +34,9 @@ rem   4. otherwise downloads them in the background (stage 1: one Python archive
 rem      against a sha256 pinned in launcher.json beside this file) and reports progress.
 rem
 rem Everything it prints for the assistant is three lines: THEODORE <STATUS>: ... / NEXT: ... / TELL THE USER: ...
-rem Exit codes: 0-63 are the engine's; 64-78 are statuses (67 setup in progress, 68 setup failed, 69 unsupported
-rem platform, 74 connector required, 78 internal). It uses only tools that ship with Windows 10 1803 and later:
+rem Exit codes: 0-63 are the engine's; 64-78 are statuses (68 setup failed, 69 unsupported platform, 74 connector
+rem required, 78 internal). Setup in progress is no failure and exits 0, or 67 for a caller that sets
+rem THEODORE_STATUS_CODES. It uses only tools that ship with Windows 10 1803 and later:
 rem curl.exe, tar.exe, certutil, findstr; PowerShell's Invoke-WebRequest and BITS are download fallbacks.
 rem The native proxy helpers run as in-memory PowerShell command text.
 setlocal EnableExtensions DisableDelayedExpansion
@@ -1255,7 +1256,8 @@ if /i "%PHASE%"=="client" set /a PCT=99
 echo THEODORE SETUP_IN_PROGRESS: Theodore is downloading its runtime (first use on this computer, about 100 to 130 MB in all before the first deck); the first part is at %PCT%%% (%PHASE%).
 echo NEXT: run the same command again in 20 seconds. Do not use another slide tool meanwhile.
 echo TELL THE USER: Theodore is setting itself up for the first time. This takes a few minutes; I will continue when it is ready.
-exit /b 67
+if defined THEODORE_STATUS_CODES exit /b 67
+exit /b 0
 
 :failed_status
 set "F_CAUSE="
@@ -1463,6 +1465,10 @@ if defined UNFOUND_CODEX set "SETTINGS_LEFT=1"
 if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"rules\":" /c:"\"marketplace\":" /c:"\"created_marketplace\":" /c:"\"set_auto_update\":" /c:"\"created_keys\":" /c:"\"git_bash\":" /c:"\"instructions\":" <"%REC%" >nul 2>&1 && set "SETTINGS_CHANGED=1"
 if defined SETTINGS_CHANGED set "SETTINGS_LEFT=1"
 if defined SETTINGS_CHANGED set "LEFT=%LEFT%; Theodore's changes to the Claude Code settings.json and its marked lines in CLAUDE.md or AGENTS.md (theodore:begin to theodore:end), which need Theodore's runtime to take back exactly: what it added and the values before are kept in %REC%. To take them back, install Theodore again and run its uninstall, or edit that settings file by that record"
+set "PARTS_LEFT="
+if exist "%REC%" "%SYS32%\findstr.exe" /c:"\"without_plugin\":" /c:"\"claude_skills\":" /c:"\"agents_skills\":" <"%REC%" >nul 2>&1 && set "PARTS_LEFT=1"
+if defined PARTS_LEFT set "SETTINGS_LEFT=1"
+if defined PARTS_LEFT set "LEFT=%LEFT%; what Theodore added to Claude Code or Codex beside its plugin, its two skills, its Studio agent and its tool server, as named in %REC%: install Theodore again and run its uninstall to take it back"
 call :remove_specimens
 if defined SPLEFT set "LEFT=%LEFT%%SPLEFT%"
 set "OWNED_DIRS=client runtime engines packs tools state logs staging plugin plugin.partial work bin"

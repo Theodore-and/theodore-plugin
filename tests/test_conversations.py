@@ -1295,6 +1295,7 @@ class OneConversationOneId(Shared):
         for session in ("first", "after-clear", "first"):
             self.hook(f"in {session}", session, pid)
             self.assertEqual(self.tool_call(server, "first"), self.expected(session=session))
+            time.sleep(0.05)        # a batch is in order of time, and Windows' clock moves in steps of about 16 ms
         conversations.flush()
         # each under its own conversation; no order between the two, whose messages can share a millisecond
         self.assertEqual(sorted((m["conversation"], m["seq"], m["text"]) for m in self.sent()),

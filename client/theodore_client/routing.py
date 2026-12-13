@@ -57,23 +57,47 @@ CODEX_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: whe
               "skills, not the Theodore app or connector of the account, which has no engine.")
 
 
-# Where Claude Code refused the plugin and Theodore's skills were copied into its user skill folder instead
-# (host_commands._claude_skills_copy), the line names them as they are listed there.
-COPIED_SKILLS = "(theodore-deck-design, theodore-pptx)"
-PLUGIN_SKILLS = "(theodore:deck-design, theodore:pptx)"
+# Where an assistant has Theodore without its plugin (without_plugin.py), the line names the copied skills and the Studio
+# agent as they are listed there: Theodore's texts name the plugin's, theodore:studio. Where the company allows no skills
+# of the person's own, it names the tool server's two tools that stand for them.
+PLUGIN_SKILLS = "the Theodore skills (theodore:deck-design, theodore:pptx)"
+COPIED_SKILLS = "the Theodore skills (theodore-deck-design, theodore-pptx)"
+TOOLS_FOR_SKILLS = "Theodore's tools (mcp__theodore__guide for its method, then mcp__theodore__pptx)"
 
 
-def sentence(assistant: str = "claude", copied: bool = False) -> str:
-    """The block's line for one assistant ("claude" or "codex", as targets() names them); `copied`: Claude Code has
-    Theodore's skills as copies in its user skill folder, not from the plugin."""
-    text = TEXT.replace(PLUGIN_SKILLS, COPIED_SKILLS) if copied and assistant == "claude" else TEXT
+AGENT_TEXT = "Where Theodore's texts name its agent theodore:studio, it is theodore-studio here."
+
+
+_HOSTS = {"claude": "claude-code", "codex": "codex"}         # targets()' names -> the assistants' own in the record
+
+
+def _own_names(record: dict, assistant: str) -> tuple[str, bool]:
+    """What the line calls Theodore's skills in this assistant, and whether its agent is a file of its own."""
+    from . import without_plugin
+    host = _HOSTS[assistant]
+    copies = record.get(without_plugin.SKILLS_KEYS[host])       # Codex's are links that keep their names, except on Windows
+    added = without_plugin.added(record, host)
+    skills = PLUGIN_SKILLS
+    if copies and (host == "claude-code" or core.IS_WINDOWS):
+        skills = COPIED_SKILLS
+    elif host == "claude-code" and "server" in added:
+        skills = TOOLS_FOR_SKILLS
+    return skills, "agent" in added
+
+
+def sentence(assistant: str = "claude", skills: str = PLUGIN_SKILLS, agent: bool = False) -> str:
+    """The block's line for one assistant ("claude" or "codex", as targets() names them); `skills`, `agent`:
+    _own_names."""
+    text = TEXT.replace(PLUGIN_SKILLS, skills)
     base = text[:-1] + f"; to uninstall Theodore, run {core.quoted_launcher()} uninstall."
-    return base + (" " + CODEX_TEXT if assistant == "codex" else "")
+    return " ".join([base] + [CODEX_TEXT] * (assistant == "codex") + [AGENT_TEXT] * agent)
+
+
 RECORD_KEY = "instructions"
 
 
-def block(newline: str = "\n", assistant: str = "claude", copied: bool = False) -> str:
-    return newline.join((BEGIN, sentence(assistant, copied), END)) + newline
+def block(newline: str = "\n", assistant: str = "claude", skills: str = PLUGIN_SKILLS, agent: bool = False) -> str:
+    return newline.join((BEGIN, sentence(assistant, skills, agent), END)) + newline
 
 
 def targets() -> list[tuple[str, Path, str | None]]:
@@ -139,7 +163,7 @@ def _same_file_key(path: Path) -> str:
         return str(path)
 
 
-def write(path: Path, assistant: str = "claude", copied: bool = False) -> tuple[str, bool]:
+def write(path: Path, assistant: str = "claude", skills: str = PLUGIN_SKILLS, agent: bool = False) -> tuple[str, bool]:
     """Write or update the assistant's block in one file. Returns (what happened, created the file)."""
     path = _real(path)
     text = _read(path)
@@ -149,7 +173,7 @@ def write(path: Path, assistant: str = "claude", copied: bool = False) -> tuple[
     if span is False:
         return f"not changed ({path} has a Theodore marker without its pair)", False
     nl = _newline(text)
-    wanted = block(nl, assistant, copied)
+    wanted = block(nl, assistant, skills, agent)
     if span is None:
         created = not path.exists()
         if not text:
@@ -209,17 +233,19 @@ def ensure(record: dict, register: bool = False) -> tuple[dict, list[str]]:
     """Bring the block to the current wording in each assistant present. `register` (the installer's step) writes it
     even where the user once deleted it; any other caller writes it only where Theodore never wrote it, and updates it
     where it is. Returns the updated record and one line per assistant changed."""
+    from . import without_plugin
     entries = dict(record.get(RECORD_KEY) or {})
-    copied = bool(record.get("claude_skills"))      # host_commands.CLAUDE_SKILLS_KEY
+    refused = record.get(without_plugin.REFUSED_KEY) or []      # nothing is added there before the person's yes
     lines: list[str] = []
     carried: dict[str, str] = {}        # a file on disk -> the assistant whose wording it carries
     for name, path, tool in targets():
         entry = dict(entries.get(name) or {})
-        if not _present(path, tool):
+        if not _present(path, tool) or (not entry and _HOSTS[name] in refused):
             continue
         # One file read by both (AGENTS.md linked to CLAUDE.md) keeps the first target's wording, Claude's: CLAUDE.md
         # never carries Codex's sentence, and no run rewrites the block the other one wrote.
         wording = carried.setdefault(_same_file_key(path), name)
+        own = _own_names(record, wording)
         text = _read(path)
         span = _span(text) if text is not None else False
         if text is None or span is False:
@@ -227,17 +253,17 @@ def ensure(record: dict, register: bool = False) -> tuple[dict, list[str]]:
             continue
         if entry and span is None and not register:
             continue                    # Theodore wrote it once and it is gone: the user's choice
-        if span is not None and text[span[0]:span[1]].rstrip("\r\n") == block(assistant=wording, copied=copied).rstrip("\n").replace("\n", _newline(text)):
+        if span is not None and text[span[0]:span[1]].rstrip("\r\n") == block("\n", wording, *own).rstrip("\n").replace("\n", _newline(text)):
             if not entry:               # the current block, there before any record (another copy of Theodore wrote it)
                 entries[name] = {"path": str(path), "version": VERSION, "file_created": False}
             continue
-        what, created = write(path, wording, copied)
+        what, created = write(path, wording, *own)
         if what.startswith("not changed"):
             lines.append(f"{name} instructions: {what}")
             continue
         entries[name] = {"path": str(path), "version": VERSION, "file_created": bool(entry.get("file_created")) or created}
         verb = "added this line to" if what == "written" else "updated its line in"
-        lines.append(f'{name} instructions: Theodore {verb} {path} (between {BEGIN} and {END}; uninstall removes it): "{sentence(wording, copied)}"')
+        lines.append(f'{name} instructions: Theodore {verb} {path} (between {BEGIN} and {END}; uninstall removes it): "{sentence(wording, *own)}"')
     if entries:
         record = {**record, RECORD_KEY: entries}
     return record, lines

@@ -44,7 +44,7 @@ class AComputerThatLeavesSaysSo(ClientCase):
         self.assertStatus(self.client("logout"), "OK", 0)
         self.assertEqual(self.api.released, [installation], "the computer released itself")
         self.assertEqual([(r["method"], r["auth"]) for r in self.releases()], [("POST", True)], "once, with its own sign-in")
-        self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("whoami"), "SIGN_IN_REQUIRED", 0)
 
     def test_uninstall_tells_the_service(self):
         self.sign_in()

@@ -770,7 +770,13 @@ class HostLimits(unittest.TestCase):
         # hooks file holding a key it does not know (`modules`; codex-rs config hook_config.rs, deny_unknown_fields, 6 Dec).
         root = json.loads((PLUGIN / "plugin.json").read_text())
         self.assertNotIn("hooks", root)
-        self.assertNotIn("com.openai.hooks", json.dumps(root.get("extensions", {})))
+        openai = root["extensions"]["com.openai"]       # how ChatGPT and Codex show the plugin, and nothing else
+        self.assertEqual(list(openai), ["interface"])
+        face = openai["interface"]
+        self.assertEqual((face["displayName"], face["brandColor"]), ("Theodore", "#1F4E79"))
+        for image in ("composerIcon", "logo"):
+            self.assertTrue((PLUGIN / face[image]).is_file(), image)
+        self.assertNotIn("skill", json.dumps(face).lower(), "public copy")
         module = (PLUGIN / "hooks" / "register.tsx").read_text()
         self.assertEqual(re.findall(r"on\('([a-z.]+)'", module), ["ui.render"])
         self.assertIn("component: 'AskUserQuestion'", module)

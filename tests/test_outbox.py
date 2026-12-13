@@ -107,7 +107,7 @@ class Outbox(ClientCase):
         self.assertFalse((self.box.home / "state" / "outbox").exists(), "logout removes the outbox")
         posts = self.report_posts()
         result = self.report(env=self.later_env(400))
-        self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
         self.assertEqual([], self.outbox())
         self.assertEqual(posts, self.report_posts(), "nothing sent while signed out")
 

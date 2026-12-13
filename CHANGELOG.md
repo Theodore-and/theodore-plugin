@@ -1,5 +1,16 @@
 # Changes
 
+## 0.5.48
+
+0.5.47 was on staging only. The card it showed in the chat is not in this version.
+
+- Logging in and waiting for set-up are no longer shown as failed commands.
+- Where plugins are turned off, Theodore says so and, if you agree, adds its parts without the plugin. Updates keep them
+  current, and the uninstall takes them back.
+- Set-up from a chat in the ChatGPT app finds the Codex inside the app.
+- ChatGPT and Codex show Theodore's icon, colour and links.
+- Launcher generation 18.
+
 ## 0.5.46
 
 - With shared requests on, the slide previews of decks made in Codex, in the Claude app's folder chats and in Cowork are

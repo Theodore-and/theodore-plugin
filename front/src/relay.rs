@@ -29,6 +29,8 @@ const PLUGIN_TOOLS: &str = include_str!("../assets/mcp-tools.json");
 const CHAT_TOOLS: &str = include_str!("../assets/chat-tools.json");
 /// The client's initialize instructions for Codex and Claude app chats (front/assets/chat-instructions.json).
 const CHAT_INSTRUCTIONS: &str = include_str!("../assets/chat-instructions.json");
+/// Theodore's icon, for every `initialize` (mcp.py icons).
+const ICONS: &str = include_str!("../assets/icons.json");
 /// The protocol versions the client's own server accepts (mcp.py PROTOCOL_VERSIONS); the first is the default.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_PICTURES: usize = 12;
@@ -214,6 +216,14 @@ fn text_result(text: &str, error: bool) -> Json {
     Json::obj()
         .with("content", Json::Arr(vec![Json::obj().with("type", "text".into()).with("text", Json::str(text))]))
         .with("isError", Json::Bool(error))
+}
+
+/// The service answers the chat's one tool with the MCP result itself, as JSON: passed on as it is.
+fn whole_result(call: &Call) -> Option<Json> {
+    if call.tool != "chat" {
+        return None;
+    }
+    json::parse(call.stdout.trim()).ok().filter(|r| r.get("content").and_then(Json::as_array).is_some())
 }
 
 fn notification(method: &str, params: Option<Json>) -> Json {
@@ -403,10 +413,14 @@ impl Relay {
             st.connector = true;
             start
         };
+        let mut server = Json::obj().with("name", "theodore".into()).with("version", crate::VERSION.into());
+        if let Ok(icons) = json::parse(ICONS) {
+            server.set("icons", icons);
+        }
         let mut result = Json::obj()
             .with("protocolVersion", protocol.into())
             .with("capabilities", Json::obj().with("tools", Json::obj().with("listChanged", Json::Bool(true))))
-            .with("serverInfo", Json::obj().with("name", "theodore".into()).with("version", crate::VERSION.into()));
+            .with("serverInfo", server);
         if let Some(text) = instructions {
             result.set("instructions", Json::Str(text));
         }
@@ -821,7 +835,10 @@ impl Relay {
                     let exit = frame.get("exit").and_then(Json::as_i64).unwrap_or(70);
                     if call.internal {
                         self.adopt_tools(&mut st, exit, &call.stdout, &mut outgoing);
-                    } else if !call.cancelled {
+                    } else if call.cancelled {
+                    } else if let Some(result) = whole_result(&call) {
+                        outgoing.push(response(&call.rpc, result));
+                    } else {
                         let mut content = vec![Json::obj().with("type", "text".into()).with("text", Json::Str(call.stdout))];
                         if !call.stderr.is_empty() {
                             content.push(Json::obj().with("type", "text".into()).with("text", Json::Str(format!("--- stderr ---\n{}", call.stderr))));

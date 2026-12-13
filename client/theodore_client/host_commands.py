@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, core, desktop, faults, front, routing, specimens
+from . import __version__, core, desktop, faults, front, routing, specimens, without_plugin
 from .core import Status, quoted_launcher
 
 
@@ -80,8 +80,10 @@ def _permission_rules() -> list[str]:
     # makes inside the user's folder: `<folder>/.theodore/workspaces/<deck>/`, wherever that folder is; Theodore's own
     # home (~/.theodore) has no `workspaces` folder, so its code is never covered.
     rules.append(CLAUDE_WORKSPACE_EDIT_RULE)
-    rules.append(CLAUDE_MCP_RULE)
-    rules += [f"Skill({CLAUDE_PLUGIN}:{skill}{args})" for skill in ("pptx", "deck-design") for args in ("", " *")]
+    direct = bool(without_plugin.added(_host_record(), "claude-code"))
+    rules.append(without_plugin.SERVER_TOOLS.removesuffix("__") if direct else CLAUDE_MCP_RULE)
+    rules += [f"Skill({without_plugin.SKILL_NAMES[skill] if direct else f'{CLAUDE_PLUGIN}:{skill}'}{args})"
+              for skill in ("pptx", "deck-design") for args in ("", " *")]
     # Reading Theodore's own folders: its home (the engine's texts), the engine's render caches (rendered slides) and the
     # specimen cache. A folder inside another one listed is covered by that one's rule.
     folders: list[Path] = []
@@ -420,6 +422,12 @@ def _codex_plugin_version(codex: str, cli: dict) -> str | None:
     return "" if installed else None
 
 
+def _codex_plugins_off(codex: str) -> bool:
+    """Codex's plugins feature is off (its settings, or its company's): `plugin add` then says only that it found none."""
+    code, out = _run([codex, "features", "list"], timeout=60)
+    return code == 0 and re.search(r"(?m)^plugins\s.*\bfalse\s*$", out) is not None
+
+
 def _codex_app_server_install(codex: str, marketplace: Path, timeout: float = 120.0) -> tuple[int, str, bool]:
     """Install Theodore's plugin through Codex's app server, as its /plugins menu does: `codex app-server` speaks JSON-RPC
     lines on stdio (initialize, then initialized, then plugin/install with the marketplace file and the plugin's name).
@@ -736,6 +744,17 @@ def _claude_code_synced_take_back(record: dict, left: list[str]) -> None:
     record.pop(SYNCED_RECORD_KEY, None)
 
 
+def _one_way_per_host() -> None:
+    """Theodore's plugin added where Theodore was there without it: what was added without it goes."""
+    try:
+        record = _host_record()
+        if without_plugin.give_way(record):
+            _save_host_record(record) if record else core.remove_tree(_host_record_path())
+            ensure_instructions()
+    except Exception as exc:  # a convenience: never the reason a guide or doctor fails
+        core.log(f"hosts: what was added without the plugin was kept ({exc.__class__.__name__}: {exc})")
+
+
 def refresh_hosts() -> None:
     """Finish pending host registration and refresh host settings."""
     front.refresh()             # the native front and launch.json in step with what is installed (front.py)
@@ -743,6 +762,7 @@ def refresh_hosts() -> None:
     _claude_code_one_copy()
     _follow_claude_app()
     _late_claude_app()
+    _one_way_per_host()
     marker = _hosts_pending_path()
     try:
         if not marker.exists() and (_host_never_registered() or _codex_updated()):
@@ -811,140 +831,33 @@ def _host_registration(name: str, command: str) -> bool | None:
     return _codex_registered(command)
 
 
-AGENTS_SKILL_LINKS = {"deck-design": "theodore-deck-design", "pptx": "theodore-pptx"}
-
-
-def _agents_skills_dir() -> Path:
-    return Path.home() / ".agents" / "skills"
-
-
-def _agents_skills_link(record: dict, plugin_dir: Path, why: str = "its settings are read-only here") -> str | None:
-    """Where Codex cannot take the plugin (its config folder is read-only, as in ChatGPT's Work mode), link Theodore's two
-    skills into ~/.agents/skills, the user skill folder Codex reads at the start of each session. Only links Theodore makes
-    (recorded, taken back at uninstall); an existing entry of that name is left alone. The line to report, or None."""
-    if core.IS_WINDOWS:
-        return None
-    target = _agents_skills_dir()
-    made: list[str] = list(record.get("agents_skills") or [])
-    for skill, name in AGENTS_SKILL_LINKS.items():
-        source = plugin_dir / "plugins" / "theodore" / "skills" / skill
-        link = target / name
-        if not (source / "SKILL.md").is_file():
-            return None
-        try:
-            if link.is_symlink() and os.readlink(link) == str(source):
-                pass
-            elif link.exists() or link.is_symlink():
-                return None
-            else:
-                target.mkdir(parents=True, exist_ok=True)
-                os.symlink(str(source), str(link))
-        except OSError:
-            return None
-        if str(link) not in made:
-            made.append(str(link))
-    record["agents_skills"] = made
-    return f"codex: {why}, so Theodore's skills were linked into {target}"
-
-
-def _agents_skills_take_back(record: dict, left: list[str]) -> None:
-    kept: list[str] = []
-    for raw in record.pop("agents_skills", None) or []:
-        link = Path(raw)
-        try:
-            if link.is_symlink():
-                link.unlink()
-        except OSError as exc:
-            left.append(f"the skill link {link} ({exc.__class__.__name__})")
-            kept.append(raw)
-    if kept:
-        record["agents_skills"] = kept
-
-
-CLAUDE_SKILLS_KEY = "claude_skills"
-
-
-def _claude_skills_dir() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "skills"
-
-
-def _claude_skills_copy(record: dict, plugin_dir: Path) -> str | None:
-    """Where Claude Code refuses Theodore's plugin (an organisation's policy names the marketplaces it allows, 7 Dec
-    2026), copy Theodore's two skills into Claude Code's user skill folder, which it reads at the start of each session,
-    as theodore-deck-design and theodore-pptx (their names changed to match). Copies, not links: Windows. Only folders
-    Theodore made (recorded) are replaced; another entry of that name is left alone. Refreshed at each registration, so
-    an update reaches them; taken back at uninstall and once the plugin is registered. The line to report, or None."""
-    target = _claude_skills_dir()
-    made: list[str] = list(record.get(CLAUDE_SKILLS_KEY) or [])
-    for skill, name in AGENTS_SKILL_LINKS.items():      # every check first: nothing is copied unless both can be
-        dest = target / name
-        if not (plugin_dir / "plugins" / "theodore" / "skills" / skill / "SKILL.md").is_file():
-            return None
-        if (dest.exists() or dest.is_symlink()) and str(dest) not in made:
-            return None
-    for skill, name in AGENTS_SKILL_LINKS.items():
-        source = plugin_dir / "plugins" / "theodore" / "skills" / skill
-        dest = target / name
-        tmp = target / f".{name}.theodore-new"
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-            core.remove_tree(tmp)
-            shutil.copytree(source, tmp)
-            md = tmp / "SKILL.md"
-            md.write_text(re.sub(rf"(?m)^name: {re.escape(skill)}\s*$", f"name: {name}", md.read_text(encoding="utf-8"), count=1),
-                          encoding="utf-8")
-            core.remove_tree(dest)
-            os.replace(tmp, dest)
-        except OSError:
-            core.remove_tree(tmp)
-            if made:
-                record[CLAUDE_SKILLS_KEY] = made         # what is there is recorded: uninstall still takes it back
-            return None
-        if str(dest) not in made:
-            made.append(str(dest))
-    record[CLAUDE_SKILLS_KEY] = made
-    return f"claude-code: its plugin could not be added here, so Theodore's skills were copied into {target}"
-
-
-def _claude_skills_take_back(record: dict, left: list[str]) -> None:
-    kept: list[str] = []
-    for raw in record.pop(CLAUDE_SKILLS_KEY, None) or []:
-        try:
-            core.remove_tree(Path(raw))
-        except OSError as exc:
-            left.append(f"the skill folder {raw} ({exc.__class__.__name__})")
-            kept.append(raw)
-    if kept:
-        record[CLAUDE_SKILLS_KEY] = kept
-
-
-def _claude_install(claude: str, record: dict, cfg: dict, plugin_dir: Path, local: bool = False, *,
-                    copy_skills: bool = True) -> str:
+def _claude_install(claude: str, record: dict, cfg: dict, plugin_dir: Path, local: bool = False) -> tuple[str | None, bool]:
     """Install Theodore's plugin in Claude Code from Theodore's own marketplace (theodore@theodore), recording in
-    `record` what the registration added to its settings, for the uninstall; where that fails, Theodore's skills are
-    copied into Claude Code's skill folder instead (copy_skills). The line to report."""
+    `record` what the registration added to its settings, for the uninstall. (Why it was not added, or None; whether a
+    company's settings refused it.)"""
     settings_path = _claude_settings_path()
     before_file, before = settings_path.exists(), _load_settings(settings_path) or {}
     market_before = _listed([claude, "plugin", "marketplace", "list"])
     url = str(cfg.get("marketplace_url") or "")
     local_marketplace = (plugin_dir / ".claude-plugin" / "marketplace.json").exists()
-    code, out = 1, ""
+    code, out, said = 1, "", []
+
+    def run(*args: str, timeout: float = 60) -> tuple[int, str]:
+        done = _run([claude, "plugin", *args], timeout=timeout)
+        said.append(done[1])
+        return done
+
     if local and local_marketplace:
-        _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=20)
-        code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=20)
+        run("marketplace", "add", str(plugin_dir), timeout=20)
+        code, out = run("install", "theodore@theodore", timeout=20)
     if code != 0 and url:
-        code, out = _run([claude, "plugin", "install", "theodore", "--marketplace", url], timeout=60)
+        code, out = run("install", "theodore", "--marketplace", url)
     if code != 0 and url:
-        _run([claude, "plugin", "marketplace", "add", url], timeout=60)
-        code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
+        run("marketplace", "add", url)
+        code, out = run("install", "theodore@theodore")
     if code != 0 and local_marketplace and not local:
-        _run([claude, "plugin", "marketplace", "add", str(plugin_dir)], timeout=60)
-        code, out = _run([claude, "plugin", "install", "theodore@theodore"], timeout=60)
-    copied = None if code == 0 or not copy_skills else _claude_skills_copy(record, plugin_dir)
-    line = ("claude-code: registered" if code == 0 else copied if copied else
-            f"claude-code: FAILED ({out.splitlines()[-1] if out else 'no output'})")
-    if code == 0 and record.get(CLAUDE_SKILLS_KEY):     # the plugin now: its copied skills would be listed twice
-        _claude_skills_take_back(record, [])
+        run("marketplace", "add", str(plugin_dir))
+        code, out = run("install", "theodore@theodore")
     if code == 0:           # what the registration itself added to the settings file
         after = _load_settings(settings_path) or {}
         record.setdefault("claude_registered", True)       # "not ours" (False) is never overwritten
@@ -961,20 +874,30 @@ def _claude_install(claude: str, record: dict, cfg: dict, plugin_dir: Path, loca
         record["file_created"] = bool(record.get("file_created")) or (not before_file and settings_path.exists())
         if record["file_created"]:
             record["file_identity"] = _identity(settings_path)
-    return line
+        return None, False
+    return (out.splitlines() or ["no output"])[-1], without_plugin.refused(*said) or not _claude_market_allowed(_claude_managed_settings())
 
 
-def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> list[str]:
+def _register_hosts(ours: list[str] | None = None, *, local: bool = False, agreed: bool = False) -> list[str]:
     """Register the plugin in Claude Code and Codex when they are on this computer, and write the lines naming Theodore
     in their instructions. One line per assistant ("... FAILED (...)" when it did not work); prints nothing. Done, the
     installer's marker (state/hosts.pending) goes: nothing is left for the next command to register. A failure that is
     Theodore's own (an assistant rejected a form its own help offered) is also added to `ours`, for the background job
-    to file; every other line is a condition of this computer, said here and in doctor, never filed."""
+    to file; every other line is a condition of this computer, said here and in doctor, never filed. Where a company's
+    settings refuse the plugin, nothing is added until the person agreed to Theodore without it (`agreed`, or before)."""
     cfg, home = core.config(), core.home()
     lines: list[str] = []
+
+    def no_plugin(host: str, tool: str) -> str:
+        if agreed or without_plugin.added(record, host):
+            return without_plugin.add(host, tool, record, plugin_dir)
+        record[without_plugin.REFUSED_KEY] = [*record.get(without_plugin.REFUSED_KEY, []), host]
+        return f"{host}: not added (plugins are turned off there)"
+
     claude, codex = core.host_executable("claude"), core.host_executable("codex")
     plugin_dir = home.plugin
     record = _host_record()
+    record.pop(without_plugin.REFUSED_KEY, None)
     core.remove_tree(_hosts_unregistered_path())
     if claude:
         record["claude_path"] = claude                              # found again at uninstall, also when off PATH
@@ -984,7 +907,9 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
             record.setdefault("claude_registered", False)          # there before Theodore's own: not ours to remove
             record.setdefault("claude_added_marketplace", False)
         else:
-            lines.append(_claude_install(claude, record, cfg, plugin_dir, local))
+            why, refused = _claude_install(claude, record, cfg, plugin_dir, local)
+            lines.append("claude-code: registered" if why is None else no_plugin("claude-code", claude) if refused or agreed
+                         else f"claude-code: FAILED ({why})")
     elif _claude_has_theodore():
         lines.append("claude-code: already registered")                # by Claude Code itself; its command is not needed
     elif core.host_name() == "claude-code" and not core.cloud_sandbox():
@@ -1008,6 +933,7 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
                 record.setdefault("codex_registered", False)       # there before Theodore's own: not ours to remove
                 record.setdefault("codex_added_marketplace", False)
             market_add = _codex_marketplace_add(codex, cli, plugin_dir) if _codex_way(cli) != "none" else None
+            m_out = ""
             if market_add:
                 m_code, m_out = _run(market_add)
                 if m_code != 0:
@@ -1020,8 +946,9 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
                         entries.setdefault("marketplaces", {}).setdefault("theodore", now)
                         record["codex_entries"] = entries
             code, out, kind = _codex_install(codex, plugin_dir, cli)
-            linked = None if code == 0 else _agents_skills_link(
-                record, plugin_dir, f"Codex {cli.get('version') or 'here'} cannot load Theodore's plugin" if kind == "none" else "its settings are read-only here")
+            refused = kind == "failed" and (without_plugin.refused(m_out, out) or _codex_plugins_off(codex))
+            linked = code != 0 and not refused and without_plugin.link_skills(record, plugin_dir)
+            why = f"Codex {cli.get('version') or 'here'} cannot load Theodore's plugin" if kind == "none" else "its settings are read-only here"
             # A Codex too old for Theodore's plugin: said once, here; when the person updates it (its program changes), the
             # next command registers Theodore in it by itself (_codex_updated).
             if kind == "none":
@@ -1030,7 +957,8 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
                 record.pop("codex_too_old", None)
             if kind == "ours" and ours is not None:
                 ours.append(f"codex {cli.get('version') or '(version unknown)'}: {out}")
-            lines.append("codex: registered" if code == 0 else linked if linked else
+            lines.append("codex: registered" if code == 0 else no_plugin("codex", codex) if refused or (agreed and kind == "failed") else
+                         f"codex: {why}, so Theodore's skills were added in its user skill folder" if linked else
                          f"codex: not added ({out})" if kind == "none" else f"codex: FAILED ({out})")
             if code == 0:
                 record.setdefault("codex_registered", True)        # "not ours" (False) is never overwritten
@@ -1049,6 +977,12 @@ def _register_hosts(ours: list[str] | None = None, *, local: bool = False) -> li
                      "installers put it)")
     else:
         lines.append("codex: not found on this computer")
+    for host, tool in (("claude-code", claude), ("codex", codex)):     # the plugin is there: nothing beside it
+        if any(_REGISTERED.match(line) and line.startswith(host) for line in lines):
+            left: list[str] = []
+            without_plugin.take_back(host, tool, record, left)
+            for item in left:
+                core.log(f"hosts: not removed: {item}")
     lines += desktop.register(record)                              # Claude Desktop's chat: the local server
     record, routed = routing.ensure(record, register=True)        # the lines naming Theodore for decks
     lines += routed
@@ -1114,11 +1048,11 @@ def _other_assistants_not_added(lines: list[str]) -> tuple[list[str], list[str]]
     return softened, list(dict.fromkeys(l.split(":", 1)[0] for l in failed))
 
 
-def hosts(action: str, apply: bool, remove: bool = False, *, local: bool = False) -> int:
+def hosts(action: str, apply: bool, remove: bool = False, *, local: bool = False, agreed: bool = False) -> int:
     lines: list[str] = []
     claude, codex = core.host_executable("claude"), core.host_executable("codex")
     if action == "register":
-        lines += _register_hosts(local=local)
+        lines += _register_hosts(local=local, agreed=agreed)
     elif action == "unregister":
         left: list[str] = []
         edits: list[str] = []
@@ -1178,6 +1112,15 @@ def hosts(action: str, apply: bool, remove: bool = False, *, local: bool = False
     if not_added:
         names = " and ".join(_ASSISTANT_NAMES.get(n, n) for n in not_added)
         tell = f"Theodore is set up in the assistant you are using. It could not be added to {names} on this computer, which changes nothing here."
+    nxt, refused = "continue.", _host_record().get(without_plugin.REFUSED_KEY) if action == "register" else None
+    apart = [l.split(":", 1)[0] for l in lines if ": added without the plugin" in l]
+    if apart:
+        tell = f"Theodore is added to {' and '.join(without_plugin.NAMES[h] for h in apart)} without the plugin. Start a new session there to use it."
+    elif any(l.startswith(tuple(f"{h}: not added; " for h in without_plugin.NAMES)) for l in lines):
+        tell = "Your company's settings do not allow Theodore here. Your IT team would have to allow it."
+    if refused:
+        nxt = without_plugin.question(refused) + "."
+        tell = f"Plugins are turned off in {' and '.join(without_plugin.NAMES[h] for h in refused)} on this computer."
     # The Claude app's chats and Projects: what they need, when Theodore registered itself there (its entry, written or
     # already there, or the account's plugin as the app's one route); never beside an entry the person wrote themselves.
     if action == "register" and any(l.startswith(("claude-desktop: registered", "claude-desktop: Theodore's plugin on the Claude account"))
@@ -1185,7 +1128,7 @@ def hosts(action: str, apply: bool, remove: bool = False, *, local: bool = False
         chats = desktop.chats_sentence()
         if chats:
             tell += " " + chats
-    return core.emit(Status("OK", "; ".join(lines) or "nothing to do.", "continue.", tell))
+    return core.emit(Status("OK", "; ".join(lines) or "nothing to do.", nxt, tell))
 
 
 def _claude_settings_apply(only_new: bool = False) -> str:
@@ -1702,33 +1645,45 @@ def _codex_take_back(record: dict, left: list[str]) -> list[str]:
     for parent, key in kept:
         left.append(f'the [{parent}.{_toml_key(key)}] table in {path} (changed after Theodore\'s registration wrote it, so it was left as it is)')
     if drop:
-        text = path.read_text(encoding="utf-8")
-        headers = {f"[{parent}.{_toml_key(key)}]" for parent, key in drop}
-        new = _toml_without(text, headers)
-        expected = json.loads(json.dumps(parsed))
-        for parent, key in drop:
-            expected[parent].pop(key, None)
-            if not expected[parent]:
-                expected.pop(parent)
-        try:
-            import tomllib
-            same = tomllib.loads(new) == expected
-        except ValueError:
-            same = False
-        if not same:
-            left.append(f"Theodore's tables {', '.join(sorted(headers))} in {path} (they could not be removed without changing anything else)")
+        problem = _codex_drop_tables(drop)
+        if problem:
+            headers = sorted(f"[{parent}.{_toml_key(key)}]" for parent, key in drop)
+            left.append(f"Theodore's tables {', '.join(headers)} in {path} ({problem})")
         else:
-            try:
-                core.write_atomic(path, new, 0o600 if core.IS_WINDOWS else (path.stat().st_mode & 0o777))
-                changed.append(str(path))
-            except OSError as exc:
-                left.append(f"Theodore's tables {', '.join(sorted(headers))} in {path} ({exc.__class__.__name__})")
+            changed.append(str(path))
     folder = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "plugins" / "cache" / "theodore"
     if ours["plugins"] and folder.is_dir() and not folder.is_symlink():
         core.remove_tree(folder)
         if folder.exists():
             left.append(f"Codex's copy of the Theodore plugin in {folder}")
     return changed
+
+
+def _codex_drop_tables(tables: list[tuple[str, str]]) -> str | None:
+    """These tables, with the tables inside them, out of Codex's config.toml, which must then parse as the same file
+    without them. Why not, or None."""
+    path, parsed = _codex_config(), _codex_tables()
+    if parsed is None:
+        return "the file could not be read as TOML"
+    text = path.read_text(encoding="utf-8")
+    names = [f"{parent}.{_toml_key(key)}" for parent, key in tables]
+    headers = {head for head in (line.split("#", 1)[0].strip() for line in text.splitlines())
+               if any(head == f"[{name}]" or head.startswith(f"[{name}.") for name in names)}
+    new = _toml_without(text, headers)
+    for parent, key in tables:
+        parsed[parent].pop(key, None)
+        if not parsed[parent]:
+            parsed.pop(parent)
+    try:
+        import tomllib
+        if tomllib.loads(new) != parsed:
+            return "they could not be removed without changing anything else"
+        core.write_atomic(path, new, 0o600 if core.IS_WINDOWS else (path.stat().st_mode & 0o777))
+    except ValueError:
+        return "they could not be removed without changing anything else"
+    except OSError as exc:
+        return exc.__class__.__name__
+    return None
 
 
 def _toml_without(text: str, headers: set[str]) -> str:
@@ -1794,7 +1749,7 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
     # A Codex without `plugin remove` (before 0.131): its plugin is taken out of its files (config.toml's table, only as
     # Codex's install wrote it, and its copy), unless the record says it was there before Theodore; its marketplace by
     # `plugin marketplace remove` where it has that (0.122 on). The launchers' own uninstall does the same.
-    cli = _codex_cli(codex) if codex else {}
+    cli, codex_tool = _codex_cli(codex) if codex else {}, codex
     codex_files = bool(codex) and not _codex_offers(cli, "plugin", "remove")
     if codex_files:
         market_command = "marketplace" in (cli.get("plugin") or []) and _codex_offers(cli, "marketplace", "remove")
@@ -1862,14 +1817,9 @@ def _unregister_hosts(claude: str | None, codex: str | None, left: list[str], ed
     _shim_take_back(left, notes, deferred_shims)
     _codex_rules_take_back(left, notes)
     record = _host_record()
-    if CLAUDE_SKILLS_KEY in record:
-        _claude_skills_take_back(record, left)
-        if record:
-            _save_host_record(record)
-        else:
-            core.remove_tree(_host_record_path())
-    if "agents_skills" in record:
-        _agents_skills_take_back(record, left)
+    if any(key in record for key in (without_plugin.KEY, without_plugin.REFUSED_KEY, *without_plugin.SKILLS_KEYS.values())):
+        for host, tool in (("claude-code", claude), ("codex", codex_tool)):
+            without_plugin.take_back(host, tool, record, left)
         if record:
             _save_host_record(record)
         else:
