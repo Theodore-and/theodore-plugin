@@ -19,6 +19,7 @@ import json
 import threading
 
 from .. import account, chatbuild, commands, conversations, core, mcp
+from ..contract import PENDING_STATUSES
 from ..core import Status
 from . import capture, context, tools, worked
 
@@ -208,7 +209,7 @@ def _status(service, status: Status) -> dict:
             with contextlib.suppress(Exception):
                 service.pool.close_confined()
             chatbuild.drop_licence_copy()
-    return _text(mcp.desktop_text(status.render()), error=status.name != "OK")
+    return _text(mcp.desktop_text(status.render()), error=status.name not in ("OK", *PENDING_STATUSES))
 
 
 def _guide(service, skill: str, section: str | None, role) -> dict:

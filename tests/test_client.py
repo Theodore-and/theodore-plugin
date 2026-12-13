@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run as tests.<module>
-from support import populate_work, IS_WINDOWS, RUNTIME_ID, SITE, ClientCase, Sandbox, client_archive, engine_zip, pack_zip, status_lines
+from support import CLIENT_DIR, populate_work, IS_WINDOWS, RUNTIME_ID, SITE, ClientCase, Sandbox, client_archive, engine_zip, pack_zip, status_lines
 
 DAY = 86400
 
@@ -60,7 +60,7 @@ class SignIn(ClientCase):
         self.assertStatus(self.client("login", "--code", "AAAA-1111"), "OK", 0)
         self.client("logout")
         for code in ("AAAA-1111", "ZZZZ-9999"):
-            _first, nxt, _tell = self.assertStatus(self.client("login", "--code", code), "SIGN_IN_REQUIRED", 65)
+            _first, nxt, _tell = self.assertStatus(self.client("login", "--code", code), "SIGN_IN_REQUIRED", 0)
             self.assertIn("login --start", nxt)
 
     def test_a_rate_limited_sign_in_is_not_called_a_bad_code(self):
@@ -119,7 +119,7 @@ class SignIn(ClientCase):
                                                "message": "This account already has 10 computers logged in, the most it can have."}}))
         self._assert_computer_limit(self.client("login", "--refused", str(saved)), installed=True)
         saved.write_text("not json")            # anything else: the sign-in link, as before
-        self.assertStatus(self.client("login", "--refused", str(saved)), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("login", "--refused", str(saved)), "SIGN_IN_REQUIRED", 0)
 
     def _exit(self, name: str) -> int:
         from theodore_client.contract import EXIT
@@ -130,14 +130,14 @@ class SignIn(ClientCase):
 
     def test_browser_approval_start_pending_finish(self):
         result = self.client("login", "--start")
-        _first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        _first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
         self.assertRegex(nxt, r"https://theodoreand\.ai/device\?code=WXYZ-[0-9A-HJKMNP-TV-Z]{4}")
         self.assertIn("login --finish --wait 90", nxt)
         self.assertIn("https://theodoreand.ai/device?code=", tell)
         again = self.client("login", "--start")          # the pending approval is reused, not replaced
         self.assertEqual(status_lines(again.stdout)[1], nxt)
         self.assertEqual(len(self.api.devices), 1)
-        self.assertStatus(self.client("login", "--finish", "--wait", "0.5"), "SIGN_IN_PENDING", 66)
+        self.assertStatus(self.client("login", "--finish", "--wait", "0.5"), "SIGN_IN_PENDING", 0)
         self.api.approve_device()
         # A computer that had its welcome: the plain answer. What a first sign-in by link gets is test_welcome's.
         (self.box.home / "state").mkdir(parents=True, exist_ok=True)
@@ -157,13 +157,13 @@ class SignIn(ClientCase):
         self.assertEqual(len(self.api.devices), 1, "one device request per home")
         url = self.state("state/device.json")["url"]
         for result in results:
-            _first, nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+            _first, nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
             self.assertIn(url, nxt)
 
     def test_denied_approval_starts_over(self):
         self.client("login", "--start")
         self.api.approve_device(deny=True)
-        first, _n, _t = self.assertStatus(self.client("login", "--finish", "--wait", "1"), "SIGN_IN_REQUIRED", 65)
+        first, _n, _t = self.assertStatus(self.client("login", "--finish", "--wait", "1"), "SIGN_IN_REQUIRED", 0)
         self.assertIn("declined", first)
 
     def test_logout_removes_credential_and_token(self):
@@ -223,7 +223,7 @@ class SignIn(ClientCase):
         self.assertIn("macOS keychain", first)
         self.assertEqual(self.client("guide", "deck-design", env=env).returncode, 0)
         self.assertStatus(self.client("logout", env=env), "OK", 0)
-        self.assertStatus(self.client("whoami", env=env), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("whoami", env=env), "SIGN_IN_REQUIRED", 0)
 
 
 JPEG = b"\xff\xd8\xff\xe0" + b"specimen sheet " * 40 + b"\xff\xd9"
@@ -278,7 +278,7 @@ class ManualRoles(unittest.TestCase):
 class Guide(ClientCase):
     def test_the_pptx_manual_is_composed_for_the_role(self):
         self.sign_in()
-        self.assertStatus(self.client("guide", "pptx"), "SETUP_IN_PROGRESS", 67)
+        self.assertStatus(self.client("guide", "pptx"), "SETUP_IN_PROGRESS", 0)
         self.box.wait_jobs()
         (self.box.home / "engines" / self.ENGINE_VERSION / "skills" / "pptx" / "SKILL.md").write_text(ROLE_MANUAL)
         body = lambda out: out.split("--- SKILL.md ---\n", 1)[1].rsplit("=== END", 1)[0]
@@ -298,13 +298,13 @@ class Guide(ClientCase):
 
     def test_not_signed_in_starts_the_browser_sign_in(self):
         result = self.client("guide", "pptx")
-        _first, nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        _first, nxt, _tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
         self.assertIn("https://theodoreand.ai/device?code=", nxt)
 
     def test_first_guide_sets_up_then_prints_framed_manual(self):
         self.sign_in()
         first = self.client("guide", "pptx")
-        self.assertStatus(first, "SETUP_IN_PROGRESS", 67)     # runtime missing: a background job was started
+        self.assertStatus(first, "SETUP_IN_PROGRESS", 0)     # runtime missing: a background job was started
         self.box.wait_jobs()
         result = self.client("guide", "pptx")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -545,7 +545,7 @@ class Guide(ClientCase):
         self.assertEqual(self.client("guide", "deck-design").returncode, 0)
         self.api.revoke_all()
         result = self.client("guide", "deck-design")
-        self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
         self.assertFalse((self.box.home / "state" / "credentials").exists())
         self.assertFalse((self.box.home / "state" / "entitlement.json").exists())
 
@@ -1186,7 +1186,7 @@ class Engine(ClientCase):
         self.assertStatus(self.client("pptx", "apply", "x"), "OFFLINE", 71)
         self.api.down = False
         marker.write_text("entitlement_missing")
-        self.assertStatus(self.client("pptx", "apply", "x"), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("pptx", "apply", "x"), "SIGN_IN_REQUIRED", 0)
         marker.unlink()
         self.assertEqual(self.client("pptx", "exit", "1").returncode, 1, "a plain engine failure with code 1 still passes through")
 
@@ -1194,7 +1194,7 @@ class Engine(ClientCase):
         self.sign_in()
         self.assertEqual(self.client("setup", "--job").returncode, 0)
         (self.box.home / "engines" / "current.json").unlink()
-        _f, nxt, _t = self.assertStatus(self.client("pptx", "start", "x"), "SETUP_IN_PROGRESS", 67)
+        _f, nxt, _t = self.assertStatus(self.client("pptx", "start", "x"), "SETUP_IN_PROGRESS", 0)
         self.assertIn("guide pptx", nxt)
 
 
@@ -1240,7 +1240,7 @@ class Packs(ClientCase):
         self.client("pptx", "start", str(workspace))
         (workspace / "deck.js").write_text("deck.slide(s => { s.safeIcon('rocket'); });\n")
         result = self.client("pptx", "apply", str(workspace), env={"THEODORE_TEST_PACK_WAIT": "0.5"})
-        first, nxt, tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 67)
+        first, nxt, tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 0)
         self.assertRegex(first, r"^THEODORE SETUP_IN_PROGRESS: the icon pack is still downloading \(\d+%\)\.$")
         self.assertEqual(nxt, "NEXT: run the same command again in 20 seconds.")
         self.assertIn("icon library", tell)
@@ -1267,7 +1267,7 @@ class Packs(ClientCase):
             workspace.mkdir()
             self.client("pptx", "start", str(workspace))
             (workspace / "deck.js").write_text(f"deck.slide(async (slide) => {{ {line} }});\n")
-            first, _n, _t = self.assertStatus(self.client("pptx", "apply", str(workspace), env=quick), "SETUP_IN_PROGRESS", 67)
+            first, _n, _t = self.assertStatus(self.client("pptx", "apply", str(workspace), env=quick), "SETUP_IN_PROGRESS", 0)
             self.assertIn(f"the {noun} pack is still downloading", first)
         plain = self.box.tmp / "ws plain"                           # a deck that calls no pack helper builds at once
         plain.mkdir()
@@ -1277,21 +1277,21 @@ class Packs(ClientCase):
         unknown = self.box.tmp / "ws unknown"                       # no deck.js to read: the client cannot tell, so it waits for all
         unknown.mkdir()
         self.client("pptx", "start", str(unknown))
-        first, _n, _t = self.assertStatus(self.client("pptx", "apply", str(unknown), env=quick), "SETUP_IN_PROGRESS", 67)
+        first, _n, _t = self.assertStatus(self.client("pptx", "apply", str(unknown), env=quick), "SETUP_IN_PROGRESS", 0)
         self.assertIn("the icon pack is still downloading", first)
         split = self.box.tmp / "ws split"                           # the helper call sits in a second script beside deck.js
         split.mkdir()
         self.client("pptx", "start", str(split))
         (split / "deck.js").write_text("require('./slides.js');\n")
         (split / "slides.js").write_text("module.exports = () => listBackgrounds();\n")
-        first, _n, _t = self.assertStatus(self.client("pptx", "apply", str(split), env=quick), "SETUP_IN_PROGRESS", 67)
+        first, _n, _t = self.assertStatus(self.client("pptx", "apply", str(split), env=quick), "SETUP_IN_PROGRESS", 0)
         self.assertIn("the background pack is still downloading", first)
         sections = self.box.tmp / "ws sections"                     # a deck built in sections: one deck.js per section folder
         sections.mkdir()
         self.client("pptx", "start", str(sections))
         (sections / "sections" / "market").mkdir(parents=True)
         (sections / "sections" / "market" / "deck.js").write_text("deck.slide((s) => { s.addMap({ country: 'SA' }); });\n")
-        first, _n, _t = self.assertStatus(self.client("pptx", "apply", str(sections), env=quick), "SETUP_IN_PROGRESS", 67)
+        first, _n, _t = self.assertStatus(self.client("pptx", "apply", str(sections), env=quick), "SETUP_IN_PROGRESS", 0)
         self.assertIn("the map pack is still downloading", first)
         self.assertEqual(self.client("pptx", "version", env=quick).returncode, 0, "a call that is no build never waits")
         self.api.pack_delay = 0
@@ -1307,7 +1307,7 @@ class Packs(ClientCase):
         quick = {"THEODORE_TEST_PACK_WAIT": "0.2"}
         for call, noun in ((("assets", "search", "icons", "basket", "--style", "one-tone"), "icon"),
                            (("assets", "show", "flags", "sa"), "flag"), (("assets", "list"), "icon")):
-            first, _n, _t = self.assertStatus(self.client("pptx", *call, env=quick), "SETUP_IN_PROGRESS", 67)
+            first, _n, _t = self.assertStatus(self.client("pptx", *call, env=quick), "SETUP_IN_PROGRESS", 0)
             self.assertIn(f"the {noun} pack is still downloading", first, call)
         self.assertEqual(self.client("pptx", "assets", "show", "layouts", env=quick).returncode, 0, "layouts are no pack")
         record = json.loads((self.box.home / "state" / "jobs" / "packs.json").read_text())
@@ -1613,7 +1613,7 @@ class StatusDoctorUninstall(ClientCase):
         jobs = self.box.home / "state" / "jobs"
         (jobs / "engine-update.json").write_text(json.dumps({"pid": holder.pid, "phase": "downloading engine 2.0.0", "percent": 40,
                                                              "started": int(time.time())}))
-        first, nxt, _t = self.assertStatus(self.client("doctor"), "SETUP_IN_PROGRESS", 67)
+        first, nxt, _t = self.assertStatus(self.client("doctor"), "SETUP_IN_PROGRESS", 0)
         self.assertIn("downloading engine 2.0.0, 40%", first)
         self.assertTrue(nxt.startswith("NEXT: run the same command again"), nxt)
         holder.kill()
@@ -1621,7 +1621,7 @@ class StatusDoctorUninstall(ClientCase):
 
     def test_doctor_before_sign_in(self):
         self.client("setup", "--job")
-        self.assertStatus(self.client("doctor"), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("doctor"), "SIGN_IN_REQUIRED", 0)
 
     def test_status_json_and_waiting_for_setup(self):
         self.sign_in()
@@ -1629,7 +1629,7 @@ class StatusDoctorUninstall(ClientCase):
         self.assertFalse(snap["runtime_ready"])
         waited = self.client("status", "--wait", "60")
         self.box.wait_jobs()
-        self.assertIn(waited.returncode, (0, 67))
+        self.assertEqual(waited.returncode, 0)
         self.assertStatus(self.client("status"), "OK", 0)
         self.assertEqual(self.client("version").returncode, 0)
 
@@ -1926,43 +1926,6 @@ class Hosts(ClientCase):
         self.assertStatus(self.client("hosts", "unregister"), "OK", 0)
         self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine"], "only Theodore's links go")
         self.assertTrue((plugin / "plugins" / "theodore" / "skills" / "pptx" / "SKILL.md").is_file(), "a link's target is never removed")
-
-    def test_claude_refusing_the_plugin_gets_the_skills_copied_and_uninstall_takes_them_back(self):
-        """7 Dec 2026: an organisation's Claude Code policy that names the marketplaces it allows refuses Theodore's
-        plugin; Theodore's two skills are copied into Claude Code's user skill folder instead (copies: Windows), named
-        theodore-deck-design and theodore-pptx, and the routing line names them; only those folders go back."""
-        log = self._fake_tools()
-        claude = self.box.tmp / "fakebin" / "claude"
-        claude.write_text(f'#!/bin/sh\necho "claude $*" >> "{log}"\ncase "$*" in "plugin install"*) '
-                          'echo "Error: marketplace not allowed by your organization" >&2; exit 1;; esac\n'
-                          'case "$*" in "plugin list --json") echo "[]";; esac\nexit 0\n')
-        (self.box.tmp / "fakebin" / "codex").unlink()             # Claude Code alone on this computer
-        plugin = self.box.home / "plugin"
-        for skill in ("deck-design", "pptx"):
-            (plugin / "plugins" / "theodore" / "skills" / skill / "scripts").mkdir(parents=True)
-            (plugin / "plugins" / "theodore" / "skills" / skill / "SKILL.md").write_text(f"---\nname: {skill}\n---\nbody {skill}\n")
-            (plugin / "plugins" / "theodore" / "skills" / skill / "scripts" / "theodore").write_text("#!/bin/sh\n")
-        claude_dir = Path(self.box.env["HOME"]) / ".claude"
-        skills = claude_dir / "skills"
-        (skills / "mine").mkdir(parents=True)
-        result = self.client("hosts", "register")
-        self.assertStatus(result, "OK", 0)
-        self.assertNotIn("claude-code: FAILED", result.stdout)
-        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine", "theodore-deck-design", "theodore-pptx"])
-        self.assertEqual((skills / "theodore-pptx" / "SKILL.md").read_text(), "---\nname: theodore-pptx\n---\nbody pptx\n")
-        self.assertTrue((skills / "theodore-deck-design" / "scripts" / "theodore").is_file())
-        self.assertIn("(theodore-deck-design, theodore-pptx)", (claude_dir / "CLAUDE.md").read_text())
-        self.assertStatus(self.client("hosts", "register"), "OK", 0)        # again: refreshed, nothing else
-        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine", "theodore-deck-design", "theodore-pptx"])
-        self.assertStatus(self.client("hosts", "unregister"), "OK", 0)
-        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine"], "only Theodore's copies go")
-        # A person's own skill of one of the two names: nothing is copied at all, so nothing is left unrecorded.
-        (skills / "theodore-pptx").mkdir()
-        (skills / "theodore-pptx" / "SKILL.md").write_text("mine\n")
-        result = self.client("hosts", "register")
-        self.assertIn("claude-code: FAILED", result.stdout)
-        self.assertEqual(sorted(p.name for p in skills.iterdir()), ["mine", "theodore-pptx"])
-        self.assertEqual((skills / "theodore-pptx" / "SKILL.md").read_text(), "mine\n")
 
     def test_claude_falls_back_to_two_commands(self):
         log = self._fake_tools(claude_first_rc=1)
@@ -2680,7 +2643,7 @@ class BackgroundResume(ClientCase):
     def test_a_runtime_download_that_died_is_started_again_by_the_next_command(self):
         self.sign_in()
         self.dead_job("setup", phase="downloading runtime")
-        self.assertIn(self.client("status", "--wait", "90").returncode, (0, 67))     # the runtime, then the engine
+        self.assertEqual(self.client("status", "--wait", "90").returncode, 0)     # the runtime, then the engine
         self.box.wait_jobs(120)
         self.assertStatus(self.client("status"), "OK", 0)
         self.assertTrue(json.loads(self.client("status", "--json").stdout)["engine"], "the engine came with it")
@@ -2924,12 +2887,12 @@ class HostTest(ClientCase):
         self.assertEqual(self.client("guide", "pptx").returncode, 0)
         self.revoke()
         result = self.client("guide", "pptx")              # the six-hour update check is not due: the guide still asks
-        self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
         self.assertNotIn("=== THEODORE pptx", result.stdout, "no instructions for a revoked device")
         self.gone()
         workspace = self.box.tmp / "ws"
         workspace.mkdir()
-        self.assertStatus(self.client("pptx", "start", str(workspace)), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("pptx", "start", str(workspace)), "SIGN_IN_REQUIRED", 0)
 
     def test_an_engine_command_learns_a_revoke_from_its_hourly_background_check(self):
         """Lane EXPOSURE: a device revoked while it stays online and runs only engine commands (no guide call) stopped
@@ -2946,7 +2909,7 @@ class HostTest(ClientCase):
         self.box.wait_jobs()
         self.assertEqual(json.loads(job.read_text())["failed"]["cause"], "REFUSED")
         self.gone()
-        self.assertStatus(self.client("pptx", "exit", "0", env=later), "SIGN_IN_REQUIRED", 65)
+        self.assertStatus(self.client("pptx", "exit", "0", env=later), "SIGN_IN_REQUIRED", 0)
 
     def test_the_background_licence_check_changes_nothing_offline_and_runs_at_most_once_an_hour(self):
         self.ready()
@@ -2982,12 +2945,12 @@ class HostTest(ClientCase):
                 work = self.box.tmp / "work"            # a working folder that does not hold the temporary folder (specimens)
                 work.mkdir()
                 result = self.client(*command, cwd=work)
-                self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+                self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
                 self.gone()
                 workspace = self.box.tmp / "ws"
                 workspace.mkdir()
-                self.assertStatus(self.client("pptx", "start", str(workspace)), "SIGN_IN_REQUIRED", 65)
-                self.assertStatus(self.client("guide", "pptx"), "SIGN_IN_REQUIRED", 65)
+                self.assertStatus(self.client("pptx", "start", str(workspace)), "SIGN_IN_REQUIRED", 0)
+                self.assertStatus(self.client("guide", "pptx"), "SIGN_IN_REQUIRED", 0)
 
     def test_a_suspended_account_loses_its_stored_licence_on_any_route(self):
         self.ready()
@@ -3004,19 +2967,19 @@ class HostTest(ClientCase):
         opener.chmod(0o755)
         env = {"THEODORE_NO_BROWSER": "", "THEODORE_TEST_BROWSER": str(opener)}       # the seam: this program instead of the system's
         for command in (["guide", "pptx"], ["guide", "deck-design"], ["prefs", "list"], ["specimen", "a.jpg"], ["pptx", "version"]):
-            self.assertStatus(self.client(*command, env=env), "SIGN_IN_REQUIRED", 65)
+            self.assertStatus(self.client(*command, env=env), "SIGN_IN_REQUIRED", 0)
         time.sleep(0.5)
         self.assertFalse(log.exists(), "a command other than login opened the browser")
-        _first, _nxt, tell = self.assertStatus(self.client("guide", "pptx", env=env), "SIGN_IN_REQUIRED", 65)
+        _first, _nxt, tell = self.assertStatus(self.client("guide", "pptx", env=env), "SIGN_IN_REQUIRED", 0)
         self.assertIn("Please open https://theodoreand.ai/device?code=", tell)
         for command in (["login"], ["login", "--start"], ["login", "--finish"]):      # a sign-in, but no request to open anything
             if command[-1] == "--finish":           # nothing pending: it starts a sign-in
                 (self.box.home / "state" / "device.json").unlink()
-            _first, nxt, tell = self.assertStatus(self.client(*command, env=env), "SIGN_IN_REQUIRED", 65)
+            _first, nxt, tell = self.assertStatus(self.client(*command, env=env), "SIGN_IN_REQUIRED", 0)
             self.assertIn("/device?code=", nxt)
         time.sleep(0.5)
         self.assertFalse(log.exists(), "only login --open opens the browser")
-        _first, _nxt, tell = self.assertStatus(self.client("login", "--open", env=env), "SIGN_IN_REQUIRED", 65)
+        _first, _nxt, tell = self.assertStatus(self.client("login", "--open", env=env), "SIGN_IN_REQUIRED", 0)
         # The opener runs detached after the client exits; on a loaded Mac (the 0.5.30 gate under rc.55's native builds,
         # macos-x64 under Rosetta) starting it took over 10 s. A pass returns as soon as it has written; only a fault waits.
         deadline = time.monotonic() + 60
@@ -3264,7 +3227,7 @@ class Revocation(ClientCase):
                 work = self.box.tmp / "work"            # a working folder that does not hold the temporary folder (specimens)
                 work.mkdir()
                 result = self.client(*command, cwd=work)
-                first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+                first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
                 self.assertEqual(sum(line.startswith("THEODORE ") for line in result.stdout.splitlines()), 1, result.stdout)
                 self.assertNotIn("=== THEODORE", result.stdout, "no guide text once revoked")
                 self.assertNotIn(str(self.box.env["TMPDIR"]), result.stdout, "no specimen path once revoked")
@@ -3279,7 +3242,7 @@ class Revocation(ClientCase):
                 self.api.drop_paths = set()
                 workspace = self.box.tmp / "ws"
                 workspace.mkdir()
-                self.assertStatus(self.client("pptx", "start", str(workspace)), "SIGN_IN_REQUIRED", 65)
+                self.assertStatus(self.client("pptx", "start", str(workspace)), "SIGN_IN_REQUIRED", 0)
 
 
 class Environments(ClientCase):
@@ -3521,6 +3484,28 @@ class Internals(unittest.TestCase):
                                 "UNSUPPORTED_PLATFORM": 69, "NO_ENTITLEMENT": 70, "OFFLINE": 71, "UPDATE_REQUIRED": 72, "BLOCKED_BY_POLICY": 73,
                                 "CONNECTOR_REQUIRED": 74, "RETRY": 75, "INTERNAL": 78})
 
+    def test_the_set_ups_ordinary_states_exit_zero_unless_the_caller_asks_for_their_code(self):
+        from theodore_client.contract import EXIT, PENDING_STATUSES, STATUS_CODES_ENV
+        from theodore_client.core import Status
+        for name, code in EXIT.items():
+            status = Status(name, "a", "b", "c")
+            with mock.patch.dict(os.environ):
+                os.environ.pop(STATUS_CODES_ENV, None)
+                self.assertEqual(status.code, 0 if name in PENDING_STATUSES else code, name)
+                os.environ[STATUS_CODES_ENV] = "1"
+                self.assertEqual(status.code, code, name)
+            self.assertTrue(status.render().startswith(f"THEODORE {name}: a\nNEXT: b"), "the state and its next step are in the text")
+
+    def test_the_service_keeps_no_callers_wish_for_status_codes(self):
+        from theodore_client.contract import STATUS_CODES_ENV
+        script = ("import os, sys; sys.path.insert(0, sys.argv[1]); from theodore_client import core; from theodore_client.service import context; "
+                  "context.install_environ(); print(core.Status('SIGN_IN_REQUIRED', 'a', 'b', 'c').code); "
+                  f"ctx = context.CallContext(env={{'{STATUS_CODES_ENV}': '1'}})\n"
+                  "with context.entered(ctx): print(core.Status('SIGN_IN_REQUIRED', 'a', 'b', 'c').code)")
+        done = subprocess.run([sys.executable, "-c", script, str(CLIENT_DIR)], env={**os.environ, STATUS_CODES_ENV: "1"},
+                              capture_output=True, text=True)
+        self.assertEqual(done.stdout.split(), ["0", "65"], done.stderr)
+
     def test_status_is_always_three_single_lines(self):
         from theodore_client.core import Status
         text = Status("RETRY", "a\nb", "c\r\nd", "e\tf").render()
@@ -3750,7 +3735,7 @@ class ProxiesAndSandboxes(ClientCase):
 
     def test_device_sign_in_in_a_cloud_workspace_explains_the_approval(self):
         result = self.client("login", "--start", env={"THEODORE_EPHEMERAL": "1"})
-        _first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 65)
+        _first, nxt, tell = self.assertStatus(result, "SIGN_IN_REQUIRED", 0)
         self.assertIn("this chat's workspace", tell)
         self.assertIn("press Approve", tell)
         # HOSTS2 gap 6: Codex desktop opened the link in its own browser, where the user is not logged in
@@ -3860,7 +3845,7 @@ class SlowLinkAndLocks(ClientCase):
         began = time.monotonic()
         result = self.client("guide", "pptx", timeout=150)
         took = time.monotonic() - began
-        first, nxt, _tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 67)
+        first, nxt, _tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 0)
         self.assertIn("40%", first)
         self.assertIn("run the same command again in 20 seconds", nxt)
         self.assertLess(took, 40, "a held lock is waited for briefly, not for minutes")
@@ -3873,7 +3858,7 @@ class SlowLinkAndLocks(ClientCase):
             {"pid": 0, "phase": "engine", "failed": {"cause": "RETRY", "detail": "another Theodore process holds the update lock."}}))
         self.api.drop_paths = {"/v1/releases/manifest"}  # the update check cannot reach the service (a slow link)
         result = self.client("guide", "pptx", timeout=150)
-        first, nxt, _tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 67)
+        first, nxt, _tell = self.assertStatus(result, "SETUP_IN_PROGRESS", 0)
         self.assertNotIn("INTERNAL", result.stdout)
         self.assertFalse((jobs / "engine-update.json").exists(), "the job that gave up is cleared; the next guide starts it again")
         self.api.drop_paths = set()

@@ -492,7 +492,7 @@ class Installer(unittest.TestCase):
     def test_an_expired_code_ends_with_a_browser_sign_in_link(self):
         self.api.issue_activation_code("ABCD-1234", expired=True)
         result = self.install("--code", "ABCD-1234")
-        self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         first, nxt, tell = status_lines(result.stdout)
         self.assertIn("the one-time code was not accepted (it may have expired or been used)", result.stdout)
         self.assertTrue(first.startswith("THEODORE SIGN_IN_REQUIRED:"), first)
@@ -738,7 +738,7 @@ class Installer(unittest.TestCase):
             browser.write_text(f'#!/bin/sh\necho "$1" >> "{opened}"\n')
             browser.chmod(0o755)
         result = self.install(env={"THEODORE_NO_BROWSER": "", "THEODORE_TEST_BROWSER": str(browser)})
-        self.assertEqual(result.returncode, 65, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         first, nxt, tell = status_lines(result.stdout)
         self.assertTrue(first.startswith("THEODORE SIGN_IN_REQUIRED"), first)
         self.assertIn("https://theodoreand.ai/device?code=", nxt, "the last block carries the sign-in link for the assistant to relay")

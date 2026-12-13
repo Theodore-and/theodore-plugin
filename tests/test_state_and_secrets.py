@@ -854,7 +854,7 @@ class Round8Refusals(unittest.TestCase):
             with mock.patch.object(api, "call_json", side_effect=broken), mock.patch.object(commands, "version", side_effect=broken), \
                     mock.patch("sys.stdout", new=out):
                 code = cli.main(["version"])
-            self.assertEqual(code, 65)
+            self.assertEqual(code, 0)
             lines = [l for l in out.getvalue().splitlines() if l.strip()]
             self.assertEqual(len(lines), 3, out.getvalue())
             self.assertTrue(lines[0].startswith("THEODORE SIGN_IN_REQUIRED: "), lines[0])

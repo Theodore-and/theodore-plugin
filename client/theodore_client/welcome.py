@@ -236,8 +236,13 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
     what its chats and Projects need (desktop.chats_sentence)."""
     from . import desktop
     host = _host()
-    new_session = _new_session_needed(host)
-    reload_ = _reload_needed(host)
+    # Without its plugin (a company turned plugins off), what the person agreed to add loads when a session starts.
+    from . import host_commands, without_plugin
+    record = host_commands._host_record()
+    refused = host in (record.get(without_plugin.REFUSED_KEY) or [])
+    apart = refused or bool(without_plugin.added(record, host or ""))
+    new_session = apart or _new_session_needed(host)
+    reload_ = not apart and _reload_needed(host)
     studio_ = studio_state()
     launcher = quoted_launcher()
     card = desktop.LISTING_LINK is not None and _in_code_tab() and not desktop.account_plugin_present()
@@ -275,6 +280,8 @@ def _welcome_status(name: str, summary: str, engine_downloading: bool, download_
                 f"where you have one (else one short message): {studio_question(studio_)}; if they choose "
                 f"{'to turn it off' if studio_ == 'on' else 'to turn it on'}, run {launcher} studio "
                 f"{'off' if studio_ == 'on' else 'on'}. Then " + give)
+    if refused:
+        give = f"first {without_plugin.question([host])}. Then " + give
     studio_next = ""
     after = (". Apart from that, run no Theodore command in this session: Codex loads Theodore's tool and permissions "
              "only when a session starts, so here each Theodore command would ask for approval; if they ask for a deck "
@@ -319,19 +326,15 @@ def welcome(engine_downloading: bool = False) -> int:
 
 def _owe() -> Status:
     """The welcome left owed while the runtime or engine downloads: the first `status` that says OK gives it.
-    `login --finish` ends with it after a sign-in that worked, so it exits 0: a host marks any other exit as a failed
-    command (a Windows install in the Claude app's Code tab, 8 Dec 2026: exit 67 shown as failed, the next status OK).
-    Its line still says SETUP_IN_PROGRESS and its next step still sends the assistant to `status --wait`."""
+    `login --finish` ends with it after a sign-in that worked."""
     _remember({"owed": True})
-    owe = Status("SETUP_IN_PROGRESS",
-                 "Theodore is installed and signed in; the rest of its runtime and its engine are still "
-                 "downloading in the background, which goes on by itself.",
-                 f"run {quoted_launcher()} status --wait 100 (it returns as soon as the download is done), again "
-                 "while it says SETUP_IN_PROGRESS; when it says OK, its answer holds a short welcome for the "
-                 "user. Meanwhile, tell the user only the line below.",
-                 "Theodore is installed and is finishing a download in the background; this takes a few minutes.")
-    owe.exit_code = 0
-    return owe
+    return Status("SETUP_IN_PROGRESS",
+                  "Theodore is installed and signed in; the rest of its runtime and its engine are still "
+                  "downloading in the background, which goes on by itself.",
+                  f"run {quoted_launcher()} status --wait 100 (it returns as soon as the download is done), again "
+                  "while it says SETUP_IN_PROGRESS; when it says OK, its answer holds a short welcome for the "
+                  "user. Meanwhile, tell the user only the line below.",
+                  "Theodore is installed and is finishing a download in the background; this takes a few minutes.")
 
 
 def after_sign_in(signed: Status, chat: bool = False) -> Status:

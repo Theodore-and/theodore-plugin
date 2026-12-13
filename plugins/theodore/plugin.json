@@ -2,12 +2,31 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "theodore",
   "displayName": "Theodore",
-  "version": "0.5.46",
+  "version": "0.5.48",
   "description": "Your AI assistant, trained to work like a consultant: Theodore plans, designs and builds real, editable PowerPoint decks on your computer, in your own template.",
   "author": { "name": "Theodore&", "url": "https://theodoreand.ai" },
   "homepage": "https://theodoreand.ai",
   "icon": "./logo.png",
   "license": "SEE LICENSE IN LICENSE",
   "keywords": ["pptx", "powerpoint", "slides", "presentations", "deck-design"],
-  "mcpServers": "./mcp.json"
+  "mcpServers": "./mcp.json",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Theodore",
+        "shortDescription": "Consulting-grade PowerPoint decks",
+        "longDescription": "Theodore plans, designs and builds real, editable PowerPoint decks on your computer, in your own template.",
+        "developerName": "Theodore&",
+        "category": "Productivity",
+        "capabilities": ["Read", "Write"],
+        "websiteURL": "https://theodoreand.ai",
+        "privacyPolicyURL": "https://theodoreand.ai/privacy",
+        "termsOfServiceURL": "https://theodoreand.ai/terms",
+        "defaultPrompt": ["Make a deck from this document"],
+        "brandColor": "#1F4E79",
+        "composerIcon": "./logo.png",
+        "logo": "./logo.png"
+      }
+    }
+  }
 }

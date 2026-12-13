@@ -23,12 +23,15 @@ import os
 import re
 import threading
 
+from ..contract import STATUS_CODES_ENV
+
 _LOCAL = threading.local()
 
 ALLOWED = re.compile(r"^(CLAUDECODE|CLAUDE_CODE_SESSION_ID|CLAUDE_PID|CLAUDE_PLUGIN_ROOT|CODEX_THREAD_ID|THEODORE_[A-Z0-9_]+)$")
 # Never taken from a call: they name the service's own home and its service, which one call cannot change.
 FIXED = ("THEODORE_HOME", "THEODORE_API_BASE", "THEODORE_CREDENTIAL_STORE", "THEODORE_WORK_DIR", "THEODORE_RESIDENT")
 HOST_MARKERS = ("CLAUDECODE", "CLAUDE_PID", "THEODORE_HOST")
+CALLERS_OWN = (*HOST_MARKERS, STATUS_CODES_ENV)      # and a wish of the one call that names it (contract.PENDING_STATUSES)
 PROXY_NAMES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
                "WSL_PAC_URL", "WSL_INTEROP", "WSL_DISTRO_NAME")  # hot.py's
 CALLER_PROXY = "THEODORE_CALLER_PROXY"      # hot.py's: the caller's proxy settings, a JSON object, in the call's env
@@ -169,12 +172,12 @@ _INSTALLED = False
 
 def install_environ() -> None:
     """From now on os.environ reads the current call's overlay first. The host markers of whoever started the service
-    are removed from its own environment: each call names its host itself."""
+    and its wish for status codes are removed from its own environment: each call names its own."""
     global _INSTALLED
     if _INSTALLED:
         return
     base = os.environ
-    for name in [n for n in list(base) if (n in HOST_MARKERS or n.startswith(HOST_MARKER_PREFIXES)) and n not in KEPT]:
+    for name in [n for n in list(base) if (n in CALLERS_OWN or n.startswith(HOST_MARKER_PREFIXES)) and n not in KEPT]:
         del base[name]
     os.environ = _Environ(base)
     _INSTALLED = True

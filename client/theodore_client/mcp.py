@@ -22,6 +22,7 @@ import secrets
 import sys
 import threading
 import time
+from pathlib import Path
 
 from . import __version__, chatbuild, commands, core, hot
 
@@ -225,6 +226,12 @@ def desktop_text(text: str, begin: bool = False) -> str:
     return out
 
 
+
+
+def icons() -> list[dict]:
+    """Theodore's icon for `serverInfo`, whole: a local server has no address to fetch one from."""
+    picture = (Path(__file__).resolve().parent / "icon.png.b64").read_text(encoding="ascii").strip()
+    return [{"src": "data:image/png;base64," + picture, "mimeType": "image/png", "sizes": ["96x96"]}]
 
 
 def tools(index: dict | None = None) -> list[dict]:
@@ -657,7 +664,7 @@ class Relay:
             asked = str(params.get("protocolVersion") or "")
             result = {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                       "capabilities": {"tools": {"listChanged": True}},
-                      "serverInfo": {"name": "theodore", "version": __version__}}
+                      "serverInfo": {"name": "theodore", "version": __version__, "icons": icons()}}
             instructions = CODEX_INSTRUCTIONS if FOR_HOST == CODEX and BLOCKED is None else chat_instructions()
             if instructions:
                 result["instructions"] = instructions

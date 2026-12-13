@@ -13,6 +13,19 @@ pub fn env_value(name: &str) -> Option<String> {
     env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// The caller wants a set-up state's own exit code (the client's contract.STATUS_CODES_ENV).
+pub const STATUS_CODES: &str = "THEODORE_STATUS_CODES";
+
+/// The exit code for a caller: a sign-in that is needed or awaited and a set-up that still runs (65 to 67, the client's
+/// contract.PENDING_STATUSES) are no failures, so they are 0 unless the caller asked for their own code.
+pub fn status_exit(code: i32) -> i32 {
+    if (65..=67).contains(&code) && env_value(STATUS_CODES).is_none() {
+        0
+    } else {
+        code
+    }
+}
+
 /// Theodore's folder, by the rule every launcher and the client use: THEODORE_HOME when set; else the folder whose
 /// `bin` holds this very program (the copy the client puts in `<home>/bin`, also through a symbolic link); else the
 /// platform's default (`~/.theodore`; on Windows `%USERPROFILE%\.theodore`, or `%LOCALAPPDATA%\Theodore` when only

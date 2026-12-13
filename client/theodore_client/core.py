@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from . import __version__, hot
-from .contract import CLIENT_STATUSES, EXIT
+from .contract import CLIENT_STATUSES, EXIT, PENDING_STATUSES, STATUS_CODES_ENV
 
 IS_WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000
@@ -136,9 +136,6 @@ class Status(Exception):
     cause, an API error code, an engine refusal code) for the usage counts; never a message."""
 
     cause: str | None = None
-    # The exit code when it is not the status's own: a status a command ends well with although its line says more is
-    # to come (welcome._owe: signed in, the download still running). Hosts mark every other exit as a failed command.
-    exit_code: int | None = None
 
     def __init__(self, name: str, summary: str, next_step: str, tell_user: str | None):
         super().__init__(summary)
@@ -146,8 +143,9 @@ class Status(Exception):
 
     @property
     def code(self) -> int:
-        if self.exit_code is not None:
-            return self.exit_code
+        """The exit code: 0 for the set-up's ordinary states unless the caller asked for theirs (PENDING_STATUSES)."""
+        if self.name in PENDING_STATUSES and not os.environ.get(STATUS_CODES_ENV):
+            return 0
         return EXIT[self.name] if self.name in EXIT else CLIENT_STATUSES[self.name]
 
     def render(self) -> str:
@@ -469,9 +467,35 @@ def bundled_claude() -> list[Path]:
     return found
 
 
+def app_codex() -> list[Path]:
+    """Codex's binary as the ChatGPT desktop app (com.openai.codex; Codex.app before its rename) carries it. On Windows the
+    app copies it out of its package, whose own folder no other program may run from, to %LOCALAPPDATA%\\OpenAI\\Codex\\bin,
+    directly or in a folder named by 16 hex digits: newest first. (Both read from app 26.1201.41126.)"""
+    if IS_WINDOWS:
+        local = os.environ.get("LOCALAPPDATA")
+        if not local:
+            return []
+        store = Path(local) / "OpenAI" / "Codex" / "bin"
+        with contextlib.suppress(OSError):
+            return sorted([p for p in (store / "codex.exe", *store.glob("[0-9a-fA-F]" * 16 + "/codex.exe")) if p.is_file()],
+                          key=lambda p: p.stat().st_mtime, reverse=True)
+        return []
+    if sys.platform != "darwin":
+        return []
+    return [folder / app / "Contents" / "Resources" / "codex-cli" / binary
+            for folder in (Path("/Applications"), Path.home() / "Applications") for app in ("ChatGPT.app", "Codex.app")
+            for binary in ("bin/codex", "CodexCLI.app/Contents/MacOS/codex")]
+
+
+def _in_codex_app() -> bool:
+    """The ChatGPT desktop app runs this command: the name it gives the Codex it starts, or, on macOS, its bundle id."""
+    return os.environ.get("CODEX_INTERNAL_ORIGINATOR_OVERRIDE") == "Codex Desktop" \
+        or os.environ.get("__CFBundleIdentifier") == "com.openai.codex"
+
+
 def bundled_codex() -> list[Path]:
-    """Codex's binary as the editor extension (OpenAI's, in VS Code and its family) carries it, newest first: never on
-    PATH, the Codex an editor's chat runs."""
+    """Codex's binaries that come with other programs, none of them on PATH: the editor extension's (OpenAI's, in VS Code
+    and its family), newest first, then the ChatGPT desktop app's (app_codex)."""
     exe = "codex.exe" if IS_WINDOWS else "codex"
     found: list[Path] = []
     with contextlib.suppress(OSError):
@@ -479,18 +503,35 @@ def bundled_codex() -> list[Path]:
             extensions = Path.home() / editor / "extensions"
             if extensions.is_dir():
                 found += _newest_first(extensions.glob(f"openai.chatgpt-*/bin/*/{exe}"))
-    return found
+    return found + app_codex()
 
 
 def host_executable(name: str) -> str | None:
-    """An assistant's command (claude or codex), also when it is not on PATH: PATH first, then the path recorded when
+    """An assistant's command (claude or codex), also when it is not on PATH: the ChatGPT app's own Codex where that app
+    runs this command, else PATH first, then the path recorded when
     Theodore registered it (state/host-settings.json, <name>_path), then (claude) the Claude Code running this command,
     then where the assistant's own installers put it, then the copies other programs carry (bundled_claude, bundled_codex).
     Claude Code's Windows installer puts claude.exe in %USERPROFILE%\\.local\\bin without adding that folder to PATH,
     npm, nvm, Volta and Homebrew folders are often only on PATH in an interactive shell, and the Claude app's and the
     editors' Claude Code is never on PATH (TR-HWBAFS, 28 Nov). None when it is nowhere.
     Test seam: against a loopback API the folders outside the user's home are THEODORE_TEST_HOST_DIRS (none when unset)."""
-    found = shutil.which(name)
+    user = Path.home()
+    try:
+        loopback = is_loopback_api()
+    except Status:              # no launcher.json: not a test
+        loopback = False
+
+    def first(paths: list[Path]) -> str | None:
+        for path in paths:
+            with contextlib.suppress(OSError):
+                if path.is_file() and (IS_WINDOWS or os.access(path, os.X_OK)):
+                    return str(path)
+        return None
+
+    def carried(paths: list[Path]) -> list[Path]:
+        return [p for p in paths if p.is_relative_to(user)] if loopback else paths
+
+    found = (first(carried(app_codex())) if name == "codex" and _in_codex_app() else None) or shutil.which(name)
     if found:
         return found
     candidates: list[Path] = []
@@ -499,7 +540,6 @@ def host_executable(name: str) -> str | None:
         candidates.append(Path(recorded[f"{name}_path"]))
     if name == "claude":
         candidates += running_claude()
-    user = Path.home()
     if IS_WINDOWS:
         appdata, local = os.environ.get("APPDATA"), os.environ.get("LOCALAPPDATA")
         candidates += [user / ".local" / "bin" / f"{name}.exe"]
@@ -519,22 +559,10 @@ def host_executable(name: str) -> str | None:
             nvm = sorted((user / ".nvm" / "versions" / "node").glob(f"*/bin/{name}"), key=lambda p: p.stat().st_mtime, reverse=True)
             candidates += nvm
         system = [Path(d) / name for d in ("/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin")]
-    try:
-        loopback = is_loopback_api()
-    except Status:              # no launcher.json: not a test
-        loopback = False
     if loopback:
         system = [Path(d) / (f"{name}.exe" if IS_WINDOWS else name) for d in (os.environ.get("THEODORE_TEST_HOST_DIRS") or "").split(os.pathsep) if d]
     bundled = bundled_claude() if name == "claude" else bundled_codex() if name == "codex" else []
-    if loopback:
-        bundled = [p for p in bundled if p.is_relative_to(user)]
-    for candidate in candidates + system + bundled:
-        try:
-            if candidate.is_file() and (IS_WINDOWS or os.access(candidate, os.X_OK)):
-                return str(candidate)
-        except OSError:
-            continue
-    return None
+    return first(candidates + system + carried(bundled))
 
 
 # Hosts that run Theodore on a machine of the assistant's own (a cloud sandbox), never on the user's computer.
