@@ -4,6 +4,7 @@ from __future__ import annotations
 import concurrent.futures
 import ctypes
 import http.server
+import json
 import os
 import socket
 import subprocess
@@ -344,6 +345,58 @@ class WindowsPolicy(unittest.TestCase):
         child = subprocess.run(proxy.windows_command() + ["-Command", code], timeout=25, check=True,
                                capture_output=True, text=True)
         self.assertEqual(child.stdout.splitlines(), ["http://secure.invalid:8080"])
+
+    # With an empty module cache PowerShell looks through every module on the computer for the first cmdlet it does not
+    # know: 12 to 28 s on hosted Windows (13 Dec 2026), past the 8.5 s the installer gives its resolver, so a computer
+    # behind a proxy could not install. Here that search can find nothing, so a helper that needs it fails at once,
+    # however fast the machine is.
+    NO_SEARCH = "$env:PSModulePath = 'C:\\theodore-no-modules'; $PSModuleAutoLoadingPreference = 'None'; "
+
+    def helper(self, text, env=None, given=""):
+        code = self.NO_SEARCH + ". ([ScriptBlock]::Create($env:PX_CODE))"
+        return subprocess.run(proxy.windows_command() + ["-Command", code], input=given, capture_output=True, text=True,
+                              timeout=60, env={**os.environ, "PX_CODE": text, **(env or {})})
+
+    def test_no_helper_needs_powershell_to_search_the_modules(self):
+        class Proxy(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "4")
+                self.end_headers()
+                self.wfile.write(b"body")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        install = Path(__file__).resolve().parents[1] / "install"
+        resolver = (proxy.HELPERS / "proxy-windows.ps1.txt").read_text(encoding="ascii")
+        with self.subTest(helper="none: the search is really off"):
+            self.assertNotEqual(self.helper("$ErrorActionPreference='Stop'; Join-Path a b").returncode, 0)
+        with self.subTest(helper="proxy-resolve"):
+            env = {"PX_URL": URL, "NO_PROXY": "theodore.invalid", "THEODORE_PROXY_SOURCE_ONLY": "1",
+                   "HTTPS_PROXY": "", "ALL_PROXY": ""}
+            done = self.helper(resolver + "\n" + (install / "proxy-resolve.ps1.txt").read_text(encoding="ascii"), env)
+            self.assertEqual((done.returncode, done.stdout.split()), (0, ["DIRECT"]), done.stderr)
+        with self.subTest(helper="proxy-stage"), tempfile.TemporaryDirectory() as temp:
+            env = {"CH_URL": "http://theodore.invalid/file", "PX_STATUS": "SYS", "PX_ENDPOINT": endpoint, "PX_LIMIT": "30",
+                   "PX_OUT": str(Path(temp, "body")), "WORK": temp, "CURL_BODY": "", "PX_HEAD": ""}
+            done = self.helper((install / "proxy-stage.ps1.txt").read_text(encoding="ascii"), env)
+            self.assertEqual((done.returncode, done.stdout.split()), (0, ["200", "0"]), done.stderr)
+            self.assertEqual(Path(temp, "body").read_bytes(), b"body")
+            self.assertTrue(Path(temp, "headers.txt").read_text().startswith("HTTP/1.1 200"))
+        with self.subTest(helper="proxy-transfer"):
+            spec = {"url": "http://theodore.invalid/file", "method": "GET", "timeout": 30, "proxy": endpoint, "headers": {},
+                    "body": None, "limit": 100, "errorLimit": 100}
+            done = self.helper((proxy.HELPERS / "proxy-transfer.ps1.txt").read_text(encoding="ascii"),
+                               given=json.dumps(spec) + "\n")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            meta, _, body = done.stdout.partition("\n")
+            self.assertEqual((json.loads(meta)["status"], body), (200, "body"))
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires the macOS URL Loading System")

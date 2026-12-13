@@ -1,5 +1,7 @@
 # JSON in on stdin, a JSON status line followed by bounded raw response bytes on stdout.
 $ErrorActionPreference = 'Stop'
+# By its path, so that PowerShell does not look through every module on the computer (see proxy-windows.ps1.txt).
+Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction SilentlyContinue
 $response = $null
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {

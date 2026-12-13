@@ -1,5 +1,8 @@
 # One JSON line per resolution when hosted by Python in WSL. Bootstrap callers can call Resolve-TheodoreProxy directly.
 $ErrorActionPreference = 'Stop'
+# The built-in module by its path: for the first cmdlet it does not know, PowerShell otherwise looks through every module
+# on the computer when its module cache is empty, past the 8.5 s the installer gives this (hosted Windows, 13 Dec 2026).
+Import-Module ($PSHOME + '\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1') -ErrorAction SilentlyContinue
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
 $type = [Windows.Networking.Connectivity.ProxyConfiguration,Windows.Networking.Connectivity,ContentType=WindowsRuntime]

@@ -608,9 +608,10 @@ class ReadableBootstrapScripts(unittest.TestCase):
                     source = (folder / f"{name}.ps1.txt").read_text(encoding="ascii")
                     self.assertEqual(body, (shared + source).replace("\n", "\r\n").encode("ascii"))
 
-    def test_wsl_handoff_matches_0_5_24(self):
-        # SHA-256 of the WSL transfer branch in be3c454, including its encoded helper and stdin hand-off.
-        expected = "860916de7609f3c45086abb5f41e083f023b89a907d669bd3ea99dd2958bebf9"
+    def test_wsl_handoff_is_the_recorded_one(self):
+        # SHA-256 of the WSL transfer branch, including its encoded helper and stdin hand-off: 0.5.24's (be3c454), plus the
+        # shared resolver's line that loads the built-in PowerShell module by its path (13 Dec 2026).
+        expected = "8e57d9a73dacbe28e5160eebf18d6cbdb89dd804248589d3a07c6191442c398b"
         for path in (ROOT / "install" / "install.sh", *(folder / "theodore" for folder in self.SKILLS)):
             with self.subTest(path=path.relative_to(ROOT)):
                 shell = path.read_bytes()
