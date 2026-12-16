@@ -141,6 +141,31 @@ class TheAppsOwnFolders(unittest.TestCase):
         self.assertEqual(desktop.one_route(record), ["claude-desktop: registered for the Claude app's chats"])
         self.assertEqual(sorted(self.servers(path)), ["files", "theodore"])
 
+    def extension(self, folder: Path, name: str = "theodore") -> Path:
+        """An extension the app installed: its unpacked folder under Claude Extensions, its manifest.json."""
+        path = folder / "Claude Extensions" / f"local.mcpb.theodore.{name}"
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "manifest.json").write_text(json.dumps({"manifest_version": "0.3", "name": name}), encoding="utf-8")
+        return path
+
+    def test_theodores_extension_is_the_one_route_like_the_plugin(self):
+        path = self.app(self.data, config={"mcpServers": {"files": {"command": "npx"}}})
+        self.extension(self.data, "files-helper")
+        self.assertFalse(desktop.extension_present(), "another extension is not Theodore's")
+        record: dict = {}
+        self.assertEqual(desktop.register(record), ["claude-desktop: registered for the Claude app's chats"])
+        self.extension(self.data)                                                           # the person installed it
+        self.assertTrue(desktop.extension_present())
+        self.assertEqual(desktop.one_route(record), ["claude-desktop: Theodore's extension in the Claude app serves its chats",
+                                                     f"claude-desktop: Theodore's own entry was removed from {path}"])
+        self.assertEqual(self.servers(path), {"files": {"command": "npx"}})
+        self.assertEqual(desktop.register(record), ["claude-desktop: Theodore's extension in the Claude app serves its chats"])
+        self.assertEqual(self.servers(path), {"files": {"command": "npx"}}, "no entry beside the extension")
+        self.assertIsNotNone(desktop.chats_sentence())
+        self.assertNotIn("claude.ai/customize", desktop.chats_sentence(), "no step to add the plugin")
+        with mock.patch.object(desktop.core, "cloud_sandbox", return_value=False):
+            self.assertFalse(desktop.open_add_window(None, False), "never Claude's add window: the account cannot add plugins")
+
     def test_the_mcpServers_object_theodore_made_goes_with_its_entry(self):
         path = self.app(self.data, config={"preferences": {}})
         record: dict = {}

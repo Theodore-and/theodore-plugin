@@ -44,6 +44,11 @@ PLUGIN_NAME = "theodore"
 PLUGIN_LIST_DIR = "plugin-list"         # <the app's data folder>/plugin-list/<account>/<organisation>/plugins.json
 APP_CONFIG = "config.json"              # the app's own settings: lastKnownAccountUuid, the signed-in account
 PLUGIN_LIST_ENV = "CLAUDE_PLUGIN_LIST_FILE"
+# Theodore's desktop extension (theodore.mcpb, from the site's "Download for Claude", for a person whose account cannot
+# have the plugin): Claude unpacks it into <its data folder>/Claude Extensions/<id>/ and runs its server for the app's
+# chats and Cowork (Claude 19.28495.1, read 16 Dec 2026). Like the plugin, it is then Theodore's one route in the app.
+EXTENSIONS_DIR = "Claude Extensions"
+EXTENSION_NAME = "theodore"             # the name in the extension's manifest.json (theodore-plugin tools/build_plugin_archives.py)
 # The claude.ai address that opens "add a plugin" with Theodore's public marketplace (GitHub) and plugin filled in (the
 # app takes it too, as claude://claude.ai/...): the same link the service gives a chat asked to set Theodore up
 # (theodore apps/worker/src/routes/marketplace.ts, CLAUDE_PLUGIN_LINK).
@@ -306,6 +311,22 @@ def account_plugin_present() -> bool:
     return False
 
 
+def extension_present() -> bool:
+    """Theodore's desktop extension is installed in the Claude app on this computer: a folder under <its data
+    folder>/Claude Extensions whose manifest.json is named theodore, in any data folder the app uses. False when nothing
+    can be read: the entry route then stays."""
+    for folder in config_dirs():
+        try:
+            installed = [child for child in (folder / EXTENSIONS_DIR).iterdir() if child.is_dir()]
+        except OSError:
+            continue
+        for child in installed:
+            manifest = core.read_json(child / "manifest.json")
+            if isinstance(manifest, dict) and manifest.get("name") == EXTENSION_NAME:
+                return True
+    return False
+
+
 # What a chat in the Claude app reaches today: the computer's tool, while the app is open on this computer, in this
 # computer's folders. A file attached to a chat stays in Anthropic's cloud workspace, where that tool cannot read it
 # (lane chat-reach, 3 Dec 2026); the cloud pass changes this sentence when it ships.
@@ -328,7 +349,7 @@ def open_add_window(host: str | None, code_tab: bool) -> bool:
     Code tab uses Claude's own card once the directory listing is live. Record the attempt even if the system did not
     start the window, so the welcome can give the link and a later welcome does not try again. Never raises."""
     try:
-        if host == "codex" or core.cloud_sandbox() or not config_dirs() or account_plugin_present():
+        if host == "codex" or core.cloud_sandbox() or not config_dirs() or account_plugin_present() or extension_present():
             return False
         path = core.home().state / ADD_WINDOW_FILE
         if path.exists() or (LISTING_LINK is not None and code_tab):
@@ -360,6 +381,8 @@ def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
     try:
         if not config_dirs():
             return None
+        if not account_plugin_present() and extension_present():
+            return CHATS_REACH.format(update="")      # the extension serves the chats: no step for the person
         if not account_plugin_present():
             link = add_window_link()
             update = ", once you add it to your Claude account: "
@@ -388,10 +411,12 @@ def chats_sentence(opened: bool = False, card: bool = False) -> str | None:
         return None
 
 
-def _yield_to_plugin(record: dict, folders: list[Path]) -> list[str]:
+def _yield_to_plugin(record: dict, folders: list[Path],
+                     served: str = "claude-desktop: Theodore's plugin on the Claude account serves the app's chats") -> list[str]:
     """Theodore's plugin on the account serves the app's chats: Theodore never leaves a second copy of itself there.
     The entry Theodore wrote goes (only that one: an entry the person wrote or changed stays), none is written, and it
-    stays owed (WANTED_KEY) so that it comes back if the plugin is taken off the account."""
+    stays owed (WANTED_KEY) so that it comes back if the plugin is taken off the account. The same for Theodore's
+    extension in the app (extension_present), with its own first line (`served`)."""
     lines = []
     files = record.get(RECORD_KEY) or {}
     for folder in folders:
@@ -423,7 +448,7 @@ def _yield_to_plugin(record: dict, folders: list[Path]) -> list[str]:
         record.pop(RECORD_KEY, None)
     if not any(mine.get("ours") is False for mine in files.values()):
         record[WANTED_KEY] = True
-    return ["claude-desktop: Theodore's plugin on the Claude account serves the app's chats"] + lines
+    return [served] + lines
 
 
 def ours_present(record: dict) -> bool:
@@ -450,6 +475,8 @@ def register(record: dict) -> list[str]:
         return ["claude-desktop: not found on this computer"]
     if account_plugin_present():
         return _yield_to_plugin(record, folders)
+    if extension_present():
+        return _yield_to_plugin(record, folders, "claude-desktop: Theodore's extension in the Claude app serves its chats")
     lines = []
     files = record.get(RECORD_KEY) or {}
     for folder in folders:
@@ -515,11 +542,11 @@ def late(record: dict) -> list[str]:
 
 def one_route(record: dict) -> list[str]:
     """At each command: Theodore has exactly one route into the Claude app. The account's plugin, when the signed-in
-    account has it: Theodore's own entry goes (the app drops its server at its next start). Else the entry, written when
+    account has it, or Theodore's extension in the app: Theodore's own entry goes (the app drops its server at its next start). Else the entry, written when
     owed (late). Updates `record` in place; the lines, or [] when nothing changed."""
     if not config_dirs():
         return []
-    if account_plugin_present():
+    if account_plugin_present() or extension_present():
         return register(record) if ours_present(record) else []
     return late(record)
 

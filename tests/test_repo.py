@@ -244,6 +244,17 @@ class GeneratedFiles(unittest.TestCase):
             with tarfile.open(Path(one) / first["tar"]["file"]) as tar:
                 self.assertEqual(tar.extractfile("plugins/theodore/agents/studio.md").read(),
                                  (PLUGIN / "agents" / "studio.md").read_bytes())
+            with zipfile.ZipFile(Path(one) / first["mcpb"]["file"]) as extension:     # Claude's desktop extension
+                manifest = json.loads(extension.read("manifest.json"))
+                self.assertEqual((manifest["name"], manifest["version"]), ("theodore", first["version"]))
+                self.assertEqual(manifest["server"]["mcp_config"]["args"][-3:], ["mcp", "--for", "claude-desktop"])
+                self.assertIn("theodore.cmd", manifest["server"]["mcp_config"]["platform_overrides"]["win32"]["args"][2])
+                names = extension.namelist()
+                for need in ("scripts/theodore", "scripts/theodore.cmd", "skills/pptx/scripts/theodore",
+                             "skills/pptx/scripts/launcher.json", "skills/pptx/scripts/first-start.sh", manifest["icon"]):
+                    self.assertIn(need, names)
+                self.assertFalse([n for n in names if n.endswith("SKILL.md") or n.startswith("agents/")], "the launcher only")
+                self.assertEqual((extension.getinfo("scripts/theodore").external_attr >> 16) & 0o777, 0o755)
             latest = (Path(one) / "latest.manifest.json").read_text()
             self.assertEqual(json.loads(latest), {"schema": "theodore-plugin-latest@1", "version": first["version"], "archive": first["tar"]["file"],
                                                   "sha256": first["tar"]["sha256"], "size": first["tar"]["size"]})

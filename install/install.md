@@ -48,8 +48,10 @@ chat without one), run nothing from this page and tell the user, in plain senten
    The Claude app: Theodore works on their computer through the Claude desktop app. To add it from the chat, they open
      https://claude.ai/customize/plugins/new?marketplace=Theodore-and%2Ftheodore-plugin&plugin=theodore and confirm;
      Theodore then sets itself up on their computer (a few minutes the first time) and asks once for a sign-in in
-     their browser. If that page says their organisation does not allow it, they paste the same sentence into the
-     Code tab of the Claude app instead (or into Claude Code, VS Code or Codex). Only if their message did not already
+     their browser. If that page says their organisation does not allow it, they download Theodore's extension from
+     https://theodoreand.ai/plugin/theodore.mcpb, open it in the Claude app (on Windows, drag it onto Claude's
+     Settings > Extensions page) and press Install, then ask for a deck; or they paste the same sentence into the
+     Code tab of the Claude app (or into Claude Code, VS Code or Codex). Only if their message did not already
      ask for Theodore for all their presentations: to have it used for every presentation in their chats without
      naming it, they can say there: "From now on, use Theodore for any presentation, deck or slides. Please remember
      that."
