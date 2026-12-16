@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.51
+
+- Theodore's Claude extension (`theodore-<version>.mcpb`), built with each release: a person whose Claude account cannot have the plugin downloads it, presses Install in the Claude app, and the first use sets Theodore up.
+- With the extension installed, Theodore writes no entry of its own in the Claude app's settings and never opens the "add the plugin" window.
+- The install page offers the extension where an organisation does not allow plugins.
+
 ## 0.5.50
 
 - Behind a company proxy on Windows, set-up no longer depends on how many PowerShell modules the computer has.
