@@ -139,6 +139,12 @@ def members(build: Path) -> dict:
     with zipfile.ZipFile(one("plugin/theodore-*.zip")) as bundle:
         for name in bundle.namelist():
             found[("plugin zip", "plugins/theodore/" + name)] = hashlib.sha256(bundle.read(name)).hexdigest()
+    for extension in sorted(build.glob("plugin/theodore-*.mcpb")):          # the Claude desktop extension (none before 0.5.51)
+        with zipfile.ZipFile(extension) as bundle:
+            for name in bundle.namelist():
+                # Its manifest.json is made from the plugin's plugin.json (build_plugin_archives.extension_manifest).
+                path = ".claude-plugin/plugin.json" if name == "manifest.json" else name
+                found[("plugin mcpb", "plugins/theodore/" + path)] = hashlib.sha256(bundle.read(name)).hexdigest()
     with tarfile.open(one("plugin/theodore-plugin-*.tar.gz")) as tar:
         for info in tar.getmembers():
             if info.isfile():
