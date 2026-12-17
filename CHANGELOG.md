@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.52
+
+- Theodore's Studio agent asks for the texts of each step together, in one call, so a slide's designer starts sooner.
+
 ## 0.5.51
 
 - Theodore's Claude extension (`theodore-<version>.mcpb`), built with each release: a person whose Claude account cannot have the plugin downloads it, presses Install in the Claude app, and the first use sets Theodore up.
