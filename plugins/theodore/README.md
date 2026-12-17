@@ -36,8 +36,9 @@ for deck design), a launcher beside each (`scripts/theodore`, and `theodore.cmd`
 The same disclosure, in full and meant to be checked against the code, is in `SECURITY.md` and `README.md` of this
 repository, with the source of the client the launcher installs.
 
-The helper definition and the two entries ask the assistant for high effort (`effort: high`) for Theodore's own work.
-High effort uses more of your AI plan than the default; the rest of your session keeps the effort you set.
+The two entries ask the assistant for high effort (`effort: high`) for Theodore's own work; the helper works at the
+effort of the session that starts it. High effort uses more of your AI plan than the default; the rest of your session
+keeps the effort you set.
 
 ### Runs
 

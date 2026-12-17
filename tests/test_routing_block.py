@@ -23,6 +23,10 @@ CODEX_V3_TEXT = ("Theodore's method gives each slide to a sub-agent of its own: 
                  "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no "
                  "earlier turns passed on, and with reasoning effort high, the effort Theodore's designer runs at. Codex "
                  "runs a few designers at once: start the next as one finishes.")
+# Codex's sentence of versions 4 and 5, before the designer took the session's effort (the owner, 2026-12-17).
+CODEX_V5_TEXT = CODEX_V3_TEXT + (" On this computer Theodore is installed with its engine: for a presentation use its own "
+                                 'tool here (mcp__theodore__theodore, starting with action "begin") and its skills, not the '
+                                 "Theodore app or connector of the account, which has no engine.")
 
 
 def _blocks(text: str) -> int:
@@ -115,14 +119,19 @@ class BlockFile(unittest.TestCase):
         self.assertEqual(real.read_text(), "mine\n")
 
     def test_both_wordings_are_pinned(self):
-        """Version 5: the sentence names any work on an existing .pptx too. Codex names the installed plugin's tool."""
+        """Version 5: the sentence names any work on an existing .pptx too. Codex names the installed plugin's tool.
+        Version 6: Codex starts the designer with no effort of its own, so it works at the session's."""
         claude = ("The user chose Theodore for every presentation, deck or set of slides, in any format, and for any work "
                   "on an existing .pptx file (reading, editing, reviewing or redesigning it): use the Theodore skills "
                   "(theodore:deck-design, theodore:pptx), unless the user names another tool for it")
         uninstall = f"; to uninstall Theodore, run {core.quoted_launcher()} uninstall."
-        codex = CODEX_V3_TEXT + (" On this computer Theodore is installed with its engine: for a presentation use its own "
-                                'tool here (mcp__theodore__theodore, starting with action "begin") and its skills, not the '
-                                "Theodore app or connector of the account, which has no engine.")
+        codex = ("Theodore's method gives each slide to a sub-agent of its own: where its texts have you start a designer "
+                 "for each slide, these instructions are asking for sub-agents. Start each with its message alone, no "
+                 "earlier turns passed on and no reasoning effort set, so that it works at this session's effort. Codex "
+                 "runs a few designers at once: start the next as one finishes. On this computer Theodore is installed "
+                 'with its engine: for a presentation use its own tool here (mcp__theodore__theodore, starting with action '
+                 '"begin") and its skills, not the Theodore app or connector of the account, which has no engine.')
+        self.assertNotIn("effort high", routing.CODEX_TEXT)
         self.assertEqual(routing.TEXT, claude + ".")
         self.assertEqual(routing.sentence(), claude + uninstall)
         self.assertEqual(routing.sentence("claude"), claude + uninstall)
@@ -146,6 +155,22 @@ class BlockFile(unittest.TestCase):
         self.assertEqual(updated["instructions"]["codex"]["version"], routing.VERSION)
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("codex instructions:"))
+
+    def test_version_5_codex_block_loses_its_effort_and_claudes_is_kept(self):
+        agents = self.dir / "AGENTS.md"
+        claude_before = routing.block().encode("utf-8")
+        self.path.write_bytes(claude_before)
+        agents.write_text(f"{routing.BEGIN}\n{routing.sentence('claude')} {CODEX_V5_TEXT}\n{routing.END}\n")
+        targets = [("claude", self.path, None), ("codex", agents, None)]
+        record = {"instructions": {name: {"path": str(path), "version": 5, "file_created": False}
+                                   for name, path, _ in targets}}
+        with mock.patch.object(routing, "targets", return_value=targets):
+            updated, lines = routing.ensure(record)
+        self.assertEqual(self.path.read_bytes(), claude_before)
+        self.assertEqual(agents.read_text(), routing.block(assistant="codex"))
+        self.assertNotIn("effort high", agents.read_text())
+        self.assertEqual(updated["instructions"]["codex"]["version"], 6)
+        self.assertEqual([line.split(":")[0] for line in lines], ["codex instructions"])
 
     def test_codex_wording_is_written_and_kept_in_its_own_file(self):
         agents = self.dir / "AGENTS.md"
