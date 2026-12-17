@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.53
 
 - Theodore's Studio agent sets no effort of its own: a slide's designer works at the effort of the session that started it, in Claude and in Codex. Codex's instructions line no longer asks for high effort and is updated in place.
 
