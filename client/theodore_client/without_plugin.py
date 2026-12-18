@@ -175,7 +175,7 @@ def _agent(host: str, plugin_dir: Path) -> tuple[Path, str] | None:
         return _claude_dir() / "agents" / f"{AGENT_NAME}.md", f"---\n{head}---\n{body.rstrip()}\n"
     about = re.search(r'(?m)^description: "(.*)"$', head)
     values = {"name": AGENT_NAME, "description": about.group(1) if about else "Theodore Studio",
-              "model_reasoning_effort": "high", "developer_instructions": body.strip()}
+              "developer_instructions": body.strip()}     # no effort: the designer works at the session's
     # A JSON string is a TOML basic string.
     return _codex_dir() / "agents" / f"{AGENT_NAME}.toml", "".join(
         f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in values.items())

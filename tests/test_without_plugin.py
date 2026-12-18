@@ -73,7 +73,7 @@ if args[:2] == ["mcp", "remove"]:
     drop("[mcp_servers.theodore]"); sys.exit(0)
 if args == ["--version"]:'''
 
-AGENT = '---\nname: studio\ndescription: "Theodore Studio: works in one `part`."\neffort: high\nmodel: inherit\n---\n\nCarry out the "work".\n'
+AGENT = '---\nname: studio\ndescription: "Theodore Studio: works in one `part`."\nmodel: inherit\n---\n\nCarry out the "work".\n'
 
 
 @unittest.skipIf(IS_WINDOWS, "the fake assistants are scripts with a shebang")
@@ -136,7 +136,7 @@ class WithoutThePlugin(_Hosts):
                          "---\nname: theodore-pptx\nallowed-tools: mcp__theodore__guide\n---\nbody 0.5.46\n")
         agent = (self.agents / "theodore-studio.md").read_text()
         self.assertIn("\nname: theodore-studio\n", agent)
-        self.assertIn("\neffort: high\n", agent)
+        self.assertNotIn("effort", agent)
         server = json.loads(self.servers.read_text())["mcpServers"]["theodore"]
         self.assertEqual((server["command"], server["args"]), (self.launcher, ["mcp"]))
         text = (self.claude_dir / "CLAUDE.md").read_text()
@@ -219,8 +219,9 @@ class WithoutThePlugin(_Hosts):
         self.assertIn("codex: added without the plugin (skills, Studio agent, tool server)", result.stdout)
         import tomllib
         agent = tomllib.loads((self.codex_home / "agents" / "theodore-studio.toml").read_text())
-        self.assertEqual({k: agent[k] for k in ("name", "description", "model_reasoning_effort")},
-                         {"name": "theodore-studio", "description": "Theodore Studio: works in one `part`.", "model_reasoning_effort": "high"})
+        self.assertEqual({k: agent[k] for k in ("name", "description")},
+                         {"name": "theodore-studio", "description": "Theodore Studio: works in one `part`."})
+        self.assertNotIn("model_reasoning_effort", agent)       # the designer works at the session's effort
         self.assertIn('Carry out the "work".', agent["developer_instructions"])
         self.assertEqual(tomllib.loads(self.config())["mcp_servers"]["theodore"],
                          {"command": self.launcher, "args": ["mcp", "--for", "codex"]})

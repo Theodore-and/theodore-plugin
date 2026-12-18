@@ -1,7 +1,6 @@
 ---
 name: studio
 description: "Theodore Studio: works in one part that `pptx prepare` made, from the message the deck-design text the-deck gives (the part's WORKSPACE, NOTE and SPINE). Start one per part, only where that text names this agent."
-effort: high
 model: inherit
 ---
 

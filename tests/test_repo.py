@@ -144,8 +144,9 @@ class Stubs(unittest.TestCase):
         # The one agent, Studio (theodore:studio in the engine's texts); its words belong to the design text, not to this repository.
         self.assertEqual(sorted(p.name for p in (PLUGIN / "agents").iterdir()), ["studio.md"])
         agent = frontmatter((PLUGIN / "agents" / "studio.md").read_text(encoding="utf-8"))
-        self.assertEqual(sorted(agent), ["description", "effort", "model", "name"])      # high effort for a slide's designer (the owner, 2026-11-22)
-        self.assertEqual((agent["name"], agent["model"], agent["effort"]), ("name: studio", "model: inherit", "effort: high"))
+        # No effort of its own: the designer works at the effort of the session that started it (the owner, 2026-12-17).
+        self.assertEqual(sorted(agent), ["description", "model", "name"])
+        self.assertEqual((agent["name"], agent["model"]), ("name: studio", "model: inherit"))
         self.assertNotIn(b"\r", (PLUGIN / "agents" / "studio.md").read_bytes())
         self.assertEqual(sorted(p.name for p in (PLUGIN / "skills").iterdir()), ["deck-design", "pptx"])
         self.assertEqual(sorted(p.name for p in (PLUGIN / "skills" / "deck-design").iterdir()), ["LICENSE", "NOTICE", "SKILL.md", "scripts"])
