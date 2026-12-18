@@ -1439,6 +1439,57 @@ class RouterCeiling(unittest.TestCase):
         stuck.set()
 
 
+class InternalCallCounted(unittest.TestCase):
+    """TR-XAFM9M: the daily prune ran uncounted, the idle end stopped the service under it, its worker with it, and the
+    report said neither the stack nor why the service ended."""
+
+    def service(self):
+        import tempfile
+
+        from theodore_client.service import server
+        root = Path(tempfile.mkdtemp(prefix="theodore-internal-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "home").mkdir()
+        return server.Service(root / "home")
+
+    def test_the_services_own_call_holds_off_the_idle_end_and_its_stack_is_known(self):
+        from theodore_client.service import server, tools
+        service = self.service()
+        service.relay_ever = True
+        service.sessions.last_detach = time.monotonic() - server.LINGER_S - 1     # lingered out: idle now
+        self.assertIsNotNone(service.idle_deadline())
+        seen = {}
+
+        def prune(_service, call):
+            seen["deadline"] = service.idle_deadline()
+            seen["running"] = service.router.running
+            seen["stack"] = call.stack_lines()
+            return 0, []
+        with mock.patch.object(tools, "run", prune):
+            self.assertEqual(service.internal_call("pptx", ["cache", "prune"]), 0)
+        self.assertIsNone(seen["deadline"], "no idle end while the prune runs")
+        self.assertEqual(seen["running"], 1)
+        self.assertIn("prune", seen["stack"] or "", "the call's own thread is known for its report")
+        self.assertEqual(service.router.running, 0, "counted out once it ends")
+        self.assertIsNotNone(service.idle_deadline(), "idle again after it")
+
+    def test_a_call_the_services_end_stops_says_why_the_service_ended(self):
+        from theodore_client.service import workers
+        service = self.service()
+        service.stop("idle")
+        self.assertEqual(service.end_reason, "idle")
+        pool = workers.Pool.__new__(workers.Pool)
+        worker = SimpleNamespace(lost=None, group="g", retire=lambda *_a, **_k: None, kill=lambda: None,
+                                 process=SimpleNamespace(wait=lambda timeout=None: 0))
+        pool.service, pool.cond, pool.workers, pool.closed = service, threading.Condition(), {"g": [worker]}, False
+        pool._release_engine_run = lambda: None                                     # noqa: SLF001
+        pool.close()
+        self.assertEqual(worker.lost, "was stopped: the Theodore service ended (idle)")
+        worker.lost = None
+        pool.close("this computer's access was withdrawn")
+        self.assertEqual(worker.lost, "was stopped: the Theodore service ended (this computer's access was withdrawn)")
+
+
 class PoolSizing(unittest.TestCase):
     def test_a_worker_per_core_within_the_memory_share(self):
         from unittest import mock

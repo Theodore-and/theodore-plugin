@@ -146,7 +146,7 @@ class Timers:
         if not withdraw.pending():
             return
         self.service.log("access withdrawn: stopping the workers, then removing Theodore's files")
-        self.service.pool.close()
+        self.service.pool.close("this computer's access was withdrawn")
         with contextlib.suppress(Exception):
             self.service.texts.forget(refused=True)
         withdraw.resume()

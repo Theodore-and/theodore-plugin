@@ -382,6 +382,20 @@ class Router:
             with contextlib.suppress(Exception):
                 hook()
 
+    def run_internal(self, call: Call) -> int:
+        """A call the service makes for itself (server.internal_call: the daily prune), run on this thread and counted
+        as running as a client's call is: the idle end and a hand-over wait for it, and the slow-call log and the ceiling
+        watch it. Uncounted, the idle end stopped the service under a prune 33 s in, its worker with it, and the report
+        had no stack (the call was in no list and its thread was not known: TR-XAFM9M, Windows, 17 Dec 2026)."""
+        with self.lock:
+            self.calls[(call.session, call.id)] = call
+            self.running += 1
+            tick_now = getattr(self.service, "tick_now", None)
+            if tick_now is not None:
+                tick_now.set()
+        self._run(call)
+        return EXIT_INTERNAL if call.exit is None else call.exit
+
     def call_ended(self, call: Call) -> None:
         with self.lock:
             if self.calls.get((call.session, call.id)) is call:
