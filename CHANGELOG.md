@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.54
+
+- Theodore's service counts its own work, such as the daily cache clean-up, as running, so it no longer ends or hands over while that work is under way; a call that a service end stops says why the service ended.
+
 ## 0.5.53
 
 - Theodore's Studio agent sets no effort of its own: a slide's designer works at the effort of the session that started it, in Claude and in Codex. Codex's instructions line no longer asks for high effort and is updated in place.

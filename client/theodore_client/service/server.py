@@ -108,6 +108,7 @@ class Service:
         self.stopping = threading.Event()
         self.tick_now = threading.Event()   # a call came in: the clock ticks at once, then at TICK_S while it runs
         self.exit_code = 0
+        self.end_reason: str | None = None  # why it ends (stop, hand-over): said in the answer and report of a call it ends
         self.clients: set[Client] = set()
         self.clients_lock = threading.Lock()
         self.log_lock = threading.Lock()
@@ -249,6 +250,7 @@ class Service:
         if self.stopping.is_set():
             return
         self.log(f"stopping: {reason}")
+        self.end_reason = self.end_reason or reason
         self.draining = True
         self.stopping.set()
         self.tick_now.set()
@@ -461,12 +463,7 @@ class Service:
                  "images": False}
         call = routing.Call(self.router, client, frame)
         call.internal = True                # the service's own upkeep, not a person's work: no usage line (tools._engine_env)
-        from . import tools
-        try:
-            code, _pending = tools.run(self, call)
-        except Exception as exc:  # noqa: BLE001
-            self.log(f"internal {tool} {core.redact_args(args)[:2]}: {exc.__class__.__name__}: {exc}")
-            return 78
+        code = self.router.run_internal(call)     # counted as running: the idle end and a hand-over wait for it
         self.log(f"internal {tool} {' '.join(core.redact_args(args)[:2])}: exit {code}")
         return code
 
@@ -562,6 +559,7 @@ class Service:
         if self.draining:
             return
         self.draining = True
+        self.end_reason = self.end_reason or f"hand-over: {reason}"
         try:
             self.log(f"hand-over: {reason}")
             self.instance_lock.release()

@@ -1394,13 +1394,17 @@ class Pool:
                     if worker.busy and now - worker.last_used > 60:
                         worker.ask_stats()
 
-    def close(self) -> None:
+    def close(self, reason: str | None = None) -> None:
+        """End every worker: the service ends. `reason` (else the service's own end reason) is said in the answer and
+        the report of a call this stops, so a report says who ended the service (TR-XAFM9M said only that it ended)."""
         with self.cond:
             self.closed = True
             workers = [w for ws in self.workers.values() for w in ws]
             self.cond.notify_all()
+        reason = reason or getattr(self.service, "end_reason", None)
+        how = "was stopped: the Theodore service ended" + (f" ({reason})" if reason else "")
         for worker in workers:
-            worker.lost = worker.lost or "was stopped: the Theodore service ended"         # said, not "ended (exit 1)"
+            worker.lost = worker.lost or how         # said, not "ended (exit 1)"
             worker.retire(2000, final=True)     # the service ends: no office stays behind it
         end = time.monotonic() + 3.0
         for worker in workers:
