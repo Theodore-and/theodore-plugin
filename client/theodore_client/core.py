@@ -136,6 +136,9 @@ class Status(Exception):
     cause, an API error code, an engine refusal code) for the usage counts; never a message."""
 
     cause: str | None = None
+    # A detached job that ends because a newer run of itself took its place (Job.begin): no usage line is recorded for
+    # it, since nothing failed and the newer run reports its own outcome.
+    superseded: bool = False
 
     def __init__(self, name: str, summary: str, next_step: str, tell_user: str | None):
         super().__init__(summary)
@@ -1954,8 +1957,23 @@ class Job:
             return 0 <= time.time() - started < self.UNREADABLE_WAIT_S
         if not IS_WINDOWS:
             return pid_alive(pid)
-        if time.time() - updated >= self.STALE_AFTER_S or not pid_alive(pid):
+        if time.time() - updated >= self.STALE_AFTER_S:
             return False
+        return self.holds_process(state)
+
+    def holds_process(self, state: dict) -> bool:
+        """The record's process still runs and is the job's own (on Windows its program and start time match the
+        record's: the system hands freed numbers out again). Unlike alive(), it does not ask for progress: on Windows a
+        record with none for STALE_AFTER_S stops blocking a new run, but a process that is slow, or that slept with the
+        computer, has not died (install.observe_update_jobs)."""
+        try:
+            pid = int(state.get("pid") or 0)
+        except (TypeError, ValueError):
+            return False
+        if not pid_alive(pid):
+            return False
+        if not IS_WINDOWS:
+            return True
         expected_image, expected_created = state.get("image"), state.get("created")
         if not isinstance(expected_image, str) or expected_created is None:
             return False                  # an older record cannot prove that the PID still belongs to its job
@@ -1987,7 +2005,9 @@ class Job:
             pid = os.getpid()
             run_id = self._run_id()
             if run_id and self.read().get("run_id") != run_id:
-                raise Status("RETRY", "this job was replaced before it started", "run the command again.", None)
+                replaced = Status("RETRY", "this job was replaced before it started", "run the command again.", None)
+                replaced.superseded = True      # a newer run of the same job does the work: nothing failed
+                raise replaced
             write_json(self.path, {"pid": pid, "phase": phase, "percent": 0, "started": int(time.time()),
                                    "run_id": run_id or str(time.time_ns()), **self._identity(pid)})
 

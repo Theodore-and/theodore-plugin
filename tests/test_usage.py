@@ -336,6 +336,33 @@ class Validation(InProcess):
         self.assertIn(body["arch"], ("arm64", "x64"))
         self.assertEqual(str(uuid.UUID(body["batch_id"])), body["batch_id"])
 
+    def test_a_status_line_is_sent_under_the_versions_that_wrote_it(self):
+        # An update's own failure is written by the client being replaced and sent by the one that replaced it: its batch
+        # names the writer's client and engine, so the release watch never counts it against the new client. A line that
+        # names no writer (the engine's, or one queued by an older client) goes under the sender's versions, as before.
+        unnamed = command_event(-120)
+        queued = {"type": "client_status", "event_id": str(uuid.uuid4()), "ts": now_ms(-90), "command": "update", "status": "RETRY",
+                  "cause": "JOB_DIED"}               # written by a client before lines named their writer
+        self.write(unnamed, queued)
+        with mock.patch.object(usage, "__version__", "0.5.1"), mock.patch.object(usage, "_engine_version", return_value="1.0.0-rc.1"):
+            usage.record_status("update", "RETRY", "JOB_DIED")
+        line = self.lines()[-1]
+        self.assertEqual(line["written_by"], {"client_version": "0.5.1", "engine_version": "1.0.0-rc.1"})
+        self.assertTrue(usage.valid_event(usage.sendable(line)))
+        usage.flush(force=True)
+        usage.flush(force=True)
+        self.assertEqual(len(self.api.usage_bodies), 2)
+        first, second = (json.loads(raw) for raw in self.api.usage_bodies)
+        self.assertEqual(([e["event_id"] for e in first["events"]], first["client_version"], first["engine_version"]),
+                         ([unnamed["event_id"], queued["event_id"]], usage.__version__, usage._engine_version()))
+        self.assertEqual(([e["event_id"] for e in second["events"]], second["client_version"], second["engine_version"]),
+                         ([line["event_id"]], "0.5.1", "1.0.0-rc.1"))
+        for raw in self.api.usage_bodies:
+            self.assertNotIn(b"written_by", raw, "the writer's names stay on this computer")
+        for body in (first, second):
+            self.assertTrue(all(usage.valid_event(e) for e in body["events"]))
+        self.assertEqual(self.lines(), [], "both sent and taken off the ledger")
+
     def test_show_prints_exactly_the_body_that_is_posted(self):
         self.write(command_event(-60), command_event(-30))
         shown = self.show()
@@ -375,7 +402,7 @@ class ClientStatus(InProcess):
         event = events[0]
         self.assertEqual({k: event[k] for k in ("type", "command", "status", "cause")},
                          {"type": "client_status", "command": "prefs", "status": "SETUP_FAILED", "cause": "TLS_INTERCEPT"})
-        self.assertTrue(usage.valid_event(event))
+        self.assertTrue(usage.valid_event(usage.sendable(event)))
         self.assertNotIn("Acme", json.dumps(event))
 
     def test_blocked_by_policy_and_an_engine_refusal(self):

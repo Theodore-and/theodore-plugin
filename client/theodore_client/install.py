@@ -1453,6 +1453,10 @@ def observe_update_jobs() -> None:
             status = cause if cause in core.EXIT else ("OFFLINE" if cause == "NETWORK" else "RETRY")
             record_update_failure(name, failure.get("detail") or cause, status, cause, run_id=run_id)
         elif not job.alive() and job.read() == state:
+            if job.holds_process(state):
+                # Windows: no progress for Job.STALE_AFTER_S, so a new run may start, but the process still runs. It is
+                # slow, or the computer slept with it (every record is that old at the wake): not a job that died.
+                continue
             record_update_failure(name, f"job stopped without finishing ({state.get('phase') or 'starting'})", cause="JOB_DIED", run_id=run_id)
 
 
