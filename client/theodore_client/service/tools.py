@@ -461,7 +461,7 @@ def tool_theodore(service, call) -> int:
         with capture.captured(stderr=True) as printed:
             code = cli._run(args)               # noqa: SLF001  the command line's own dispatch and statuses
             last = core.last_emitted()
-            if last is not None and last.name != "OK" and code == last.code:
+            if last is not None and last.name != "OK" and code == last.code and not last.superseded:
                 usage.record_status(args[0], last.name, last.cause)
     finally:
         if stdin_file is not None:

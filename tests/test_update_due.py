@@ -8,6 +8,7 @@ and the service's own clock ask; not due costs a stat and no network; due, the c
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -23,7 +24,7 @@ import support  # noqa: E402,F401  (puts the client on the path)
 from support import ClientCase  # noqa: E402
 from fake_api import iso  # noqa: E402
 from service_support import make_runtime  # noqa: E402
-from theodore_client import account, api, commands, core, credentials, install, usage  # noqa: E402
+from theodore_client import account, api, cli, commands, core, credentials, install, usage  # noqa: E402
 
 HOURS = 3600
 
@@ -208,6 +209,38 @@ class SetupAndUpdate(HomeCase):
             install.observe_update_jobs()
         self.assertEqual(sent.call_count, 2)
         self.assertEqual({f["cause"] for f in install.update_state()["failures"]}, {"JOB_DIED", "SETUP_FAILED"})
+
+    def test_a_windows_job_without_progress_whose_process_still_runs_is_not_recorded_dead(self):
+        # On Windows a record with no progress for STALE_AFTER_S stops blocking a new run (Job.alive), and after a sleep
+        # every running job's record is that old. A process that is still the job's own has not died: no JOB_DIED line
+        # for it, until its process is gone.
+        stale = int(time.time()) - core.Job.STALE_AFTER_S - 60
+        core.write_json(core.Job("client-update").path, {"pid": 4242, "phase": "client", "percent": 0, "started": stale, "updated": stale,
+                                                         "run_id": "slept", "image": sys.executable, "created": 123.5})
+        with (mock.patch.object(core, "IS_WINDOWS", True), mock.patch.object(core, "lock", lambda *a, **k: contextlib.nullcontext()),
+              mock.patch.object(core, "_windows_process_facts", return_value=(sys.executable, 123.5)),
+              mock.patch.object(usage, "record_status") as sent):
+            with mock.patch.object(core, "pid_alive", return_value=True):
+                self.assertFalse(core.Job("client-update").alive(), "no progress for 20 minutes: a new run may start")
+                install.observe_update_jobs()
+                sent.assert_not_called()
+            with mock.patch.object(core, "pid_alive", return_value=False):
+                install.observe_update_jobs()
+            sent.assert_called_once_with("update", "RETRY", "JOB_DIED")
+
+    def test_a_job_replaced_before_it_began_ends_without_a_usage_line(self):
+        # A newer run of the same job took the record before this one began (Job.begin): this one ends, and no update
+        # failure is counted for it; the newer run reports its own outcome.
+        core.write_json(core.Job("client-update").path, {"pid": 0, "phase": "starting", "percent": 0, "started": int(time.time()),
+                                                         "run_id": "newer"})
+        with (mock.patch.dict(os.environ, {core.JOB_ENV: "client-update", core.JOB_RUN_ENV: "older"}),
+              mock.patch.object(install, "update_client") as installed, mock.patch.object(usage, "send_in_background"),
+              mock.patch.object(usage, "record_status") as sent):
+            code = cli._main(["update", "--client-job", "9.9.9", "0" * 64, "", "0"])
+        self.assertEqual(code, core.Status("RETRY", "", "", None).code)
+        installed.assert_not_called()
+        sent.assert_not_called()
+        self.assertEqual(core.Job("client-update").read()["run_id"], "newer")
 
     def test_unverified_channel_is_recorded_once(self):
         error = api.setup_failed("HASH_MISMATCH", "the release manifest signature is invalid")
