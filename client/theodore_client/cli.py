@@ -429,7 +429,7 @@ def _main(argv: list[str]) -> int:
     code = _run(argv)
     withdraw.resume()       # learned by this command: removed now that it is done (never while an engine runs)
     last = core.last_emitted()
-    if last is not None and last.name != "OK" and code == last.code:
+    if last is not None and last.name != "OK" and code == last.code and not last.superseded:
         usage.record_status(argv[0] if argv else None, last.name, last.cause)     # only while usage is on; never raises
     return code
 

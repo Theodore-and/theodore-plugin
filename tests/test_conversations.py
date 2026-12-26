@@ -232,7 +232,7 @@ class UsageLines(Home):
         usage.record_status("pptx", "OFFLINE", "NETWORK")
         line = json.loads(usage.ledger_path().read_text().splitlines()[-1])
         self.assertEqual((line["host"], line["conversation"]), ("claude-code", self.expected()))
-        self.assertTrue(usage.valid_event(line))
+        self.assertTrue(usage.valid_event(usage.sendable(line)))
         with mock.patch.dict(os.environ, host_env(), clear=True):
             usage.record_status("pptx", "OFFLINE", "NETWORK")
         line = json.loads(usage.ledger_path().read_text().splitlines()[-1])

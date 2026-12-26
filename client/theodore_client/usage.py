@@ -258,10 +258,33 @@ def _read(path: Path) -> bytes:
 EVENT_MAX_BYTES = 32 * 1024
 
 
+# A client status line names the client and engine that wrote it (`written_by`, on the ledger only): its batch carries
+# those versions, not the sender's. A line an older client wrote between an update and its send (the update's own
+# failures, written by the client being replaced) is then counted against that client, never against the one that
+# replaced it (the release watch judges a version by the lines its batches carry). Engine lines name no writer: the
+# engine writes them, and they go under the sender's versions, as every line did before.
+WRITTEN_BY = "written_by"
+
+
+def _writer(event) -> tuple[str, str | None] | None:
+    """(client_version, engine_version) a ledger line names as its writer; None when it names none, or none valid."""
+    stamp = event.get(WRITTEN_BY) if isinstance(event, dict) else None
+    if not isinstance(stamp, dict):
+        return None
+    client, engine = stamp.get("client_version"), stamp.get("engine_version")
+    semver = lambda v: isinstance(v, str) and len(v) <= 64 and bool(_SEMVER.match(v))   # noqa: E731
+    if not semver(client) or not (engine is None or semver(engine)):
+        return None
+    return client, engine
+
+
 def _local_fields_out(event):
-    """What of a ledger line never leaves this computer: the engine's `previews` (local file paths; the images go to
-    POST /v1/conversations/previews, previews.py, only while requests are shared). An event that would still be over
-    32 KB loses its slide ids (its counts stay): one event over a batch's 64 KB would hold up every later one."""
+    """What of a ledger line never leaves this computer: a client status's `written_by` (its batch names the versions)
+    and the engine's `previews` (local file paths; the images go to POST /v1/conversations/previews, previews.py, only
+    while requests are shared). An event that would still be over 32 KB loses its slide ids (its counts stay): one
+    event over a batch's 64 KB would hold up every later one."""
+    if isinstance(event, dict):
+        event.pop(WRITTEN_BY, None)
     if not isinstance(event, dict) or event.get("type") != "command":
         return event
     event.pop("previews", None)
@@ -272,7 +295,8 @@ def _local_fields_out(event):
 
 def _parse(raw: bytes) -> tuple[list[tuple[dict, bytes]], int]:
     """(valid events with their line, lines dropped: malformed, older than 30 days, then the oldest over the cap).
-    A repeated event id is kept once and not counted."""
+    A repeated event id is kept once and not counted. An event keeps the `written_by` its line names (sendable() leaves
+    it out)."""
     now_ms = int(core.now() * 1000)
     events, seen, dropped = [], set(), 0
     for line in raw.splitlines():
@@ -282,6 +306,7 @@ def _parse(raw: bytes) -> tuple[list[tuple[dict, bytes]], int]:
             event = json.loads(line.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             event = None
+        writer = _writer(event)
         event = _local_fields_out(event)
         if not valid_event(event) or event["ts"] < now_ms - USAGE_MAX_AGE_S * 1000:
             dropped += 1
@@ -289,6 +314,8 @@ def _parse(raw: bytes) -> tuple[list[tuple[dict, bytes]], int]:
         if event["event_id"] in seen:
             continue
         seen.add(event["event_id"])
+        if writer is not None:      # kept for the batch's versions (_next_batch), which sends the event without it
+            event[WRITTEN_BY] = {"client_version": writer[0], "engine_version": writer[1]}
         events.append((event, line))
     events.sort(key=lambda pair: pair[0]["ts"])
     over = max(0, len(events) - USAGE_LEDGER_MAX_LINES)
@@ -355,6 +382,7 @@ def record_status(command: str | None, status_name: str, cause: str | None) -> N
         if conversation:
             event["conversation"] = conversation
         if valid_event(event):
+            event[WRITTEN_BY] = {"client_version": __version__, "engine_version": _engine_version()}
             _append([json.dumps(event, separators=(",", ":")).encode("utf-8")])
 
 
@@ -385,12 +413,24 @@ def _engine_version() -> str | None:
     return None
 
 
-def _envelope(dropped: int, events: list[dict]) -> dict:
+def _sender() -> tuple[str, str | None]:
+    """The versions of a line that names no writer: this client's and its current engine's."""
+    return __version__, _engine_version()
+
+
+def sendable(event: dict) -> dict:
+    """A ledger line as a batch carries it: a copy without what never leaves this computer (_local_fields_out)."""
+    return _local_fields_out(dict(event))
+
+
+def _envelope(dropped: int, events: list[dict], versions: tuple[str, str | None] | None = None) -> dict:
+    """The batch around `events`, under `versions` (client, engine): their writer's (_next_batch), else this client's."""
     _system, arch = core.platform_arch()
     host = core.host_name()
     plugin = core.plugin_version()
-    return {"batch_id": str(uuid.uuid4()), "client_version": __version__,
-            "plugin_version": plugin if _SEMVER.match(plugin) else "0.0.0", "engine_version": _engine_version(),
+    client, engine = versions or _sender()
+    return {"batch_id": str(uuid.uuid4()), "client_version": client,
+            "plugin_version": plugin if _SEMVER.match(plugin) else "0.0.0", "engine_version": engine,
             "host": host if _SLUG.match(host) else "other", "os": os_family(), "arch": arch if arch in ("arm64", "x64") else "x64",
             "dropped": min(USAGE_DROPPED_MAX, dropped), "events": events}
 
@@ -401,7 +441,8 @@ def encode(body: dict) -> bytes:
 
 def _next_batch(state: dict) -> dict | None:
     """The batch to send next: the one sent before and not answered (same batch_id, same events) while all its events
-    are still waiting, else a new one of the oldest events, at most 200 and 64 KB. None when nothing waits. Under the lock."""
+    are still waiting, else a new one of the oldest events of one writer, at most 200 and 64 KB. None when nothing
+    waits. Under the lock."""
     events = _pending_events(state)
     if not events:
         state.pop("pending", None)
@@ -411,11 +452,19 @@ def _next_batch(state: dict) -> dict | None:
     if isinstance(pending, dict) and pending.get("events") and all(
             isinstance(e, dict) and e.get("event_id") in waiting for e in pending["events"]):
         return pending
-    body = _envelope(int(state.get("dropped") or 0), [])
-    for event in events[:USAGE_BATCH_MAX_EVENTS]:
-        body["events"].append(event)
+    # One batch is one writer's: the oldest event's versions, and every waiting event under the same ones (a line that
+    # names no writer is under this client's); the others wait for a later batch under their own.
+    sender = _sender()
+    versions = _writer(events[0]) or sender
+    body = _envelope(int(state.get("dropped") or 0), [], versions)
+    for event in events:
+        if (_writer(event) or sender) != versions:
+            continue
+        body["events"].append(sendable(event))
         if len(encode(body)) > USAGE_BATCH_MAX_BYTES:
             body["events"].pop()
+            break
+        if len(body["events"]) >= USAGE_BATCH_MAX_EVENTS:
             break
     if not body["events"]:
         return None

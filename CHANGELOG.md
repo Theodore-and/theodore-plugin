@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.55
+
+- On Windows, an update that was waiting while the computer slept, or that a newer update replaced before it started, is no longer counted as a failed update.
+- Each status line Theodore sends carries the client and engine versions that wrote it, so lines a computer sends late, after an update, count against the version that wrote them.
+
 ## 0.5.54
 
 - Theodore's service counts its own work, such as the daily cache clean-up, as running, so it no longer ends or hands over while that work is under way; a call that a service end stops says why the service ended.
